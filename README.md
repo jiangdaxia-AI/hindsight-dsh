@@ -83,16 +83,17 @@ A handover document built from memory: six fact searches merged into one report,
 
 ## Install
 
-**From GitHub** (source install — no npm package needed; the `prepare` script builds both halves):
-
-```sh
-dsh plugin --profile web add github:jiangdaxia-AI/hindsight-dsh
-```
-
-**From npm** (once the package is published):
+**From npm** — the published package, one command:
 
 ```sh
 dsh plugin --profile web add hindsight-dsh
+```
+
+**From GitHub** (source install, if you would rather pin a commit; the `prepare` script builds both
+halves on install):
+
+```sh
+dsh plugin --profile web add github:jiangdaxia-AI/hindsight-dsh
 ```
 
 The package declares `dsh.bundle.patch`, so the profile picks the Loader row up automatically;
