@@ -6,7 +6,7 @@ import {
   type BankAdminDeps,
   type BankTransport,
 } from "./bank-admin";
-import { BANK_PREFIX, CONVERSATION_PREFIX } from "./inspect";
+import { CONVERSATION_PREFIX } from "./inspect";
 
 /** A transport that answers from a path → body table and records every call. */
 function transport(
@@ -51,21 +51,33 @@ const BANKS = {
   total: 3,
 };
 
+/** One policy, spelled once: this process's bank is the deletable one, and it is the only one. */
+const POLICY = { current: "coding-agent::hindsight-dsh", allowed: ["coding-agent::hindsight-dsh"] };
+
 /** A dependency set that answers like a healthy daemon in daemon mode. */
 function deps(t: BankTransport, overrides: Partial<BankAdminDeps> = {}): BankAdminDeps {
-  return { transport: () => t, serverMode: () => "daemon", disabled: () => false, ...overrides };
+  return {
+    transport: () => t,
+    serverMode: () => "daemon",
+    disabled: () => false,
+    currentBank: () => POLICY.current,
+    allowedBanks: () => POLICY.allowed,
+    ...overrides,
+  };
 }
 
 /** The URL one bank's session count is asked at. */
 const COUNT_PATH = `/documents?limit=1&q=${encodeURIComponent(CONVERSATION_PREFIX)}`;
 
 describe("listing a server's libraries", () => {
-  it("keeps this integration's banks, newest write first, and counts their sessions", async () => {
+  it("keeps the managed banks, newest write first, and counts their sessions", async () => {
     const { t, asked } = transport({
       "/v1/default/banks": BANKS,
       [COUNT_PATH]: { total: 2 },
     });
-    const listed = await listLibraries(t, { all: false });
+    const listed = await listLibraries(t, {
+      allowed: ["coding-agent::hindsight-dsh", "coding-agent::ifs"],
+    });
     expect(listed.libraries.map((row) => row.bankId)).toEqual(["coding-agent::hindsight-dsh", "coding-agent::ifs"]);
     expect(listed.libraries[0]).toEqual({
       bankId: "coding-agent::hindsight-dsh",
@@ -77,8 +89,8 @@ describe("listing a server's libraries", () => {
     });
     // The bank that never moved still carries its count, and still sorts last.
     expect(listed.libraries[1]?.sessions).toBe(2);
-    // `total` is the server's, `hidden` is what this listing left out — the page needs both to
-    // offer "show every library" only when there is something to show.
+    // `total` is the server's, `hidden` is how much of it is outside the managed set: a count the
+    // page can state, never a set of rows it can offer to open.
     expect(listed.total).toBe(3);
     expect(listed.hidden).toBe(1);
     expect(asked[0]?.url).toBe("http://127.0.0.1:9077/v1/default/banks?limit=200");
@@ -86,21 +98,19 @@ describe("listing a server's libraries", () => {
     expect(asked.filter((call) => call.url.includes("q=conversation%3A"))).toHaveLength(2);
   });
 
-  it("includes every origin when asked, and stops calling any of them hidden", async () => {
+  it("cannot widen: an id outside the managed set is not listed however it is asked for", async () => {
     const { t } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
-    const listed = await listLibraries(t, { all: true });
-    expect(listed.libraries.map((row) => row.bankId)).toEqual([
-      "someone-elses",
-      "coding-agent::hindsight-dsh",
-      "coding-agent::ifs",
-    ]);
-    expect(listed.hidden).toBe(0);
+    // There is no `all` option to pass — that is the point. Naming every server bank as "allowed"
+    // is the only thing that would show them, and that is the operator's config, not a request.
+    const listed = await listLibraries(t, { allowed: ["coding-agent::hindsight-dsh"] });
+    expect(listed.libraries.map((row) => row.bankId)).toEqual(["coding-agent::hindsight-dsh"]);
+    expect(listed.hidden).toBe(2);
   });
 
   it("reports an unreadable count as unknown rather than as zero sessions", async () => {
     // One broken count must not fail the listing, and it must not claim the bank is empty either.
     const { t } = transport({ "/v1/default/banks": BANKS }, { fail: "/documents" });
-    const listed = await listLibraries(t, { all: false });
+    const listed = await listLibraries(t, { allowed: ["coding-agent::hindsight-dsh", "coding-agent::ifs"] });
     expect(listed.libraries.map((row) => row.sessions)).toEqual([null, null]);
   });
 
@@ -109,7 +119,7 @@ describe("listing a server's libraries", () => {
       "/v1/default/banks": { banks: [{ bank_id: "coding-agent::ok", fact_count: 1 }, { nope: true }, { bank_id: "" }] },
       [COUNT_PATH]: { total: 1 },
     });
-    const listed = await listLibraries(t, { all: false });
+    const listed = await listLibraries(t, { allowed: ["coding-agent::ok"] });
     expect(listed.libraries.map((row) => row.bankId)).toEqual(["coding-agent::ok"]);
   });
 
@@ -124,7 +134,9 @@ describe("listing a server's libraries", () => {
       },
       [COUNT_PATH]: { total: 0 },
     });
-    const listed = await listLibraries(t, { all: false });
+    const listed = await listLibraries(t, {
+      allowed: ["coding-agent::a", "coding-agent::b", "coding-agent::c"],
+    });
     expect(listed.libraries.map((row) => row.label)).toEqual(["Nice name", "raw b", "coding-agent::c"]);
   });
 });
@@ -132,27 +144,45 @@ describe("listing a server's libraries", () => {
 describe("removing a library", () => {
   it("refuses an id the server is not showing, and sends no delete at all", async () => {
     const { t, asked } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
-    await expect(removeLibrary(t, "coding-agent::typo", false)).rejects.toThrow("no such bank");
+    await expect(
+      removeLibrary(t, "coding-agent::typo", { current: "coding-agent::typo", allowed: ["coding-agent::typo"] }),
+    ).rejects.toThrow("no such bank");
     expect(asked.some((call) => call.method === "DELETE")).toBe(false);
   });
 
-  it("refuses a bank this listing is not scoped to, so 'show mine' cannot delete someone else's", async () => {
+  it("refuses another tenant's bank before it even lists, so no request leaves the process", async () => {
     const { t, asked } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
-    await expect(removeLibrary(t, "someone-elses", false)).rejects.toThrow("no such bank");
-    expect(asked.some((call) => call.method === "DELETE")).toBe(false);
+    await expect(removeLibrary(t, "someone-elses", POLICY)).rejects.toThrow(
+      /only this profile's own bank can be removed here/,
+    );
+    expect(asked).toEqual([]);
   });
 
-  it("deletes one that is, addressed by its encoded id", async () => {
+  it("deletes the current bank, addressed by its encoded id", async () => {
     const { t, asked } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
-    await removeLibrary(t, "coding-agent::hindsight-dsh", false);
+    await removeLibrary(t, "coding-agent::hindsight-dsh", POLICY);
     const deleted = asked.find((call) => call.method === "DELETE");
     expect(deleted?.url).toBe("http://127.0.0.1:9077/v1/default/banks/coding-agent%3A%3Ahindsight-dsh");
   });
 
-  it("uses the same prefix for listing and for the delete guard", async () => {
+  it("reads a shared bank named in manageBanks but refuses to delete it", async () => {
+    const shared = {
+      current: "coding-agent::hindsight-dsh",
+      allowed: ["coding-agent::hindsight-dsh", "coding-agent::ifs"],
+    };
     const { t, asked } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
-    await removeLibrary(t, "someone-elses", true);
-    expect(asked.some((call) => call.method === "DELETE" && call.url.endsWith("someone-elses"))).toBe(true);
+    await expect(removeLibrary(t, "coding-agent::ifs", shared)).rejects.toThrow(/only this profile's own bank/);
+    expect(asked.some((call) => call.method === "DELETE")).toBe(false);
+    // ...while a read of the same shared bank is fine.
+    await expect(removeLibrary(t, "coding-agent::hindsight-dsh", shared)).resolves.toBeUndefined();
+  });
+
+  it("deletes nothing when the process resolved no bank", async () => {
+    const { t, asked } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
+    await expect(
+      removeLibrary(t, "coding-agent::hindsight-dsh", { current: "", allowed: ["coding-agent::hindsight-dsh"] }),
+    ).rejects.toThrow(/no bank here/);
+    expect(asked).toEqual([]);
   });
 });
 
@@ -172,17 +202,20 @@ describe("answering the settings page", () => {
     expect(body.endpoint).toBe("http://127.0.0.1:9077/");
     expect(body.serverMode).toBe("daemon");
     expect(body.disabled).toBe(false);
-    expect(body.all).toBe(false);
-    expect((body.libraries as unknown[]).length).toBe(2);
+    // One managed bank, not the server's three: the route lists what this profile may manage.
+    expect((body.libraries as unknown[]).length).toBe(1);
+    expect(body.total).toBe(3);
+    expect(body.hidden).toBe(2);
     expect(answer.headers.get("cache-control")).toBe("no-store");
   });
 
-  it("honours the page's request to widen the listing", async () => {
+  it("ignores ?all=1: the widening it used to do is a query string, so it cannot be the guard", async () => {
     const { t } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
     const answer = await handleLibraryRequest(req("GET", "http://dsh.internal/api/hindsight/libraries?all=1"), deps(t));
-    const body = (await answer.json()) as { all: boolean; libraries: unknown[] };
-    expect(body.all).toBe(true);
-    expect(body.libraries).toHaveLength(3);
+    const body = (await answer.json()) as { libraries: Array<{ bankId: string }>; hidden: number };
+    expect(body.libraries.map((row) => row.bankId)).toEqual(["coding-agent::hindsight-dsh"]);
+    // It still reports the server's total as a number, and nothing else about those banks.
+    expect(body.hidden).toBe(2);
   });
 
   it("deletes on POST and answers with the state AFTER it, in one round trip", async () => {
@@ -205,32 +238,80 @@ describe("answering the settings page", () => {
       },
     };
     const answer = await handleLibraryRequest(
-      req("POST", "http://dsh.internal/api/hindsight/libraries", { action: "delete", bankId: "coding-agent::hindsight-dsh" }),
+      req("POST", "http://dsh.internal/api/hindsight/libraries", {
+        action: "delete",
+        bankId: "coding-agent::hindsight-dsh",
+        confirmBankId: "coding-agent::hindsight-dsh",
+      }),
       deps(server),
     );
     const body = (await answer.json()) as { ok: boolean; libraries: Array<{ bankId: string }> };
     expect(answer.status).toBe(200);
     expect(body.ok).toBe(true);
     expect(asked.some((call) => call.method === "DELETE")).toBe(true);
-    expect(body.libraries.map((row) => row.bankId)).toEqual(["coding-agent::ifs"]);
+    expect(body.libraries).toEqual([]);
   });
 
-  it("answers a refused delete with its own status and reason, not with 'unreachable'", async () => {
+  it("answers a cross-bank delete with 403, before any request to the server", async () => {
+    const { t, asked } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
+    const answer = await handleLibraryRequest(
+      req("POST", "http://dsh.internal/api/hindsight/libraries", {
+        action: "delete",
+        bankId: "someone-elses",
+        confirmBankId: "someone-elses",
+      }),
+      deps(t),
+    );
+    expect(answer.status).toBe(403);
+    await expect(answer.json()).resolves.toMatchObject({ ok: false, code: "refused" });
+    expect(asked).toEqual([]);
+  });
+
+  it("answers a delete of a bank the server no longer lists with 404, not 403", async () => {
     const { t } = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
     const answer = await handleLibraryRequest(
-      req("POST", "http://dsh.internal/api/hindsight/libraries", { action: "delete", bankId: "coding-agent::typo" }),
-      deps(t),
+      req("POST", "http://dsh.internal/api/hindsight/libraries", {
+        action: "delete",
+        bankId: "coding-agent::gone",
+        confirmBankId: "coding-agent::gone",
+      }),
+      deps(t, { currentBank: () => "coding-agent::gone", allowedBanks: () => ["coding-agent::gone"] }),
     );
     expect(answer.status).toBe(404);
     await expect(answer.json()).resolves.toMatchObject({ ok: false, code: "refused" });
   });
 
-  it("rejects a body that is not a delete request", async () => {
+  it("rejects a body that is not a fully confirmed delete request", async () => {
     const { t } = transport({ "/v1/default/banks": BANKS });
     const cases: Array<[string, Request]> = [
       ["not JSON", new Request("http://dsh.internal/api/hindsight/libraries", { method: "POST", body: "{" })],
       ["no action", req("POST", "http://dsh.internal/api/hindsight/libraries", { bankId: "a" })],
       ["no bank", req("POST", "http://dsh.internal/api/hindsight/libraries", { action: "delete" })],
+      // The explicit guard: the id has to be repeated, so a body that names the bank once (a
+      // copied row, a client that skipped the dialog) destroys nothing.
+      [
+        "no confirmation",
+        req("POST", "http://dsh.internal/api/hindsight/libraries", {
+          action: "delete",
+          bankId: "coding-agent::hindsight-dsh",
+        }),
+      ],
+      [
+        "confirmation of another bank",
+        req("POST", "http://dsh.internal/api/hindsight/libraries", {
+          action: "delete",
+          bankId: "coding-agent::hindsight-dsh",
+          confirmBankId: "coding-agent::ifs",
+        }),
+      ],
+      [
+        "old all:true body",
+        req("POST", "http://dsh.internal/api/hindsight/libraries", {
+          action: "delete",
+          bankId: "someone-elses",
+          all: true,
+        }),
+      ],
     ];
     for (const [name, request] of cases) {
       const answer = await handleLibraryRequest(request, deps(t));
@@ -267,11 +348,5 @@ describe("answering the settings page", () => {
     current = second.t;
     const again = await handleLibraryRequest(req("GET"), deps(first.t, { transport: () => current }));
     expect(((await again.json()) as { endpoint: string }).endpoint).toBe(second.t.apiUrl);
-  });
-});
-
-describe("the bank prefix this feature is scoped to", () => {
-  it("is the same one the reports filter on", () => {
-    expect(BANK_PREFIX).toBe("coding-agent::");
   });
 });

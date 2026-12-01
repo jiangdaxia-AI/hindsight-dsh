@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Config } from "../vendor/coding-agents/src/core/config";
 import type { SyncStatus } from "../vendor/coding-agents/src/core/status";
+import { bankPolicyOf } from "./bank-policy";
 import {
   collectBank,
   describeInvalid,
@@ -47,12 +48,19 @@ function stubApi(overrides: Partial<InspectApi> = {}): InspectApi {
   };
 }
 
-function deps(overrides: Partial<InspectDeps> = {}): InspectDeps {
+/**
+ * Deps for one report, with the policy the resolver would have built: this directory's bank, plus
+ * whatever `manageBanks` names (passed through `extraBanks`).
+ */
+function deps(overrides: Partial<InspectDeps> = {}, extraBanks: string[] = []): InspectDeps {
+  const bankId = overrides.bankId ?? "coding-agent::repo";
+  const config = overrides.cfg ?? cfg({ manageBanks: extraBanks } as Partial<Config>);
   return {
     api: stubApi(),
-    cfg: cfg(),
+    cfg: config,
     directory: "/tmp/repo",
-    bankId: "coding-agent::repo",
+    bankId,
+    policy: bankPolicyOf(config, bankId),
     ...overrides,
   };
 }
@@ -70,9 +78,11 @@ describe("reading /hindsight's own arguments", () => {
     expect(parseInspectInput("   ")).toEqual({ kind: "overview" });
   });
 
-  it("reads the subcommands, with --all only where it means something", () => {
-    expect(parseInspectInput("banks")).toEqual({ kind: "banks", all: false });
-    expect(parseInspectInput("banks --all")).toEqual({ kind: "banks", all: true });
+  it("reads the subcommands, and refuses the flag that used to widen banks", () => {
+    expect(parseInspectInput("banks")).toEqual({ kind: "banks" });
+    // `--all` listed every bank on the server; the readable set is policy, so the flag is gone from
+    // the grammar rather than accepted and ignored differently by each front door.
+    expect(parseInspectInput("banks --all")).toEqual({ kind: "invalid", word: "--all" });
     // A bank id contains `::`, so the id must survive as ONE word.
     expect(parseInspectInput("bank coding-agent::hindsight-main")).toEqual({
       kind: "bank",
@@ -271,33 +281,32 @@ describe("the bank listing", () => {
     }),
   });
 
-  it("shows this integration's banks by default, newest write first", async () => {
-    const report = await collectBanks(deps({ api }));
+  it("shows only the bank(s) this profile manages, newest write first", async () => {
+    const report = await collectBanks(deps({ api }, ["coding-agent::hindsight-main", "coding-agent::old"]));
     expect(report.total).toBe(3);
     expect(report.shown.map((bank) => bank.bankId)).toEqual(["coding-agent::hindsight-main", "coding-agent::old"]);
+    // `shared::team` is on the server and stays out of the report — including when the profile
+    // manages two banks of its own. There is no argument that adds it.
     expect(report.hidden).toBe(1);
   });
 
-  it("adds everything with --all, and nothing is then hidden", async () => {
-    const report = await collectBanks(deps({ api }), true);
-    expect(report.shown.map((bank) => bank.bankId)).toEqual([
-      "shared::team",
-      "coding-agent::hindsight-main",
-      "coding-agent::old",
-    ]);
-    expect(report.hidden).toBe(0);
+  it("shows nothing of another tenant's, even one named like this integration's", async () => {
+    const report = await collectBanks(deps({ api }));
+    expect(report.shown).toEqual([]);
+    expect(report.hidden).toBe(3);
   });
 
   it("renders a table with the counts the list endpoint already carries", async () => {
-    const text = formatBanks(await collectBanks(deps({ api })), false);
+    const text = formatBanks(await collectBanks(deps({ api }, ["coding-agent::hindsight-main"])));
     expect(text).toContain("coding-agent::hindsight-main");
     expect(text).toContain("686");
-    expect(text).toContain("1 more bank(s) not created by this integration — add --all");
+    expect(text).toContain("2 more bank(s) on this server are not managed by this profile");
+    expect(text).not.toContain("--all");
   });
 
   it("says so when nothing has been recorded yet", () => {
-    const text = formatBanks({ total: 0, shown: [], hidden: 0 }, false);
-    expect(text).toContain("no banks yet");
+    const text = formatBanks({ total: 0, shown: [], hidden: 0 });
+    expect(text).toContain("no bank managed here yet");
   });
 });
 
@@ -329,7 +338,7 @@ describe("the overview", () => {
     expect(text).toContain("/tmp/repo → coding-agent::hindsight-main");
     expect(text).toContain("686 facts · 7 documents · 5 knowledge pages");
     expect(text).toContain("sync      synced · gitlog yes · deepen 3/36");
-    expect(text).toContain("2 bank(s) from this integration, 2 total");
+    expect(text).toContain("1 bank(s) managed here, 2 total");
   });
 
   it("still answers when the server is down — that is when it is asked", async () => {
@@ -366,7 +375,7 @@ describe("one bank", () => {
       pages: async () => ["Component map", "Core concepts"],
       activeOperations: async () => 2,
     });
-    const text = formatBank(await collectBank(deps({ api }), BANK.bankId));
+    const text = formatBank(await collectBank(deps({ api, bankId: BANK.bankId }), BANK.bankId));
     expect(text).toContain(`bank       ${BANK.bankId}`);
     expect(text).toContain("documents  7");
     expect(text).toContain("pages      2 — Component map, Core concepts");
@@ -382,9 +391,62 @@ describe("one bank", () => {
         throw new Error("nope");
       },
     });
-    const text = formatBank(await collectBank(deps({ api }), "coding-agent::gone"));
+    const text = formatBank(await collectBank(deps({ api, bankId: "coding-agent::gone" }), "coding-agent::gone"));
     expect(text).toContain("operations — (the server did not answer)");
     expect(text).toContain("pages      none yet");
+  });
+});
+
+describe("the bank policy on the read surfaces", () => {
+  it("refuses another bank's detail without sending a single request", async () => {
+    let calls = 0;
+    const api = stubApi({
+      banks: async () => {
+        calls += 1;
+        return { total: 2, banks: [BANK] };
+      },
+      documentCount: async () => {
+        calls += 1;
+        return 0;
+      },
+      pages: async () => {
+        calls += 1;
+        return [];
+      },
+      activeOperations: async () => {
+        calls += 1;
+        return 0;
+      },
+    });
+    await expect(collectBank(deps({ api }), "someone-elses")).rejects.toThrow(/not managed by this profile/);
+    expect(calls).toBe(0);
+  });
+
+  it("refuses another bank's documents without sending a single request", async () => {
+    const asked: string[] = [];
+    const api = stubApi({
+      documents: async (bankId: string) => {
+        asked.push(bankId);
+        return { total: 0, items: [] };
+      },
+    });
+    await expect(
+      collectDocuments(deps({ api }), { bankId: "team-knowledge", limit: 20, tags: [] }),
+    ).rejects.toThrow(/not managed by this profile/);
+    expect(asked).toEqual([]);
+  });
+
+  it("reads a bank named in manageBanks, and still nothing beyond it", async () => {
+    const api = stubApi({ banks: async () => ({ total: 2, banks: [BANK] }) });
+    const text = formatBank(await collectBank(deps({ api }, [BANK.bankId]), BANK.bankId));
+    expect(text).toContain(BANK.bankId);
+    await expect(collectBank(deps({ api }, [BANK.bankId]), "another")).rejects.toThrow(/not managed/);
+  });
+
+  it("names the managed set in the refusal, not the server's banks", async () => {
+    await expect(collectBank(deps(), "team-knowledge")).rejects.toThrow(
+      'bank "team-knowledge" is not managed by this profile (managed: "coding-agent::repo")',
+    );
   });
 });
 
@@ -397,7 +459,7 @@ describe("the document listing", () => {
   it("lists id, last write and provenance, newest first", async () => {
     const api = stubApi({ documents: async () => ({ total: 2, items: DOCS }) });
     const text = formatDocuments(
-      await collectDocuments(deps({ api }), { bankId: BANK.bankId, limit: 20, tags: [] }),
+      await collectDocuments(deps({ api, bankId: BANK.bankId }), { bankId: BANK.bankId, limit: 20, tags: [] }),
     );
     expect(text).toContain(`Hindsight documents · ${BANK.bankId}`);
     expect(text).toContain("DOCUMENT");
@@ -408,7 +470,7 @@ describe("the document listing", () => {
   it("names the filter it applied, and says a tag is required rather than any", async () => {
     const api = stubApi({ documents: async () => ({ total: 2, items: DOCS }) });
     const text = formatDocuments(
-      await collectDocuments(deps({ api }), {
+      await collectDocuments(deps({ api, bankId: BANK.bankId }), {
         bankId: BANK.bankId,
         limit: 20,
         tags: ["source:chat", "harness:dsh"],
@@ -422,7 +484,7 @@ describe("the document listing", () => {
   it("says how many were left out when the limit bites", async () => {
     const api = stubApi({ documents: async () => ({ total: 137, items: DOCS }) });
     const text = formatDocuments(
-      await collectDocuments(deps({ api }), { bankId: BANK.bankId, limit: 2, tags: [] }),
+      await collectDocuments(deps({ api, bankId: BANK.bankId }), { bankId: BANK.bankId, limit: 2, tags: [] }),
     );
     expect(text).toContain("showing 2 of 137 — raise --limit (max 500)");
   });
@@ -430,7 +492,7 @@ describe("the document listing", () => {
   it("distinguishes an empty filter result from an empty bank", async () => {
     const api = stubApi({ documents: async () => ({ total: 0, items: [] }) });
     const text = formatDocuments(
-      await collectDocuments(deps({ api }), { bankId: BANK.bankId, limit: 20, tags: ["source:upload"] }),
+      await collectDocuments(deps({ api, bankId: BANK.bankId }), { bankId: BANK.bankId, limit: 20, tags: ["source:upload"] }),
     );
     expect(text).toContain("no documents match");
     expect(text).toContain("tags source:upload (all)");
@@ -438,7 +500,9 @@ describe("the document listing", () => {
 
   it("shows a row with no tags as a dash rather than a blank column", async () => {
     const api = stubApi({ documents: async () => ({ total: 1, items: [{ id: "x", tags: [] }] }) });
-    const text = formatDocuments(await collectDocuments(deps({ api }), { bankId: "b", limit: 20, tags: [] }));
+    const text = formatDocuments(
+      await collectDocuments(deps({ api, bankId: "b" }), { bankId: "b", limit: 20, tags: [] }),
+    );
     expect(text).toMatch(/x\s+—/);
   });
 });
@@ -517,9 +581,13 @@ describe("dispatch", () => {
       banks: async () => ({ total: 1, banks: [BANK] }),
       documents: async () => ({ total: 1, items: [{ id: "gitlog:repo", tags: ["source:git"] }] }),
     });
-    expect(await runInspect(deps({ api }), { kind: "banks", all: false })).toContain("Hindsight banks");
-    expect(await runInspect(deps({ api }), { kind: "bank", bankId: BANK.bankId })).toContain(`bank       ${BANK.bankId}`);
-    expect(await runInspect(deps({ api }), { kind: "documents", bankId: BANK.bankId, limit: 20, tags: [] })).toContain(
+    expect(await runInspect(deps({ api, bankId: BANK.bankId }), { kind: "banks" })).toContain("Hindsight banks");
+    expect(await runInspect(deps({ api, bankId: BANK.bankId }), { kind: "bank", bankId: BANK.bankId })).toContain(
+      `bank       ${BANK.bankId}`,
+    );
+    expect(
+      await runInspect(deps({ api, bankId: BANK.bankId }), { kind: "documents", bankId: BANK.bankId, limit: 20, tags: [] }),
+    ).toContain(
       "Hindsight documents",
     );
     expect(await runInspect(deps({ api }), { kind: "doctor" })).toContain("hindsight doctor");

@@ -614,7 +614,7 @@ function LibrariesCard({
 }: {
   t: Translate;
   state: LibrariesState;
-  onRefresh: (all?: boolean) => void;
+  onRefresh: () => void;
   onAskRemove: (bankId: string) => void;
   onCancelRemove: () => void;
   onConfirmRemove: () => void;
@@ -630,8 +630,8 @@ function LibrariesCard({
   // it already has; the refresh button is there for staleness, so the page does not re-ask the
   // server every time it is looked at.
   useEffect(() => {
-    if (state.status === "idle") onRefresh(state.all);
-  }, [state.status, state.all, onRefresh]);
+    if (state.status === "idle") onRefresh();
+  }, [state.status, onRefresh]);
 
   const loading = state.status === "loading" || state.status === "idle";
   // The row being deleted is locked by the controller's one-in-flight guarantee; the REST of the
@@ -645,7 +645,7 @@ function LibrariesCard({
       variant="outline"
       size="sm"
       onClick={() => {
-        onRefresh(state.all);
+        onRefresh();
       }}
     >
       {t("librariesRetry")}
@@ -663,7 +663,7 @@ function LibrariesCard({
             aria-label={t("librariesRefresh")}
             disabled={loading}
             onClick={() => {
-              onRefresh(state.all);
+              onRefresh();
             }}
           />
         </Tooltip>
@@ -744,32 +744,13 @@ function LibrariesCard({
         </ul>
       )}
 
-      {loading || state.status === "unavailable" ? null : (
+      {loading || state.status === "unavailable" || state.hidden === 0 ? null : (
+        // A count, not a control. This card used to offer "show every library on this server" and a
+        // way back; both are gone because the route no longer widens (see bank-admin.ts). A button
+        // that asked for something the host refuses would be worse than no button, and a listing of
+        // other tenants' banks is not this page's business.
         <div style={{ ...rowStyle, paddingBottom: 8 }}>
-          {state.all ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                onRefresh(false);
-              }}
-            >
-              {t("librariesShowMine")}
-            </Button>
-          ) : state.hidden > 0 ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                onRefresh(true);
-              }}
-            >
-              {t("librariesShowAll")}
-            </Button>
-          ) : null}
-          {!state.all && state.hidden > 0 ? (
-            <p style={{ ...hintStyle, alignSelf: "center" }}>{t("librariesHidden", { n: state.hidden })}</p>
-          ) : null}
+          <p style={{ ...hintStyle, alignSelf: "center" }}>{t("librariesHidden", { n: state.hidden })}</p>
         </div>
       )}
 

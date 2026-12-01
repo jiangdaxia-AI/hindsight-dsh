@@ -179,7 +179,6 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
       rows: [],
       error: undefined,
       endpoint: undefined,
-      all: false,
       hidden: 0,
       confirming: undefined,
       deleting: undefined,
@@ -283,7 +282,7 @@ describe("the settings page, rendered", () => {
     expect(html).toContain("librariesFailed");
     expect(html).toContain("ECONNREFUSED");
     (button(seen, "librariesRetry")?.onClick as () => void)();
-    expect(props.refreshLibraries).toHaveBeenCalledWith(false);
+    expect(props.refreshLibraries).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a list that survived a failed action, with the reason above it", () => {
@@ -307,20 +306,15 @@ describe("the settings page, rendered", () => {
     expect(html).toContain("librariesEmptyHint");
   });
 
-  it("offers to widen the list only when there is something left out", () => {
+  it("states how many banks it leaves out, and offers no control that would fetch them", () => {
+    // The route cannot widen any more (`?all=1` is ignored, see bank-admin.ts), so the card must
+    // not render a button whose only possible outcome is the same list again.
     const hidden = page(cardState({ rows: [ROW], hidden: 3 }));
-    expect(hidden.html).toContain("librariesShowAll");
     expect(hidden.html).toContain('librariesHidden({"n":3})');
-    // Nothing hidden: an offer to show more would be a control that does nothing.
-    expect(page(cardState({ rows: [ROW], hidden: 0 })).html).not.toContain("librariesShowAll");
-    // Already widened: the way back is the narrower list.
-    expect(page(cardState({ rows: [ROW], all: true, hidden: 0 })).html).toContain("librariesShowMine");
-  });
-
-  it("asks the server to widen, so the narrower default is not just a label", () => {
-    const { seen, props } = page(cardState({ rows: [ROW], hidden: 3 }));
-    (button(seen, "librariesShowAll")?.onClick as () => void)();
-    expect(props.refreshLibraries).toHaveBeenCalledWith(true);
+    expect(hidden.html).not.toContain("librariesShowAll");
+    expect(hidden.html).not.toContain("librariesShowMine");
+    // Nothing hidden: no line, no offer.
+    expect(page(cardState({ rows: [ROW], hidden: 0 })).html).not.toContain("librariesHidden");
   });
 
   it("labels each delete control with the library it removes", () => {

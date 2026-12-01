@@ -49,9 +49,7 @@ export interface LibrariesState {
   error: string | undefined;
   /** The server the last successful listing came from. */
   endpoint: string | undefined;
-  /** Whether banks this integration did not create are included. */
-  all: boolean;
-  /** How many banks the listing left out because `all` is false. */
+  /** How many banks on the server are outside this profile's managed set. */
   hidden: number;
   /** The bank a delete is being confirmed for; the confirmation is open while this is set. */
   confirming: string | undefined;
@@ -183,7 +181,6 @@ export class HindsightCardController {
     rows: [],
     error: undefined,
     endpoint: undefined,
-    all: false,
     hidden: 0,
     confirming: undefined,
     deleting: undefined,
@@ -337,7 +334,7 @@ export class HindsightCardController {
         this.stage(field, value);
       },
       runSetup: (): Promise<void> => this.runSetup(),
-      refreshLibraries: (all = false): Promise<void> => this.loadLibraries(all),
+      refreshLibraries: (): Promise<void> => this.loadLibraries(),
       askRemove: (bankId: string) => {
         this.askRemove(bankId);
       },
@@ -360,23 +357,18 @@ export class HindsightCardController {
    * refresh racing it would bump the generation and strand the delete's `deleting`/`confirming`
    * state forever — the old code let the user click "refresh" mid-delete and lock the whole card.
    *
-   * @param all - include banks this integration did not create.
+   * There is no "which banks" argument: the host answers with the profile's managed set, and the
+   * page has no way to ask for another tenant's (see bank-admin.ts). A refresh is a refresh.
    */
-  async loadLibraries(all = false): Promise<void> {
+  async loadLibraries(): Promise<void> {
     if (this.libraries.deleting !== undefined) return;
     const generation = ++this.libraryGeneration;
     this.libraries.status = "loading";
     this.libraries.error = undefined;
     this.libraries.removedLabel = undefined;
-    // OPTIMISTIC, and rolled back on failure below: the toggle button and the hidden count read
-    // `all`, so leaving a flipped value behind while the rows on screen are still the OTHER
-    // view's would render a list that lies about which question it answers.
-    const previousAll = this.libraries.all;
-    this.libraries.all = all;
     this.publish();
-    const answer = await this.callLibraries("GET", all);
+    const answer = await this.callLibraries("GET");
     if (generation !== this.libraryGeneration) return;
-    if (answer === undefined || answer.ok !== true) this.libraries.all = previousAll;
     this.applyLibraries(answer);
   }
 
@@ -408,7 +400,14 @@ export class HindsightCardController {
     this.libraries.deleting = bankId;
     this.libraries.error = undefined;
     this.publish();
-    const answer = await this.callLibraries("POST", this.libraries.all, { action: "delete", bankId });
+    // `confirmBankId` is the host's explicit deletion guard (see bank-admin.ts): the id is repeated
+    // because the user confirmed THIS row in the dialog, and the host refuses a body that names it
+    // only once. Sending it here is what turns the dialog's acknowledgement into an authorisation.
+    const answer = await this.callLibraries("POST", {
+      action: "delete",
+      bankId,
+      confirmBankId: bankId,
+    });
     // Unconditional cleanup first: the lock and the dialog must not survive a lost generation.
     this.libraries.deleting = undefined;
     if (generation !== this.libraryGeneration) {
@@ -438,16 +437,14 @@ export class HindsightCardController {
    * a retry, and the card words it differently — so the distinction is made here, not at the view.
    *
    * @param method - GET to list, POST to act.
-   * @param all - whether the listing should include banks of every origin.
    * @param body - the JSON body of a POST.
    */
   private async callLibraries(
     method: "GET" | "POST",
-    all: boolean,
     body?: unknown,
   ): Promise<LibrariesResponse | undefined> {
     if (typeof fetch !== "function") return undefined;
-    const url = all ? `${LIBRARY_CLIENT_ROUTE}?all=1` : LIBRARY_CLIENT_ROUTE;
+    const url = LIBRARY_CLIENT_ROUTE;
     let response: Response;
     try {
       response = await fetch(url, {
@@ -493,7 +490,6 @@ export class HindsightCardController {
     this.libraries.status = "ready";
     this.libraries.rows = answer.libraries;
     this.libraries.endpoint = answer.endpoint;
-    this.libraries.all = answer.all;
     this.libraries.hidden = answer.hidden;
     this.libraries.error = undefined;
     this.publish();

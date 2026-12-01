@@ -43,6 +43,7 @@ import { log } from "../vendor/coding-agents/src/core/log";
 import { SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-credentials";
 import { registerHindsightCommand, type CommandScope } from "./command";
 import { handleLibraryRequest, LIBRARY_ROUTE, type BankAdminDeps } from "./bank-admin";
+import { bankPolicyOf } from "./bank-policy";
 import { DEFAULT_SETTINGS, NAMESPACE, type DshSettings } from "./fields";
 import { HARNESS } from "./harness";
 import { inspectDepsOf, type InspectDeps } from "./inspect";
@@ -602,18 +603,23 @@ export function apply(ctx: HostContext, config?: unknown): void {
     /**
      * Everything the settings page's library list needs, resolved per request.
      *
-     * `process.cwd()` rather than a session's directory: the page asks about the whole SERVER, and
-     * the directory only decides which bank this process would write to — which the list does not
-     * use. It matters in one case, though: with `optInOnly` set, an un-opted directory resolves to
-     * "disabled", and the resolved config still carries the endpoint, so the list works there too
-     * and the page says memory is off for this process.
+     * `process.cwd()` rather than a session's directory: the page is about THIS process's memory,
+     * and the bank it would write to is the one it may manage. With `optInOnly` set, an un-opted
+     * directory resolves to "disabled" and no bank: the route still answers (the resolved config
+     * carries the endpoint) but shows nothing it may not touch, and deletes nothing.
+     *
+     * The policy is built here, once per request, from the same resolved config the runtime uses —
+     * so editing `manageBanks` and saving is what changes the page's reach, not a cache.
      */
     const libraryDeps = (): BankAdminDeps => {
       const memory = resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config)));
+      const policy = bankPolicyOf(memory.cfg, memory.bankId);
       return {
         transport: () => memory.client,
         serverMode: () => memory.cfg.serverMode,
         disabled: () => memory.cfg.disabled,
+        currentBank: () => policy.current,
+        allowedBanks: () => policy.allowed,
       };
     };
 

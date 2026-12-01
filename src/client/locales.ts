@@ -19,7 +19,7 @@ const en = {
 
   libraries: "Project libraries",
   librariesHint:
-    "Every project this server keeps memory for. Deleting one removes its facts, knowledge pages and recorded conversations — the repository itself is untouched.",
+    "The memory this profile manages — its own bank, plus any `manageBanks` you configured. Deleting one removes its facts, knowledge pages and recorded conversations — the repository itself is untouched.",
   librariesLoading: "Reading the server…",
   librariesEmpty: "No project library yet.",
   librariesEmptyHint: "The first session in a repository creates one.",
@@ -31,7 +31,7 @@ const en = {
   librariesRefresh: "Refresh",
   librariesShowAll: "Show every library on this server",
   librariesShowMine: "Only this plugin's libraries",
-  librariesHidden: "{n} more on this server belong to something else",
+  librariesHidden: "{n} more on this server are not managed by this profile",
   librariesEndpoint: "Server",
   librarySessions: "{n} sessions",
   librarySessionsOne: "1 session",
@@ -185,7 +185,7 @@ const zh: typeof en = {
 
   libraries: "项目记忆库",
   librariesHint:
-    "这个服务器为每个项目保存的记忆库。删除会连同它的事实、知识页和已记录的会话一起移除——不会动到项目本身。",
+    "这个配置档管理的记忆库：它自己的那个，加上你在 `manageBanks` 中显式配置的。删除会连同它的事实、知识页和已记录的会话一起移除——不会动到项目本身。",
   librariesLoading: "正在读取服务器…",
   librariesEmpty: "还没有任何项目记忆库。",
   librariesEmptyHint: "在某个仓库里开始第一次会话就会建一个。",
@@ -196,7 +196,7 @@ const zh: typeof en = {
   librariesRefresh: "刷新",
   librariesShowAll: "显示这个服务器上的全部记忆库",
   librariesShowMine: "只看本插件创建的记忆库",
-  librariesHidden: "这个服务器上还有 {n} 个属于其他来源",
+  librariesHidden: "这个服务器上还有 {n} 个记忆库不归本配置档管理",
   librariesEndpoint: "服务器",
   librarySessions: "{n} 个历史会话",
   librarySessionsOne: "1 个历史会话",

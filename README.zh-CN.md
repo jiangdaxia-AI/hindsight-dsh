@@ -180,7 +180,7 @@ dsh 压缩上下文 ── session/event ─▶ 被丢弃的片段保留为 comp
 
 ```text
 /hindsight                        当前仓库：解析到的记忆库、记录、同步状态、日志路径
-/hindsight banks [--all]          服务器上所有记忆库，按最近写入排序
+/hindsight banks                  本配置档管理的记忆库，按最近写入排序
 /hindsight bank <bank_id>         单个记忆库：文档、知识页、进行中的抽取
 /hindsight documents <bank_id>    文档本身：id、最后写入、来源标签
 /hindsight doctor                 插件自检：绑定行、守护进程、配置、日志
@@ -193,12 +193,14 @@ hindsight · dsh memory
   repo      /Users/me/work/api → coding-agent::api
   records   686 facts · 7 documents · 5 knowledge pages · last write 2026-10-14 15:01
   sync      synced · gitlog yes · deepen 12/36 · chats 4 · pages 5 · survey 2 behind · ops 0
-  projects  2 bank(s) from this integration, 2 total — /hindsight banks
+  projects  1 bank(s) managed here, 2 total — /hindsight banks
   config    ~/.hindsight/coding-agent.json
   logs      ~/.hindsight/coding-agents-logs
 ```
 
-同样的列表也在设置页——**设置 → Hindsight 记忆 → 记忆库与诊断**——并额外提供报告刻意不做的唯一破坏性操作：删除记忆库。默认只列出本插件创建的库（`coding-agent::*`）；*显示此服务器上的所有库* 会放宽列表。服务器答不出的计数显示为 `—`，不会显示成 `0`。
+同样的列表也在设置页——**设置 → Hindsight 记忆 → 记忆库与诊断**——并额外提供报告刻意不做的唯一破坏性操作：删除记忆库。两个入口都只覆盖**本配置档配置的那个记忆库**，加上你在 `manageBanks` 里显式点名的库：没有参数、查询串或“显示全部”能放宽它。服务器答不出的计数显示为 `—`，不会显示成 `0`。
+
+删除的范围更窄：只能删除当前配置档自己的库，POST 请求体必须在 `confirmBankId` 里重复该 ID，宿主在真正删除前还会重新读取服务器列表。仅通过 `manageBanks` 获得读取权限的库无法从这里删除。
 
 有些机器 `PATH` 上没有 `node`，而 dsh 自带一个——这恰好是本插件最常调试的机器。`scripts/hindsight-dsh` 就是为此存在的：它用应用的二进制以 Node 模式跑同一套 CLI，有真实 `node` 时优先用它。
 

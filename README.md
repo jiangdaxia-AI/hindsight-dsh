@@ -176,6 +176,21 @@ model route, not preferences. Both live in `~/.hindsight/coding-agent.json` (or 
 | `reflectPatienceMs` | 5000 | How long one step waits for that session's synthesis of the bank's history. After that the step is answered from a knowledge-page search and the synthesis is left running. `0` never waits. |
 | `reflectTimeoutMs` | 20000 | How long the synthesis may take to *succeed*. A slow model route needs this in the minutes. |
 
+**The recall tool's deadline** is the same kind of measurement, and it used to be a constant:
+`hindsight_recall_facts` waited 20 s, while `budget: "mid"` recall on a populated bank measures
+21–25 s — so the shared search aborted on every call there and no setting could raise it. It is now
+120 s by default and configurable in the same file (`HINDSIGHT_RECALL_TIMEOUT_MS`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `recallTimeoutMs` | 120000 | How long `hindsight_recall_facts` waits for the server. Keep it below `reflectToolTimeoutMs`: a recall that needs a synthesis-sized budget is a symptom, not a setting. |
+
+**Which banks the reports may touch** (`manageBanks`, or `HINDSIGHT_MANAGE_BANKS` as a
+comma-separated list) defaults to empty, meaning exactly the bank this profile resolves to. Name
+extra ids there only if several projects deliberately share banks; the deletion guard still accepts
+only the current bank, and nothing outside the list is listable, readable or deletable from the
+command, the CLI or the settings page.
+
 ## How it works
 
 ```
@@ -223,9 +238,9 @@ open the same read-only reports to *you*:
 
 ```text
 /hindsight                        this repository: resolved bank, records, sync state, log paths
-/hindsight banks [--all]          every bank on the server, newest write first
-/hindsight bank <bank_id>         one bank: documents, knowledge pages, running extractions
-/hindsight documents <bank_id>    the documents themselves: id, last write, provenance tags
+/hindsight banks                  the bank(s) this profile manages, newest write first
+/hindsight bank <bank_id>         one managed bank: documents, knowledge pages, running extractions
+/hindsight documents <bank_id>    that bank's documents: id, last write, provenance tags
 /hindsight doctor                 plugin self-check: bind line, daemon, config, logs
 ```
 
@@ -236,15 +251,21 @@ hindsight · dsh memory
   repo      /Users/me/work/api → coding-agent::api
   records   686 facts · 7 documents · 5 knowledge pages · last write 2026-10-14 15:01
   sync      synced · gitlog yes · deepen 12/36 · chats 4 · pages 5 · survey 2 behind · ops 0
-  projects  2 bank(s) from this integration, 2 total — /hindsight banks
+  projects  1 bank(s) managed here, 2 total — /hindsight banks
   config    ~/.hindsight/coding-agent.json
   logs      ~/.hindsight/coding-agents-logs
 ```
 
 The same listing is on the settings page — **Settings → Hindsight → Project libraries** — where it
-also carries the one destructive action the reports deliberately do not: deleting a bank. Only banks
-this plugin created (`coding-agent::*`) are listed by default; *Show every library on this server*
-widens the list. A count the server cannot answer is shown as `—`, never as `0`.
+also carries the one destructive action the reports deliberately do not: deleting a bank. **Both
+front doors are scoped to the bank this profile is configured for**, plus any ids you name in
+`manageBanks`; there is no flag, query parameter or "show all" control that widens that, because a
+bank is another project's memory, not this plugin's inventory. A count the server cannot answer is
+shown as `—`, never as `0`.
+
+Deleting is narrower still: only the profile's CURRENT bank can be removed, the POST body must
+repeat the id in `confirmBankId`, and the host re-reads the server's listing before it sends the
+delete. A bank you only *read* through `manageBanks` cannot be deleted from here.
 
 A machine can have no `node` on `PATH` while dsh ships its own, which is exactly the machine this
 plugin is usually debugging on. `scripts/hindsight-dsh` covers that: it runs the same CLI through the

@@ -55,9 +55,7 @@ export interface LibrariesPayload {
   serverMode: string;
   /** True when memory is switched off — the list still works, but the page says so. */
   disabled: boolean;
-  /** Whether banks this integration did not create are included. */
-  all: boolean;
-  /** Every bank on the server, and how many this listing left out. */
+  /** Every bank the server reports, and how many of them this profile does not manage. */
   total: number;
   hidden: number;
   fetchedAt: string;
@@ -123,7 +121,6 @@ export function parseLibrariesResponse(raw: unknown): LibrariesResponse {
     endpoint: typeof raw.endpoint === "string" ? raw.endpoint : "",
     serverMode: typeof raw.serverMode === "string" ? raw.serverMode : "",
     disabled: raw.disabled === true,
-    all: raw.all === true,
     total: typeof raw.total === "number" ? raw.total : raw.libraries.length,
     hidden: typeof raw.hidden === "number" ? raw.hidden : 0,
     fetchedAt: typeof raw.fetchedAt === "string" ? raw.fetchedAt : "",
