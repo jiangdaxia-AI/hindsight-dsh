@@ -118,6 +118,7 @@ export class RuntimeCore {
       harness: this.harness,
       pageTrigger: buildPageTrigger(this.cfg),
       reflectTimeoutMs: this.cfg.reflectToolTimeoutMs,
+      recallTimeoutMs: this.cfg.recallTimeoutMs,
       reflectBudget: this.cfg.reflectBudget,
       toolGuideExtra: this.cfg.toolGuideExtra,
       stampFor: () =>

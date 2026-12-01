@@ -45,6 +45,7 @@ export function selectTools(
         harness,
         pageTrigger: buildPageTrigger(cfg),
         reflectTimeoutMs: cfg.reflectToolTimeoutMs,
+        recallTimeoutMs: cfg.recallTimeoutMs,
         reflectBudget: cfg.reflectBudget,
         toolGuideExtra: cfg.toolGuideExtra,
         stampFor: () => buildRetainStamp(cfg, { directory: cwd, harness, bankId }),

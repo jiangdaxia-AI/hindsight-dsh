@@ -9,7 +9,13 @@
  * effective URL unless the patch itself moves to daemon, where the port is the truth instead.
  */
 import { describe, expect, it } from "vitest";
-import { applyBankConfig, loadConfig, type Config } from "./config";
+import {
+  applyBankConfig,
+  DEFAULT_RECALL_TOOL_TIMEOUT_MS,
+  loadConfig,
+  readEnvConfig,
+  type Config,
+} from "./config";
 
 /** A daemon-mode global config, as a settings page that picked the local service resolves to. */
 function daemonGlobal(overrides: Record<string, unknown> = {}): Config {
@@ -19,6 +25,45 @@ function daemonGlobal(overrides: Record<string, unknown> = {}): Config {
     overrides: { serverMode: "daemon", apiPort: 9077, ...overrides },
   });
 }
+
+describe("the recall tool's deadline", () => {
+  const none = "/nonexistent-hs-config-test/coding-agent.json";
+
+  it("defaults to 120s rather than the 20s the tool used to hard-code", () => {
+    // 20s was below the measured `budget: "mid"` recall latency of a populated bank (21–25s), so
+    // the tool aborted on every call there. The default has to clear that.
+    expect(DEFAULT_RECALL_TOOL_TIMEOUT_MS).toBe(120_000);
+    expect(loadConfig({ path: none, overrides: {} }).recallTimeoutMs).toBe(DEFAULT_RECALL_TOOL_TIMEOUT_MS);
+  });
+
+  it("takes an explicit value from the config file layer and from the environment", () => {
+    expect(loadConfig({ path: none, overrides: { recallTimeoutMs: 45_000 } }).recallTimeoutMs).toBe(45_000);
+    expect(readEnvConfig({ HINDSIGHT_RECALL_TIMEOUT_MS: "90000" }).recallTimeoutMs).toBe(90_000);
+  });
+});
+
+describe("the admin bank list", () => {
+  const none = "/nonexistent-hs-config-test/coding-agent.json";
+
+  it("is empty by default, so the admin surfaces reach only the configured bank", () => {
+    expect(loadConfig({ path: none, overrides: {} }).manageBanks).toEqual([]);
+  });
+
+  it("keeps usable ids, trims them and drops duplicates and junk", () => {
+    const cfg = loadConfig({
+      path: none,
+      overrides: { manageBanks: [" coding-agent::shared ", "", "coding-agent::shared", 7] } as never,
+    });
+    expect(cfg.manageBanks).toEqual(["coding-agent::shared"]);
+  });
+
+  it("reads a comma-separated list from the environment", () => {
+    expect(readEnvConfig({ HINDSIGHT_MANAGE_BANKS: "coding-agent::a, coding-agent::b" }).manageBanks).toEqual([
+      "coding-agent::a",
+      "coding-agent::b",
+    ]);
+  });
+});
 
 describe("a banks.<id> section's connection overrides", () => {
   it("moves a bank to self-hosted without dropping the effective URL onto the Cloud default", () => {
