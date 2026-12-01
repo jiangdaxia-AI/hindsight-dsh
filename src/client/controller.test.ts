@@ -318,6 +318,7 @@ describe("the settings page's library list", () => {
     label: "repo",
     factCount: 3,
     sessions: 2,
+    canDelete: true,
     lastWriteAt: "2026-10-15T10:01:40.000Z",
   };
 
@@ -484,6 +485,44 @@ describe("the settings page's library list", () => {
     expect(libraries.rows).toEqual([]);
     // Named, not just gone: a row that silently disappears reads as a rendering bug.
     expect(libraries.removedLabel).toBe("repo");
+  });
+
+  it("does not offer a delete for a row the host marked read-only", async () => {
+    // `manageBanks` makes a bank readable, not removable. The card hides the control; the controller
+    // refuses the ask too, so no path can open a dialog for a request the host would 403.
+    const scope = new FakeScope();
+    const { face } = controllerFor(scope);
+    const calls = stubFetch([{ body: payload({ libraries: [{ ...ROW, canDelete: false }] }) }]);
+    await face.refreshLibraries();
+    face.askRemove(ROW.bankId);
+    expect(face.hooks.hindsightCard.getSnapshot().libraries.confirming).toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reports a delete as done when only its read-back failed", async () => {
+    // The delete landed; the repaint did not. The row is gone, the success notice names it, and the
+    // error line explains the empty list — the old answer said "unreachable" and kept the row.
+    const scope = new FakeScope();
+    const { face } = controllerFor(scope);
+    stubFetch([
+      { body: payload() },
+      {
+        body: payload({
+          total: 0,
+          libraries: [],
+          deleted: ROW.bankId,
+          refreshError: "the bank was removed, but the list could not be read back: ECONNREFUSED",
+        }),
+      },
+    ]);
+    await face.refreshLibraries();
+    face.askRemove(ROW.bankId);
+    await face.confirmRemove();
+    const libraries = face.hooks.hindsightCard.getSnapshot().libraries;
+    expect(libraries.removedLabel).toBe("repo");
+    expect(libraries.rows).toEqual([]);
+    expect(libraries.status).toBe("error");
+    expect(libraries.error).toContain("could not be read back");
   });
 
   it("sends nothing at all until a delete is confirmed", async () => {

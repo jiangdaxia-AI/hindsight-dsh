@@ -42,6 +42,15 @@ export interface LibraryRow {
    * number must not be reported as zero sessions.
    */
   sessions: number | null;
+  /**
+   * Whether the route would accept a delete for this row.
+   *
+   * Only the profile's CURRENT bank is removable; a bank reachable through `manageBanks` is
+   * readable and nothing more. The host decides this (see `bank-admin.ts`), and the card renders no
+   * delete control for a row that says false — a control whose only answer is `403` is worse than
+   * no control. `false` when absent, so an older host can only make the page MORE careful.
+   */
+  canDelete: boolean;
   createdAt?: string;
   lastWriteAt?: string;
 }
@@ -55,11 +64,25 @@ export interface LibrariesPayload {
   serverMode: string;
   /** True when memory is switched off — the list still works, but the page says so. */
   disabled: boolean;
-  /** Every bank the server reports, and how many of them this profile does not manage. */
+  /**
+   * Every bank the server reports, and how many of them this profile does not manage.
+   *
+   * `total` is the server's own count; `hidden` is `total` minus the rows shown, so both stay
+   * consistent even when the server has more banks than one `limit=200` page.
+   */
   total: number;
   hidden: number;
   fetchedAt: string;
   libraries: LibraryRow[];
+  /**
+   * The bank a POST just removed.
+   *
+   * Present only on the answer to a delete, so the page can say what succeeded even when the
+   * listing that should follow it could not be read (`refreshError`).
+   */
+  deleted?: string;
+  /** The delete landed, but its read-back listing failed; the rows are empty and this says why. */
+  refreshError?: string;
 }
 
 /** Everything that can go wrong, as the page reads it. */
@@ -91,6 +114,8 @@ function libraryOf(value: unknown): LibraryRow | undefined {
     factCount: typeof value.factCount === "number" ? value.factCount : 0,
     // Absent and `null` both mean "not known"; a number is the only thing that means a count.
     sessions: typeof value.sessions === "number" ? value.sessions : null,
+    // Absent means "not removable": the page must never invent authority the host did not grant.
+    canDelete: value.canDelete === true,
     ...(text("createdAt") === undefined ? {} : { createdAt: text("createdAt") }),
     ...(text("lastWriteAt") === undefined ? {} : { lastWriteAt: text("lastWriteAt") }),
   };
@@ -125,5 +150,9 @@ export function parseLibrariesResponse(raw: unknown): LibrariesResponse {
     hidden: typeof raw.hidden === "number" ? raw.hidden : 0,
     fetchedAt: typeof raw.fetchedAt === "string" ? raw.fetchedAt : "",
     libraries: raw.libraries.map(libraryOf).filter((row): row is LibraryRow => row !== undefined),
+    ...(typeof raw.deleted === "string" && raw.deleted !== "" ? { deleted: raw.deleted } : {}),
+    ...(typeof raw.refreshError === "string" && raw.refreshError !== ""
+      ? { refreshError: raw.refreshError }
+      : {}),
   };
 }

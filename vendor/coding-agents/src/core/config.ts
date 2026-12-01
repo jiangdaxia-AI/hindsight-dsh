@@ -745,6 +745,17 @@ function resolveAutoInject(raw: RawConfig): AutoInject {
   return raw.autoReflect === false ? "none" : "reflect";
 }
 
+/**
+ * A millisecond deadline, or the default when the value cannot be one.
+ *
+ * `AbortSignal.timeout()` throws on a negative or non-finite delay, which would turn a typo in a
+ * config file into a failed tool call instead of a usable default. Applies to `recallTimeoutMs`
+ * (the field this PR introduces).
+ */
+function positiveMs(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 export function resolveConfig(raw: RawConfig = {}): Config {
   const serverMode = ["cloud", "self-hosted", "daemon"].includes(raw.serverMode as string)
     ? (raw.serverMode as "cloud" | "self-hosted" | "daemon")
@@ -808,7 +819,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     reflectToolTimeoutMs:
       raw.reflectToolTimeoutMs ||
       Math.max(raw.reflectTimeoutMs || 0, DEFAULT_REFLECT_TOOL_TIMEOUT_MS),
-    recallTimeoutMs: raw.recallTimeoutMs || DEFAULT_RECALL_TOOL_TIMEOUT_MS,
+    recallTimeoutMs: positiveMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
     injectTimeoutMs: raw.injectTimeoutMs || DEFAULT_INJECT_TIMEOUT_MS,
     reflectBudget: resolveReflectBudget(raw),
     autoInject: resolveAutoInject(raw),

@@ -556,16 +556,20 @@ function LibraryListItem({
           <Tag tone={row.sessions === null ? "quiet" : "neutral"}>{sessionLabel(t, row.sessions)}</Tag>
           <Tag tone="quiet">{factLabel(t, row.factCount)}</Tag>
         </span>
-        <Tooltip label={t("libraryRemove")} side="left">
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconTrashOutlineRegular size={14} />}
-            aria-label={removeLabel}
-            disabled={disabled}
-            onClick={onRemove}
-          />
-        </Tooltip>
+        {/* Only the current bank is removable (`canDelete` from the host); a bank reachable through
+            `manageBanks` gets no control, because the route would answer it with a 403. */}
+        {row.canDelete ? (
+          <Tooltip label={t("libraryRemove")} side="left">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconTrashOutlineRegular size={14} />}
+              aria-label={removeLabel}
+              disabled={disabled}
+              onClick={onRemove}
+            />
+          </Tooltip>
+        ) : null}
       </div>
       <div style={libraryMetaStyle}>
         {/* The id is what a user needs to match this against `/hindsight banks` or the CLI. */}

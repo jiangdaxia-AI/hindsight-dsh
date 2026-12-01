@@ -15,8 +15,15 @@
  *     one bank, and a config that names nothing extra reaches nothing extra.
  *  2. DESTROY — only the CURRENT bank, and only when there is one. `manageBanks` widens reading; it
  *     deliberately does NOT widen deletion, because "I share this bank between two projects" is not
- *     "either project may drop it". A process that resolved no bank (disabled, or opted out in this
- *     directory) can delete nothing.
+ *     "either project may drop it". A process that resolved no bank can delete nothing.
+ *
+ * WHAT "NO BANK" MEANS HERE, and why it is not just `bankId === ""`. The runtime keeps the DERIVED
+ * id when a context is switched off: `applyBankConfig` returns `disabled: true` with the id intact
+ * for `optInOnly` (directory not opted in), `paths.<dir>.disabled` and `banks.<id>.disabled`, and
+ * only the global `disabled` switch clears it. Reading the id alone therefore made every per-repo
+ * opt-out deletable and readable — the opposite of what those switches promise. A disabled context
+ * has no current bank HERE, whatever id it would have used: `current` is `""`, the derived id is
+ * not implicitly readable, and only an explicit `manageBanks` grant still reads (never deletes).
  *
  * Both checks run BEFORE any request is built, so a refusal is not a 403 from a server that already
  * saw the id: nothing leaves the process. That is also what the regression tests assert — the
@@ -53,19 +60,25 @@ export interface BankPolicy {
 /**
  * Build the policy for one resolved memory context.
  *
- * @param cfg - the resolved config for the context; only `manageBanks` is read.
+ * A context whose config is disabled (the global switch, `optInOnly` outside its list, or a
+ * `disabled: true` section for the path/bank) has NO current bank even when the resolver kept the
+ * derived id — see the module doc. Its explicit `manageBanks` grants remain readable, because those
+ * are an operator's named allowance rather than this context's own identity.
+ *
+ * @param cfg - the resolved config for the context; `manageBanks` and `disabled` are read.
  * @param resolvedBankId - the bank a session in that context writes to (`""` when none).
  */
 export function bankPolicyOf(
-  cfg: Pick<Config, "manageBanks">,
+  cfg: Pick<Config, "manageBanks" | "disabled">,
   resolvedBankId: string,
 ): BankPolicy {
+  const current = cfg.disabled ? "" : resolvedBankId.trim();
   const allowed: string[] = [];
-  for (const candidate of [resolvedBankId, ...(cfg.manageBanks ?? [])]) {
+  for (const candidate of [current, ...(cfg.manageBanks ?? [])]) {
     const id = typeof candidate === "string" ? candidate.trim() : "";
     if (id !== "" && !allowed.includes(id)) allowed.push(id);
   }
-  return { current: resolvedBankId.trim(), allowed };
+  return { current, allowed };
 }
 
 /** Whether `bankId` is inside the readable set. */

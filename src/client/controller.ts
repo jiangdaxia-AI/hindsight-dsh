@@ -374,6 +374,9 @@ export class HindsightCardController {
 
   /** Open the delete confirmation for one bank. Nothing is sent until it is confirmed. */
   private askRemove(bankId: string): void {
+    // The row's own `canDelete` is the host's answer to "would this be refused?"; the card already
+    // renders no control for a read-only bank, and this makes a programmatic ask a no-op too.
+    if (this.libraries.rows.find((row) => row.bankId === bankId)?.canDelete !== true) return;
     this.libraries.removedLabel = undefined;
     this.libraries.confirming = bankId;
     this.publish();
@@ -487,11 +490,13 @@ export class HindsightCardController {
       this.publish();
       return;
     }
-    this.libraries.status = "ready";
+    this.libraries.status = answer.refreshError === undefined ? "ready" : "error";
     this.libraries.rows = answer.libraries;
     this.libraries.endpoint = answer.endpoint;
     this.libraries.hidden = answer.hidden;
-    this.libraries.error = undefined;
+    // A delete whose read-back failed still succeeded: the success notice is set by the caller, and
+    // this line only explains why the list is empty behind it.
+    this.libraries.error = answer.refreshError;
     this.publish();
   }
 

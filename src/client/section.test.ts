@@ -135,6 +135,7 @@ const ROW = {
   label: "hindsight-dsh",
   factCount: 65,
   sessions: 2,
+  canDelete: true,
   lastWriteAt: "2026-10-15T10:01:40.000Z",
 };
 
@@ -317,11 +318,18 @@ describe("the settings page, rendered", () => {
     expect(page(cardState({ rows: [ROW], hidden: 0 })).html).not.toContain("librariesHidden");
   });
 
-  it("labels each delete control with the library it removes", () => {
-    const { html } = page(cardState({ rows: [ROW, { ...ROW, bankId: "coding-agent::other", label: "other" }] }));
+  it("labels each delete control with the library it removes, and offers none for a read-only bank", () => {
+    // A bank that is only readable through `manageBanks` cannot be deleted, so it gets no control:
+    // a button whose only answer is 403 is a trap, not a feature.
+    const { html, seen } = page(
+      cardState({
+        rows: [ROW, { ...ROW, bankId: "coding-agent::other", label: "other" }, { ...ROW, bankId: "team", label: "team", canDelete: false }],
+      }),
+    );
     expect((html.match(/data-icon="trash"/g) ?? []).length).toBe(2);
     expect(html).toContain('aria-label="libraryRemove: hindsight-dsh"');
     expect(html).toContain('aria-label="libraryRemove: other"');
+    expect(deleteControls(seen).some((element) => element.props["aria-label"] === "libraryRemove: team")).toBe(false);
   });
 
   it("asks to remove the row's own bank, and nothing else", () => {

@@ -42,8 +42,7 @@ import { resolveHostMemory } from "../vendor/coding-agents/src/core/host-client"
 import { log } from "../vendor/coding-agents/src/core/log";
 import { SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-credentials";
 import { registerHindsightCommand, type CommandScope } from "./command";
-import { handleLibraryRequest, LIBRARY_ROUTE, type BankAdminDeps } from "./bank-admin";
-import { bankPolicyOf } from "./bank-policy";
+import { bankAdminDepsOf, handleLibraryRequest, LIBRARY_ROUTE, type BankAdminDeps } from "./bank-admin";
 import { DEFAULT_SETTINGS, NAMESPACE, type DshSettings } from "./fields";
 import { HARNESS } from "./harness";
 import { inspectDepsOf, type InspectDeps } from "./inspect";
@@ -603,25 +602,23 @@ export function apply(ctx: HostContext, config?: unknown): void {
     /**
      * Everything the settings page's library list needs, resolved per request.
      *
-     * `process.cwd()` rather than a session's directory: the page is about THIS process's memory,
-     * and the bank it would write to is the one it may manage. With `optInOnly` set, an un-opted
-     * directory resolves to "disabled" and no bank: the route still answers (the resolved config
+     * `process.cwd()` rather than a session's directory: the page belongs to THIS process, and the
+     * bank it would write to is the one it may manage. A host launched from a GUI therefore starts
+     * in whatever directory the application chose, and the card is about that directory — the README
+     * says so, because the alternative (the last session's cwd) would show a list that changes
+     * while the page is open.
+     *
+     * A switched-off context (global `disabled`, `optInOnly` outside its list, a `disabled: true`
+     * path/bank section) has no current bank — `bank-policy.ts` decides that from `cfg.disabled`,
+     * not from the derived id the resolver keeps — so the route still answers (the resolved config
      * carries the endpoint) but shows nothing it may not touch, and deletes nothing.
      *
-     * The policy is built here, once per request, from the same resolved config the runtime uses —
-     * so editing `manageBanks` and saving is what changes the page's reach, not a cache.
+     * The deps are built here, once per request, from the same resolved config the runtime uses —
+     * so editing `manageBanks` and saving is what changes the page's reach, not a cache. The
+     * builder itself is exported by `bank-admin.ts` so the resolver → policy seam is testable.
      */
-    const libraryDeps = (): BankAdminDeps => {
-      const memory = resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config)));
-      const policy = bankPolicyOf(memory.cfg, memory.bankId);
-      return {
-        transport: () => memory.client,
-        serverMode: () => memory.cfg.serverMode,
-        disabled: () => memory.cfg.disabled,
-        currentBank: () => policy.current,
-        allowedBanks: () => policy.allowed,
-      };
-    };
+    const libraryDeps = (): BankAdminDeps =>
+      bankAdminDepsOf(resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config))));
 
     // WHERE THE PAGE ASKS ABOUT ITS LIBRARIES. The settings document carries CONFIGURATION and this
     // is not configuration: a refresh would have to write a bank list into the profile's own config

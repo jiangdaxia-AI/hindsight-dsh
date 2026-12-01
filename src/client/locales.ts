@@ -29,8 +29,6 @@ const en = {
   librariesUnavailableHint:
     "The plugin's host half is still the build from before this page. Restart dsh, then reopen this page.",
   librariesRefresh: "Refresh",
-  librariesShowAll: "Show every library on this server",
-  librariesShowMine: "Only this plugin's libraries",
   librariesHidden: "{n} more on this server are not managed by this profile",
   librariesEndpoint: "Server",
   librarySessions: "{n} sessions",
@@ -194,8 +192,6 @@ const zh: typeof en = {
   librariesUnavailable: "当前 dsh 进程还没有提供记忆库列表",
   librariesUnavailableHint: "插件主进程还是升级前的版本。重启 dsh 后重新打开这个页面。",
   librariesRefresh: "刷新",
-  librariesShowAll: "显示这个服务器上的全部记忆库",
-  librariesShowMine: "只看本插件创建的记忆库",
   librariesHidden: "这个服务器上还有 {n} 个记忆库不归本配置档管理",
   librariesEndpoint: "服务器",
   librarySessions: "{n} 个历史会话",

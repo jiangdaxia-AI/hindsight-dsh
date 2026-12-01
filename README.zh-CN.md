@@ -200,7 +200,9 @@ hindsight · dsh memory
 
 同样的列表也在设置页——**设置 → Hindsight 记忆 → 记忆库与诊断**——并额外提供报告刻意不做的唯一破坏性操作：删除记忆库。两个入口都只覆盖**本配置档配置的那个记忆库**，加上你在 `manageBanks` 里显式点名的库：没有参数、查询串或“显示全部”能放宽它。服务器答不出的计数显示为 `—`，不会显示成 `0`。
 
-删除的范围更窄：只能删除当前配置档自己的库，POST 请求体必须在 `confirmBankId` 里重复该 ID，宿主在真正删除前还会重新读取服务器列表。仅通过 `manageBanks` 获得读取权限的库无法从这里删除。
+删除的范围更窄：只能删除当前配置档自己的库，POST 请求体必须在 `confirmBankId` 里重复该 ID，宿主在真正删除前还会重新读取服务器列表。仅通过 `manageBanks` 获得读取权限的库无法从这里删除，它的行也不会渲染删除按钮。
+
+这张卡片描述的是 **dsh 进程的工作目录**，而不是你碰巧所在的会话：从图形界面启动的宿主会停在该应用选择的目录。设置了 `optInOnly`，或该路径/记忆库带有 `disabled` 段时，卡片为空且不能删除任何东西——请在你想要的项目目录启动 dsh，或把想看的库写进 `manageBanks`（仍然只读）。
 
 有些机器 `PATH` 上没有 `node`，而 dsh 自带一个——这恰好是本插件最常调试的机器。`scripts/hindsight-dsh` 就是为此存在的：它用应用的二进制以 Node 模式跑同一套 CLI，有真实 `node` 时优先用它。
 
@@ -229,7 +231,7 @@ pnpm run check-contract  # 构建后：manifest、产物与 `files` 一致
 **发布**在 CI 里由 tag 触发，仓库里不存在任何 npm token：
 
 ```sh
-git tag v0.1.2 && git push origin v0.1.2
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 `.github/workflows/publish.yml` 会重跑所有守卫、构建，然后用 `--provenance` 发布。npm 通过 **OpenID Connect** 信任这个工作流：runner 签发一个短期身份令牌，npm 拿它和包上配置的可信发布方比对，凭证随任务结束作废。如果仓库名或工作流文件名改了，必须回 npm 重新配置——这组配对就是信任本身。

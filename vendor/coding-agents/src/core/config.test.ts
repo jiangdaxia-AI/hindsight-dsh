@@ -40,6 +40,16 @@ describe("the recall tool's deadline", () => {
     expect(loadConfig({ path: none, overrides: { recallTimeoutMs: 45_000 } }).recallTimeoutMs).toBe(45_000);
     expect(readEnvConfig({ HINDSIGHT_RECALL_TIMEOUT_MS: "90000" }).recallTimeoutMs).toBe(90_000);
   });
+
+  it("falls back to the default when the value cannot be a deadline", () => {
+    // `AbortSignal.timeout(-5)` throws, so a negative or NaN value must not reach it: a typo is a
+    // default, not a tool that fails every call.
+    for (const value of [-5, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(loadConfig({ path: none, overrides: { recallTimeoutMs: value } }).recallTimeoutMs, String(value)).toBe(
+        DEFAULT_RECALL_TOOL_TIMEOUT_MS,
+      );
+    }
+  });
 });
 
 describe("the admin bank list", () => {

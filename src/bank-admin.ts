@@ -32,8 +32,9 @@
  * Tokens never leave this half: only ids, counts and timestamps are serialized.
  */
 import { CONVERSATION_PREFIX, type InspectTransport } from "./inspect";
-import { assertBankRemovable, BankAccessError, type BankPolicy } from "./bank-policy";
+import { assertBankRemovable, BankAccessError, bankPolicyOf, type BankPolicy } from "./bank-policy";
 import { type LibrariesResponse, type LibraryRow } from "./library-contract";
+import type { HostMemory } from "../vendor/coding-agents/src/core/host-client";
 
 export { LIBRARY_ROUTE, LIBRARY_CLIENT_ROUTE, parseLibrariesResponse } from "./library-contract";
 export type { LibrariesFailure, LibrariesPayload, LibrariesResponse, LibraryRow } from "./library-contract";
@@ -60,8 +61,57 @@ export interface BankAdminDeps {
   allowedBanks(): readonly string[];
 }
 
+/**
+ * The route's dependencies for one resolved memory context.
+ *
+ * One builder instead of a closure inside the host, so the resolver → policy seam (the part that
+ * decides "is this bank deletable at all?") is importable and testable against the REAL
+ * `resolveHostMemory` rather than a hand-written policy literal.
+ *
+ * @param memory - the runtime's resolution for this process's directory.
+ */
+export function bankAdminDepsOf(memory: Pick<HostMemory, "cfg" | "bankId" | "client">): BankAdminDeps {
+  const policy = bankPolicyOf(memory.cfg, memory.bankId);
+  return {
+    transport: () => memory.client,
+    serverMode: () => memory.cfg.serverMode,
+    disabled: () => memory.cfg.disabled,
+    currentBank: () => policy.current,
+    allowedBanks: () => policy.allowed,
+  };
+}
+
+/** The id the server's listing did not contain. Distinct from a transport failure (404 vs 200). */
+export class BankNotListedError extends Error {
+  readonly bankId: string;
+
+  constructor(bankId: string) {
+    super(`no such bank on this server: ${bankId}`);
+    this.name = "BankNotListedError";
+    this.bankId = bankId;
+  }
+}
+
+/**
+ * The DELETE left the process and did not answer successfully.
+ *
+ * Deliberately NOT "the bank still exists": a dropped response and a 5xx from a proxy look the
+ * same from here, and the request may have been applied. The route resolves it by asking the
+ * server again — that is the difference between an honest `unreachable` and a false failure the
+ * user "fixes" by deleting a bank that is already gone.
+ */
+export class BankDeleteError extends Error {
+  readonly bankId: string;
+
+  constructor(bankId: string, cause: unknown) {
+    super(`the delete request for "${bankId}" failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = "BankDeleteError";
+    this.bankId = bankId;
+  }
+}
+
 /** One bank object, mapped onto a row. Malformed entries are dropped rather than guessed at. */
-function rowOf(value: unknown): LibraryRow | undefined {
+function rowOf(value: unknown): Omit<LibraryRow, "canDelete"> | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const raw = value as Record<string, unknown>;
   if (typeof raw.bank_id !== "string" || raw.bank_id === "") return undefined;
@@ -134,16 +184,17 @@ async function attachCounts(transport: BankTransport, rows: LibraryRow[]): Promi
  * Read the server's libraries for the settings page — the managed ones only.
  *
  * The server's list endpoint answers every bank in one response, so the filter is local and applied
- * before any per-bank request is made: a bank outside `allowed` costs zero requests, and its id and
- * counts never reach the payload.
+ * before any per-bank request is made: a bank outside `policy.allowed` costs zero requests, and its
+ * id and counts never reach the payload. Rows carry `canDelete` so the page never paints a control
+ * the route would refuse — only the policy's current bank is removable.
  *
  * @param transport - the resolved server.
- * @param options - the ids this route may show. There is deliberately no "all" option.
+ * @param policy - the readable set and the one deletable id. There is deliberately no "all" option.
  * @returns the allowed rows, newest write first, with each bank's session count attached.
  */
 export async function listLibraries(
   transport: BankTransport,
-  options: { allowed: readonly string[] },
+  policy: BankPolicy,
 ): Promise<LibraryListing> {
   const root = transport.apiUrl.replace(/\/+$/, "");
   const body = (await (
@@ -153,12 +204,20 @@ export async function listLibraries(
   const every = (Array.isArray(body.banks) ? body.banks : [])
     .map(rowOf)
     .filter((row): row is LibraryRow => row !== undefined);
-  const libraries = every.filter((row) => options.allowed.includes(row.bankId)).slice().sort(byRecency);
+  const libraries = every
+    .filter((row) => policy.allowed.includes(row.bankId))
+    .map((row) => ({ ...row, canDelete: policy.current !== "" && row.bankId === policy.current }))
+    .slice()
+    .sort(byRecency);
   await attachCounts(transport, libraries);
+  // `total` is the server's own count and the page may show fewer rows than the listing window
+  // contains, so `hidden` is derived from `total` — not from `every.length`, which would under-count
+  // once a server has more banks than one `limit=200` page.
+  const total = typeof body.total === "number" ? body.total : every.length;
   return {
     libraries,
-    total: typeof body.total === "number" ? body.total : every.length,
-    hidden: every.length - libraries.length,
+    total,
+    hidden: Math.max(0, total - libraries.length),
   };
 }
 
@@ -200,11 +259,17 @@ export async function removeLibrary(
   // `assertBankRemovable` is the whole read check too: it accepts only `policy.current`, which is
   // always inside `policy.allowed`. Listing after it is the "does the server still have it" guard.
   assertBankRemovable(policy, bankId);
-  const listed = await listLibraries(transport, { allowed: policy.allowed });
+  const listed = await listLibraries(transport, policy);
   if (!listed.libraries.some((row) => row.bankId === bankId)) {
-    throw new Error(`no such bank on this server: ${bankId}`);
+    throw new BankNotListedError(bankId);
   }
-  await deleteBank(transport, bankId);
+  try {
+    await deleteBank(transport, bankId);
+  } catch (error) {
+    // Named apart from the two pre-flight refusals: this one left the process, so the caller must
+    // ask the server what actually happened rather than call it "not found".
+    throw new BankDeleteError(bankId, error);
+  }
 }
 
 /** The JSON response every branch of the route returns. */
@@ -225,6 +290,7 @@ function payloadOf(
   deps: BankAdminDeps,
   transport: BankTransport,
   listing: LibraryListing,
+  deleted?: string,
 ): LibrariesResponse {
   return {
     ok: true,
@@ -235,7 +301,49 @@ function payloadOf(
     hidden: listing.hidden,
     fetchedAt: new Date().toISOString(),
     libraries: listing.libraries,
+    ...(deleted === undefined ? {} : { deleted }),
   };
+}
+
+/**
+ * The answer to a delete whose list could not be read back.
+ *
+ * The DELETE itself answered successfully, so `ok: true` and `deleted` are the truth. Leaving the
+ * rows empty and saying why (`refreshError`) is honest about the one thing that is unknown; the page
+ * shows the success line and a retry, instead of keeping a row the server no longer has.
+ */
+function removedWithoutListing(
+  deps: BankAdminDeps,
+  transport: BankTransport,
+  bankId: string,
+  error: unknown,
+): LibrariesResponse {
+  return {
+    ok: true,
+    endpoint: transport.apiUrl,
+    serverMode: deps.serverMode(),
+    disabled: deps.disabled(),
+    total: 0,
+    hidden: 0,
+    fetchedAt: new Date().toISOString(),
+    libraries: [],
+    deleted: bankId,
+    refreshError: `the bank was removed, but the list could not be read back: ${reasonOf(error)}`,
+  };
+}
+
+/**
+ * Whether a POST may be a delete: JSON, or no declared type at all.
+ *
+ * The route sits behind the host's session cookie, and a cross-origin HTML form can post
+ * `text/plain` without a CORS preflight. Refusing a declared non-JSON type makes a destructive
+ * request from another origin need a preflight the host's origin fence can refuse — and the page's
+ * own caller already sends `application/json`. An ABSENT type is allowed because a carrier that
+ * rebuilds the buffered request may drop headers; browsers always send one.
+ */
+function isJson(request: Request): boolean {
+  const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+  return type === "" || type === "application/json";
 }
 
 /**
@@ -244,9 +352,14 @@ function payloadOf(
  * `GET` lists; `POST` removes. Both answer `200` with a JSON body, INCLUDING failures, because the
  * page's only job on a failure is to say what went wrong — an HTTP status would make the browser's
  * fetch reject and lose the reason before the component could render it. The exceptions are the
- * request-level refusals the page must not mistake for a server problem: a malformed body or a
- * missing delete confirmation is a 400, a bank outside the policy is a 403, an id the server no
- * longer lists is a 404, and an unknown method is a 405.
+ * request-level refusals the page must not mistake for a server problem: a malformed body, a body
+ * that is not JSON, or a missing delete confirmation is a 400, a bank outside the policy is a 403,
+ * an id the server no longer lists is a 404, and an unknown method is a 405.
+ *
+ * A failure with no request-level meaning is `unreachable` — the server refused the connection, or
+ * it answered the listing with an error. That includes a failed DELETE: it left the process, so the
+ * route asks the server again and reports what it found rather than calling a deleted bank "not
+ * found" or a live one "gone".
  *
  * `?all=1` is accepted and IGNORED: it used to widen the listing to every bank on the server, which
  * is exactly what this route must not do. Honouring the query would make the widening a client
@@ -264,50 +377,89 @@ export async function handleLibraryRequest(request: Request, deps: BankAdminDeps
     const transport = deps.transport();
 
     if (request.method === "GET") {
-      return json(payloadOf(deps, transport, await listLibraries(transport, { allowed: policy.allowed })));
+      return json(payloadOf(deps, transport, await listLibraries(transport, policy)));
     }
 
-    if (request.method === "POST") {
-      let body: unknown;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ ok: false, code: "bad-request", error: "the request body is not JSON" }, 400);
-      }
-      const payload = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-      // `confirmBankId` is the explicit guard: a delete must name the bank twice, so a request built
-      // by accident (a stale row, a copied id, a client that forgot the dialog) is refused instead of
-      // destroying a bank. The page sends it when the user confirms; nothing here infers it.
-      if (
-        payload.action !== "delete" ||
-        typeof payload.bankId !== "string" ||
-        payload.bankId === "" ||
-        payload.confirmBankId !== payload.bankId
-      ) {
-        return json(
-          {
-            ok: false,
-            code: "bad-request",
-            error: 'expected {"action":"delete","bankId":"…","confirmBankId":"…"} with the id repeated',
-          },
-          400,
-        );
-      }
-      try {
-        await removeLibrary(transport, payload.bankId, policy);
-      } catch (error) {
-        // Two distinct refusals, both before anything was deleted: a bank outside this profile's
-        // policy (403) and an id the server is not showing (404). Answering with a request-level
-        // status keeps the page from blaming the network for either.
-        const status = error instanceof BankAccessError ? 403 : 404;
-        return json({ ok: false, code: "refused", error: reasonOf(error) }, status);
-      }
-      // The answer to a delete is the state AFTER it, so the page repaints from one round trip
-      // instead of firing a second refresh that could fail on its own.
-      return json(payloadOf(deps, transport, await listLibraries(transport, { allowed: policy.allowed })));
+    if (request.method !== "POST") {
+      return json({ ok: false, code: "bad-request", error: `unsupported method ${request.method}` }, 405);
     }
 
-    return json({ ok: false, code: "bad-request", error: `unsupported method ${request.method}` }, 405);
+    if (!isJson(request)) {
+      return json(
+        { ok: false, code: "bad-request", error: "a delete must be sent as content-type: application/json" },
+        400,
+      );
+    }
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ ok: false, code: "bad-request", error: "the request body is not JSON" }, 400);
+    }
+    const payload = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+    // `confirmBankId` is the explicit guard: a delete must name the bank twice, so a request built
+    // by accident (a stale row, a copied id, a client that forgot the dialog) is refused instead of
+    // destroying a bank. The page sends it when the user confirms; nothing here infers it.
+    if (
+      payload.action !== "delete" ||
+      typeof payload.bankId !== "string" ||
+      payload.bankId === "" ||
+      payload.confirmBankId !== payload.bankId
+    ) {
+      return json(
+        {
+          ok: false,
+          code: "bad-request",
+          error: 'expected {"action":"delete","bankId":"…","confirmBankId":"…"} with the id repeated',
+        },
+        400,
+      );
+    }
+    try {
+      await removeLibrary(transport, payload.bankId, policy);
+    } catch (error) {
+      // Two refusals BEFORE anything was deleted: a bank outside this profile's policy (403) and an
+      // id the server is not showing (404). Answering with a request-level status keeps the page
+      // from blaming the network for either.
+      if (error instanceof BankAccessError) {
+        return json({ ok: false, code: "refused", error: reasonOf(error) }, 403);
+      }
+      if (error instanceof BankNotListedError) {
+        return json({ ok: false, code: "refused", error: reasonOf(error) }, 404);
+      }
+      // From here on the DELETE may have been applied even though it failed to answer, so the
+      // server's own listing decides — not the shape of the error.
+      if (error instanceof BankDeleteError) {
+        let after: LibraryListing | undefined;
+        try {
+          after = await listLibraries(transport, policy);
+        } catch {
+          after = undefined;
+        }
+        if (after !== undefined) {
+          if (!after.libraries.some((row) => row.bankId === payload.bankId)) {
+            // It landed. Answer with the post-state, not with a failure the user cannot act on.
+            return json(payloadOf(deps, transport, after, payload.bankId));
+          }
+          return json({ ok: false, code: "unreachable", error: reasonOf(error) });
+        }
+        return json({
+          ok: false,
+          code: "unreachable",
+          error: `${reasonOf(error)}; whether the bank still exists could not be confirmed`,
+        });
+      }
+      // The listing that precedes the delete failed: nothing was destroyed.
+      return json({ ok: false, code: "unreachable", error: reasonOf(error) });
+    }
+    // The answer to a delete is the state AFTER it, so the page repaints from one round trip
+    // instead of firing a second refresh that could fail on its own.
+    try {
+      return json(payloadOf(deps, transport, await listLibraries(transport, policy), payload.bankId));
+    } catch (error) {
+      return json(removedWithoutListing(deps, transport, payload.bankId, error));
+    }
   } catch (error) {
     return json({ ok: false, code: "unreachable", error: reasonOf(error) });
   }

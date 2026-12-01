@@ -265,7 +265,14 @@ shown as `—`, never as `0`.
 
 Deleting is narrower still: only the profile's CURRENT bank can be removed, the POST body must
 repeat the id in `confirmBankId`, and the host re-reads the server's listing before it sends the
-delete. A bank you only *read* through `manageBanks` cannot be deleted from here.
+delete. A bank you only *read* through `manageBanks` cannot be deleted from here, and its row
+carries no delete control at all.
+
+The card describes the **dsh process's working directory**, not the session you happen to be in: a
+host launched from a GUI starts wherever the application put it. With `optInOnly` set, or a
+`disabled` section for that path/bank, the card is empty and deletes nothing — resolve the directory
+you mean, or name the banks you want to see in `manageBanks` (still read-only), and relaunch dsh from
+the project.
 
 A machine can have no `node` on `PATH` while dsh ships its own, which is exactly the machine this
 plugin is usually debugging on. `scripts/hindsight-dsh` covers that: it runs the same CLI through the
@@ -298,7 +305,7 @@ nothing for a profile's module system to look up.
 **Publishing** happens in CI, from a tag — there is no npm token anywhere:
 
 ```sh
-git tag v0.1.2 && git push origin v0.1.2
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 `.github/workflows/publish.yml` re-runs every guard, builds, and publishes with `--provenance`.
