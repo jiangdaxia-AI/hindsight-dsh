@@ -67,13 +67,21 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const PAGE = { id: "kp-1", name: "The architecture page", snippet: "a snippet" };
 
-function makeCore(raw: Partial<RawConfig>, opts: { reflect: () => Promise<string> }) {
+function makeCore(
+  raw: Partial<RawConfig>,
+  opts: { reflect: () => Promise<string>; recall?: (query: string) => Promise<string[]> }
+) {
   seq += 1;
   // No real session can be named this, and the cache file is removed after the test: a rerun must
   // not find the previous run's resolved answer and pass for the wrong reason.
   const sessionId = `runtime-test-${process.pid}-${Date.now().toString(36)}-${seq}`;
   createdCaches.push(sessionCacheFile("dsh", sessionId));
-  const calls = { reflect: 0, listPages: 0, pageListBudgets: [] as (number | undefined)[] };
+  const calls = {
+    reflect: 0,
+    listPages: 0,
+    pageListBudgets: [] as (number | undefined)[],
+    recall: 0,
+  };
   const client = {
     bank: "coding-agent::test",
     async reflect() {
@@ -88,8 +96,9 @@ function makeCore(raw: Partial<RawConfig>, opts: { reflect: () => Promise<string
     async searchKnowledgePages() {
       return [PAGE];
     },
-    async recallObservations() {
-      return [];
+    async recallObservations(query: string) {
+      calls.recall += 1;
+      return opts.recall ? opts.recall(query) : [];
     },
   } as unknown as HindsightClient;
   const cfg = resolveConfig({
@@ -180,6 +189,27 @@ describe("stepContext", () => {
     const second = await core.stepContext(b, "hello from B");
     expect(second.context).not.toContain("MEMORY"); // ALSO deferred, not just the first session
     expect(calls.reflect).toBe(0); // neither ran the synthesis
+  });
+
+  it("injects recall on every user turn when the source is per-turn", async () => {
+    // The adapter's per-message memory: turn 2 asks its OWN question and must get its own answer,
+    // not "this session already resolved" (which is what once-per-session means).
+    const { core, calls, sessionId } = makeCore(
+      { autoInject: "recall", autoInjectEveryTurn: true },
+      { reflect: async () => "NEVER USED", recall: async (query) => [`memory for ${query}`] }
+    );
+
+    const first = await core.stepContext(sessionId, "first question");
+    const second = await core.stepContext(sessionId, "second question");
+    const continuation = await core.stepContext(sessionId);
+
+    expect(first.context).toContain("memory for first question");
+    expect(second.context).toContain("memory for second question");
+    // Not a replay of turn 1's body: each turn is retrieved for its own prompt.
+    expect(second.context).not.toContain("memory for first question");
+    expect(calls.recall).toBe(2); // a continuation asks nothing
+    expect(continuation.context).toBeUndefined();
+    expect(calls.reflect).toBe(0);
   });
 
   it("resets the cache's turn counter with the in-memory one on dispose", async () => {

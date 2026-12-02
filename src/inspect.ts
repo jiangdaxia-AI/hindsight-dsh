@@ -23,6 +23,7 @@ import { diagFilePath } from "../vendor/coding-agents/src/core/diag";
 import { logFilePath, logsDir } from "../vendor/coding-agents/src/core/log";
 import { syncStatus, type StatusClient, type SyncStatus } from "../vendor/coding-agents/src/core/status";
 import { usageFilePath } from "../vendor/coding-agents/src/core/usage";
+import { assertBankReadable, bankPolicyOf, isBankAllowed, type BankPolicy } from "./bank-policy";
 
 /** One request's hard cap, so an inspection can never hang the UI or the shell that asked. */
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -32,8 +33,6 @@ const BANK_LIST_LIMIT = 200;
 const LOG_TAIL_BYTES = 256 * 1024;
 /** Operation statuses that are DONE, so "active" counts only what is still running. */
 const TERMINAL_OPERATIONS = new Set(["completed", "failed", "cancelled", "error"]);
-/** Every bank this integration creates starts with this, so the listing can default to "mine". */
-export const BANK_PREFIX = "coding-agent::";
 /**
  * The id prefix of a retained conversation.
  *
@@ -51,9 +50,9 @@ const MAX_DOCUMENT_LIMIT = 500;
 const HELP_TEXT = `hindsight — this project's memory
 
   /hindsight                          what this repository has recorded, and whether memory is working
-  /hindsight banks [--all]            every bank on the server (--all includes ones this integration did not create)
-  /hindsight bank <bank_id>           one bank in detail: documents, knowledge pages, running extractions
-  /hindsight documents <bank_id>      the documents themselves, newest write first
+  /hindsight banks                    the bank(s) this profile manages (its own, plus manageBanks)
+  /hindsight bank <bank_id>           one managed bank in detail: documents, pages, running extractions
+  /hindsight documents <bank_id>      that bank's documents, newest write first
   /hindsight doctor                   plugin self-check: bind line, daemon, config, logs
   /hindsight help                     this text
 
@@ -64,7 +63,10 @@ const HELP_TEXT = `hindsight — this project's memory
 The same reports are available from a shell:
 
   hindsight-dsh [status|banks|bank <bank_id>|documents <bank_id>|doctor]
-                [--all] [--limit <n>] [--tags <a,b>] [--q <text>] [--cwd <dir>] [--json]`;
+                [--limit <n>] [--tags <a,b>] [--q <text>] [--cwd <dir>] [--json]
+
+Banks outside this profile's own (and whatever manageBanks names) are not readable
+here: this reports on the project it runs in, not on the server's other tenants.`;
 
 export { HELP_TEXT };
 
@@ -254,6 +256,8 @@ export function createInspectApi(transport: InspectTransport): InspectApi {
 /** Everything a report is built from. */
 export interface InspectDeps {
   api: InspectApi;
+  /** Which banks this context may read, and the one it may remove — see `bank-policy.ts`. */
+  policy: BankPolicy;
   /** The resolved memory config (endpoint, mode, bank template) — never its token. */
   cfg: Config;
   /** The directory this report is about: a session's cwd, or `--cwd`. */
@@ -268,7 +272,7 @@ export interface InspectDeps {
 
 export type InspectRequest =
   | { kind: "overview" }
-  | { kind: "banks"; all: boolean }
+  | { kind: "banks" }
   | { kind: "bank"; bankId: string }
   | { kind: "documents"; bankId: string; limit: number; tags: string[]; q?: string }
   | { kind: "doctor" }
@@ -302,6 +306,7 @@ export function inspectDepsOf(
 ): InspectDeps {
   return {
     api: createInspectApi(memory.client),
+    policy: bankPolicyOf(memory.cfg, memory.bankId),
     cfg: memory.cfg,
     directory,
     bankId: memory.bankId,
@@ -323,8 +328,10 @@ export function parseInspectInput(raw: string): InspectRequest {
 
   if (head === "help" || head === "--help" || head === "-h") return { kind: "help" };
   if (head === "banks") {
-    if (second === undefined) return { kind: "banks", all: false };
-    if (second === "--all") return { kind: "banks", all: true };
+    // `--all` used to widen this to every bank on the server. It is refused at the grammar, so the
+    // answer is the same for both front doors and no request is ever built for it: the readable set
+    // is decided by `bank-policy.ts`, never by a flag.
+    if (second === undefined) return { kind: "banks" };
     return { kind: "invalid", word: second };
   }
   if (head === "bank") {
@@ -381,10 +388,11 @@ export interface Overview {
 }
 
 export interface BanksReport {
+  /** Every bank the server reports, including the ones this profile does not manage. */
   total: number;
-  /** Rows this report shows, newest write first. */
+  /** The managed rows, newest write first — the only banks this report can show. */
   shown: BankRow[];
-  /** How many banks `--all` would add. */
+  /** How many of the server's banks are outside this profile's managed set. */
   hidden: number;
 }
 
@@ -538,23 +546,26 @@ export async function collectOverview(deps: InspectDeps): Promise<Overview> {
     records,
     sync,
     projects: listed
-      ? { total: listed.total, mine: listed.banks.filter((bank) => bank.bankId.startsWith(BANK_PREFIX)).length }
+      ? { total: listed.total, mine: listed.banks.filter((bank) => isBankAllowed(deps.policy, bank.bankId)).length }
       : null,
     configFile: configFileOf(deps),
     logsDir: logsDir(),
   };
 }
 
-export async function collectBanks(deps: InspectDeps, all = false): Promise<BanksReport> {
+export async function collectBanks(deps: InspectDeps): Promise<BanksReport> {
   const listed = await deps.api.banks();
-  const mine = listed.banks.filter((bank) => bank.bankId.startsWith(BANK_PREFIX));
-  const shown = (all ? listed.banks : mine)
-    .slice()
-    .sort((a, b) => (b.lastWriteAt ?? "").localeCompare(a.lastWriteAt ?? ""));
-  return { total: listed.total, shown, hidden: all ? 0 : listed.banks.length - mine.length };
+  // Read-only filter over one listing the server answers whole: the rows outside the policy are
+  // dropped here and never reach the caller. The listing endpoint itself takes no bank filter, so
+  // this is where "what may I see" becomes "what is shown".
+  const managed = listed.banks.filter((bank) => isBankAllowed(deps.policy, bank.bankId));
+  const shown = managed.slice().sort((a, b) => (b.lastWriteAt ?? "").localeCompare(a.lastWriteAt ?? ""));
+  return { total: listed.total, shown, hidden: listed.banks.length - managed.length };
 }
 
 export async function collectBank(deps: InspectDeps, bankId: string): Promise<BankDetail> {
+  // Before the first request: an id outside the policy must cost no network traffic at all.
+  assertBankReadable(deps.policy, bankId);
   const listed = await deps.api.banks().catch(() => null);
   const row = listed?.banks.find((bank) => bank.bankId === bankId);
   const [documents, pages, activeOps] = await Promise.all([
@@ -589,6 +600,7 @@ export async function collectDocuments(
   deps: InspectDeps,
   request: { bankId: string; limit: number; tags: string[]; q?: string },
 ): Promise<DocumentsReport> {
+  assertBankReadable(deps.policy, request.bankId);
   const { total, items } = await deps.api.documents(request.bankId, {
     limit: request.limit,
     tags: request.tags,
@@ -637,7 +649,7 @@ export async function collectDoctor(deps: InspectDeps): Promise<DoctorReport> {
     usage: usage ? { at: usage.at, bank: usage.value } : null,
     files,
     banks: listed
-      ? { total: listed.total, mine: listed.banks.filter((bank) => bank.bankId.startsWith(BANK_PREFIX)).length }
+      ? { total: listed.total, mine: listed.banks.filter((bank) => isBankAllowed(deps.policy, bank.bankId)).length }
       : null,
   };
 }
@@ -660,19 +672,18 @@ function syncLine(sync: SyncStatus): string {
   ].join(" · ");
 }
 
-export function formatBanks(report: BanksReport, all: boolean): string {
-  const head = all
-    ? `Hindsight banks · all ${report.shown.length} of ${report.total}`
-    : `Hindsight banks · ${report.shown.length} created by this integration (of ${report.total})`;
+export function formatBanks(report: BanksReport): string {
+  const head = `Hindsight banks · ${report.shown.length} managed here (of ${report.total} on this server)`;
   if (report.shown.length === 0) {
-    return `${head}\nno banks yet — open a repository with the plugin installed and its first session seeds one`;
+    return `${head}\nno bank managed here yet — open a repository with the plugin installed and its first session seeds one`;
   }
   const rows: string[][] = [["BANK", "FACTS", "CREATED", "LAST WRITE"]];
   for (const bank of report.shown) {
     rows.push([bank.bankId, String(bank.factCount), stamp(bank.createdAt), stamp(bank.lastWriteAt)]);
   }
-  const tail =
-    report.hidden > 0 ? `\n${report.hidden} more bank(s) not created by this integration — add --all` : "";
+  // A COUNT, not a listing and not a way to widen: the other banks on the server are other
+  // profiles' memories, and this report can neither show them nor offer a flag that would.
+  const tail = report.hidden > 0 ? `\n${report.hidden} more bank(s) on this server are not managed by this profile` : "";
   return [head, "", ...columns(rows), tail].join("\n").trimEnd();
 }
 
@@ -697,7 +708,7 @@ export function formatOverview(overview: Overview): string {
   }
   lines.push(
     overview.projects
-      ? `  projects  ${overview.projects.mine} bank(s) from this integration, ${overview.projects.total} total — /hindsight banks`
+      ? `  projects  ${overview.projects.mine} bank(s) managed here, ${overview.projects.total} total — /hindsight banks`
       : `  projects  — (the server did not answer)`,
   );
   lines.push(`  config    ${overview.configFile}`);
@@ -758,14 +769,14 @@ export function formatDoctor(report: DoctorReport): string {
     `  bind      ${bind}`,
     `  diag      ${report.diag ? `last event ${report.diag.event ?? "?"} at ${stamp(report.diag.at)}` : "no events"}`,
     `  usage     ${report.usage ? `last turn ${stamp(report.usage.at)} in ${report.usage.bank ?? "?"}` : "no turns recorded"}`,
-    `  banks     ${report.banks ? `${report.banks.mine} from this integration (${report.banks.total} total)` : "— (the server did not answer)"}`,
+    `  banks     ${report.banks ? `${report.banks.mine} managed here (${report.banks.total} total)` : "— (the server did not answer)"}`,
     `  logs      ${files.plugin} · ${files.diag} · ${files.usage}`,
   ].join("\n");
 }
 
 export type InspectData =
   | { kind: "overview"; overview: Overview }
-  | { kind: "banks"; banks: BanksReport; all: boolean }
+  | { kind: "banks"; banks: BanksReport }
   | { kind: "bank"; bank: BankDetail }
   | { kind: "documents"; documents: DocumentsReport }
   | { kind: "doctor"; doctor: DoctorReport };
@@ -779,7 +790,7 @@ export async function collectInspect(deps: InspectDeps, request: InspectRequest)
     case "overview":
       return { kind: "overview", overview: await collectOverview(deps) };
     case "banks":
-      return { kind: "banks", banks: await collectBanks(deps, request.all), all: request.all };
+      return { kind: "banks", banks: await collectBanks(deps) };
     case "bank":
       return { kind: "bank", bank: await collectBank(deps, request.bankId) };
     case "documents":
@@ -797,7 +808,7 @@ export function formatInspect(data: InspectData): string {
     case "overview":
       return formatOverview(data.overview);
     case "banks":
-      return formatBanks(data.banks, data.all);
+      return formatBanks(data.banks);
     case "bank":
       return formatBank(data.bank);
     case "documents":

@@ -135,6 +135,7 @@ const ROW = {
   label: "hindsight-dsh",
   factCount: 65,
   sessions: 2,
+  canDelete: true,
   lastWriteAt: "2026-10-15T10:01:40.000Z",
 };
 
@@ -150,6 +151,9 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     failed: false,
     serverMode: "daemon",
     autoInject: "reflect",
+    autoInjectEveryTurn: false,
+    injectTimeoutMs: field(),
+    effective: undefined,
     rehydrateMode: "handle",
     logLevel: "info",
     enabled: true,
@@ -167,6 +171,9 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     llmChoice: "",
     llmChoices: [],
     llmChoiceStale: false,
+    check: { status: "idle", at: undefined, error: undefined },
+    pending: undefined,
+    savedAt: undefined,
     setup: { at: Date.now(), phase: "ok", code: "ok", steps: [] },
     setupPending: false,
     setupUnanswered: false,
@@ -179,7 +186,6 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
       rows: [],
       error: undefined,
       endpoint: undefined,
-      all: false,
       hidden: 0,
       confirming: undefined,
       deleting: undefined,
@@ -246,11 +252,12 @@ describe("the settings page, rendered", () => {
     const { html } = page(cardState({ rows: [ROW], endpoint: "http://127.0.0.1:9077" }));
     expect(html).toContain("title");
     expect(html).toContain("libraries");
-    // The other sections are still there: this is one form, not a library list.
-    expect(html).toContain("behaviour");
-    expect(html).toContain("seeding");
+    // The other sections are still there: this is one form, not a library list. The page reads, in
+    // order, status → connection → automatic memory → advanced/diagnostics disclosures.
+    expect(html).toContain("connection");
+    expect(html).toContain("automatic");
     expect(html).toContain("advancedSettings");
-    expect(html).toContain("setupReady");
+    expect(html).toContain("diagnostics");
   });
 
   it("shows the server, the bank's own name, and both counts", () => {
@@ -283,7 +290,7 @@ describe("the settings page, rendered", () => {
     expect(html).toContain("librariesFailed");
     expect(html).toContain("ECONNREFUSED");
     (button(seen, "librariesRetry")?.onClick as () => void)();
-    expect(props.refreshLibraries).toHaveBeenCalledWith(false);
+    expect(props.refreshLibraries).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a list that survived a failed action, with the reason above it", () => {
@@ -307,27 +314,29 @@ describe("the settings page, rendered", () => {
     expect(html).toContain("librariesEmptyHint");
   });
 
-  it("offers to widen the list only when there is something left out", () => {
+  it("states how many banks it leaves out, and offers no control that would fetch them", () => {
+    // The route cannot widen any more (`?all=1` is ignored, see bank-admin.ts), so the card must
+    // not render a button whose only possible outcome is the same list again.
     const hidden = page(cardState({ rows: [ROW], hidden: 3 }));
-    expect(hidden.html).toContain("librariesShowAll");
     expect(hidden.html).toContain('librariesHidden({"n":3})');
-    // Nothing hidden: an offer to show more would be a control that does nothing.
-    expect(page(cardState({ rows: [ROW], hidden: 0 })).html).not.toContain("librariesShowAll");
-    // Already widened: the way back is the narrower list.
-    expect(page(cardState({ rows: [ROW], all: true, hidden: 0 })).html).toContain("librariesShowMine");
+    expect(hidden.html).not.toContain("librariesShowAll");
+    expect(hidden.html).not.toContain("librariesShowMine");
+    // Nothing hidden: no line, no offer.
+    expect(page(cardState({ rows: [ROW], hidden: 0 })).html).not.toContain("librariesHidden");
   });
 
-  it("asks the server to widen, so the narrower default is not just a label", () => {
-    const { seen, props } = page(cardState({ rows: [ROW], hidden: 3 }));
-    (button(seen, "librariesShowAll")?.onClick as () => void)();
-    expect(props.refreshLibraries).toHaveBeenCalledWith(true);
-  });
-
-  it("labels each delete control with the library it removes", () => {
-    const { html } = page(cardState({ rows: [ROW, { ...ROW, bankId: "coding-agent::other", label: "other" }] }));
+  it("labels each delete control with the library it removes, and offers none for a read-only bank", () => {
+    // A bank that is only readable through `manageBanks` cannot be deleted, so it gets no control:
+    // a button whose only answer is 403 is a trap, not a feature.
+    const { html, seen } = page(
+      cardState({
+        rows: [ROW, { ...ROW, bankId: "coding-agent::other", label: "other" }, { ...ROW, bankId: "team", label: "team", canDelete: false }],
+      }),
+    );
     expect((html.match(/data-icon="trash"/g) ?? []).length).toBe(2);
     expect(html).toContain('aria-label="libraryRemove: hindsight-dsh"');
     expect(html).toContain('aria-label="libraryRemove: other"');
+    expect(deleteControls(seen).some((element) => element.props["aria-label"] === "libraryRemove: team")).toBe(false);
   });
 
   it("asks to remove the row's own bank, and nothing else", () => {

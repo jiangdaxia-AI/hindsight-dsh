@@ -23,7 +23,12 @@ import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { ZodRawShape } from "zod";
 import type { HindsightClient } from "./hindsight";
 import { syncStatus } from "./status";
-import { applyBankConfig, DEFAULT_REFLECT_TOOL_TIMEOUT_MS, loadConfig } from "./config";
+import {
+  applyBankConfig,
+  DEFAULT_RECALL_TOOL_TIMEOUT_MS,
+  DEFAULT_REFLECT_TOOL_TIMEOUT_MS,
+  loadConfig,
+} from "./config";
 import { diagFilePath } from "./diag";
 import { describeError } from "./log";
 import type { RetainStamp } from "./retain-stamp";
@@ -131,9 +136,6 @@ const FACT_KIND_FILTERS: Record<string, Record<string, unknown>> = {
   preference: { types: ["observation"] },
 };
 
-/** A recall is retrieval, not synthesis, so its ceiling is far below reflect's. */
-const DEFAULT_RECALL_TOOL_TIMEOUT_MS = 20_000;
-
 /** Build the knowledge-page + recall MCP tool specs, bound to one client/bank. */
 export function buildKnowledgeTools(
   client: HindsightClient,
@@ -148,8 +150,9 @@ export function buildKnowledgeTools(
      *  threaded in by every caller: left unset, the client falls back to a 120s deadline that
      *  aborts high-budget synthesis on a populated bank mid-flight (#3590). */
     reflectTimeoutMs?: number;
-    /** How long `hindsight_recall_facts` waits on the server. A recall is a retrieval, not a
-     *  synthesis, so it is an order of magnitude cheaper than reflect — see the constant. */
+    /** How long `hindsight_recall_facts` waits on the server (cfg.recallTimeoutMs, default 120s).
+     *  A retrieval, so far below reflect's budget — but not below a populated bank's actual recall
+     *  latency, which is what the old hard-coded 20s was. */
     recallTimeoutMs?: number;
     /** Reflect budget for `hindsight_reflect` (cfg.reflectBudget, default "high"). */
     reflectBudget?: "low" | "mid" | "high";

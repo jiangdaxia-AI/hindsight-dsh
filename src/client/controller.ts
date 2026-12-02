@@ -21,6 +21,11 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { DEFAULT_SETTINGS, NAMESPACE, SECRET_FIELD, llmChoiceKey, parseLlmChoice } from "../fields";
 import {
+  CONFIG_CLIENT_ROUTE,
+  parseEffectiveConfig,
+  type EffectiveConfigPayload,
+} from "../config-contract";
+import {
   LIBRARY_CLIENT_ROUTE,
   parseLibrariesResponse,
   type LibrariesResponse,
@@ -49,9 +54,7 @@ export interface LibrariesState {
   error: string | undefined;
   /** The server the last successful listing came from. */
   endpoint: string | undefined;
-  /** Whether banks this integration did not create are included. */
-  all: boolean;
-  /** How many banks the listing left out because `all` is false. */
+  /** How many banks on the server are outside this profile's managed set. */
   hidden: number;
   /** The bank a delete is being confirmed for; the confirmation is open while this is set. */
   confirming: string | undefined;
@@ -84,6 +87,16 @@ export interface CardContext {
 export interface CardState extends FormShell {
   serverMode: string;
   autoInject: string;
+  autoInjectEveryTurn: boolean;
+  /** How long one step may wait for retrieval; the field is empty until the page writes one. */
+  injectTimeoutMs: FieldState;
+  /**
+   * The configuration memory is ACTUALLY using, read from the host's resolved config.
+   *
+   * Undefined until the read lands (or when a host half from before this feature has no route):
+   * the page then falls back to the settings document, which is what it showed before.
+   */
+  effective: EffectiveConfigPayload | undefined;
   rehydrateMode: string;
   logLevel: string;
   enabled: boolean;
@@ -126,6 +139,29 @@ export interface CardState extends FormShell {
   apiTokenKnown: boolean;
   /** The project libraries on the server, and the state of the one action that removes one. */
   libraries: LibrariesState;
+  /** Result of the manual reachability probe (Diagnostics). */
+  check: EndpointCheck;
+  /**
+   * A staged change that moves memory somewhere else and needs an explicit confirmation:
+   * switching the connection mode, or renaming the bank a session writes to.
+   */
+  pending: PendingSwitch | undefined;
+  /** When the last save landed, so the page can say "Saved" instead of staying silent. */
+  savedAt: number | undefined;
+}
+
+/** The reachability probe's state. Never a live poll: a settings page asks when asked. */
+export interface EndpointCheck {
+  status: "idle" | "checking" | "ok" | "error";
+  at: number | undefined;
+  error: string | undefined;
+}
+
+/** A change that is staged but not applied until the user confirms it. */
+export interface PendingSwitch {
+  field: "serverMode" | "bankId" | "apiUrl";
+  from: string;
+  to: string;
 }
 
 /** Booleans and enums, whose values are plain scalars this page stages itself. */
@@ -136,6 +172,7 @@ const STAGED_FIELDS = [
   "logLevel",
   "llmChoice",
   "enabled",
+  "autoInjectEveryTurn",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",
@@ -150,6 +187,7 @@ const FORM_FIELDS = [
   "uvDir",
   "bankId",
   "bankIdTemplate",
+  "injectTimeoutMs",
 ] as const;
 
 export class HindsightCardController {
@@ -183,7 +221,6 @@ export class HindsightCardController {
     rows: [],
     error: undefined,
     endpoint: undefined,
-    all: false,
     hidden: 0,
     confirming: undefined,
     deleting: undefined,
@@ -191,6 +228,24 @@ export class HindsightCardController {
   };
   /** Which library request owns the card; an older answer landing late is dropped. */
   private libraryGeneration = 0;
+  /** The configuration in force, as the host resolved it for a session. Read-only. */
+  private effectiveConfig: EffectiveConfigPayload | undefined;
+  /** One read per page: a trip away and back does not re-ask the host. */
+  private effectiveRequested = false;
+  /** The reachability probe's last answer (Diagnostics). */
+  private check: EndpointCheck = { status: "idle", at: undefined, error: undefined };
+  /** A connection/bank change waiting for its confirmation. */
+  private pending: PendingSwitch | undefined;
+  /** When the last save landed. Cleared by the next edit, so "Saved" cannot outlive its save. */
+  private savedAt: number | undefined;
+  /**
+   * Form fields the user has actually edited on this page.
+   *
+   * The confirmation guard needs this: an UNTOUCHED endpoint field is empty because the settings
+   * document carries no value for it, not because the user wants to clear the URL the shared config
+   * file supplies. Only an edit is a move.
+   */
+  private readonly edited = new Set<string>();
   private readonly disposers: Array<() => void> = [];
 
   constructor(
@@ -210,6 +265,7 @@ export class HindsightCardController {
         settingsTextField("uvDir"),
         settingsTextField("bankId"),
         settingsTextField("bankIdTemplate"),
+        settingsNumberField("injectTimeoutMs"),
       ],
       // The token is never read back to a browser, so it is written through its own callback rather
       // than riding the section write. A blank draft plans no write at all (see the form model's
@@ -217,6 +273,10 @@ export class HindsightCardController {
       [{ field: SECRET_FIELD, write: (text) => this.scope.set(SECRET_FIELD, text) }]
     );
     this.store = this.form.bind(() => this.projection());
+    // The values memory is actually using, read once. Fire-and-forget: the page renders the
+    // settings document until this lands, and a host without the route (an older build) simply
+    // keeps that rendering. NOT a write — see loadEffective.
+    void this.loadEffective();
     if (mirror) {
       this.disposers.push(
         mirror.subscribe(() => {
@@ -238,6 +298,34 @@ export class HindsightCardController {
   }
 
   /**
+   * Read the configuration in force from the host half.
+   *
+   * A GET on the exact route the host registers (`config-contract.ts`). Read-only by design and by
+   * construction: opening the settings page must not write a profile, spawn a service, or adopt the
+   * schema's defaults over a hand-configured shared server.
+   *
+   * A 404 means a host half from before this feature — the page keeps rendering the settings
+   * document, which is what it did before, and nothing is retried on a render.
+   */
+  async loadEffective(): Promise<void> {
+    if (this.effectiveRequested) return;
+    this.effectiveRequested = true;
+    if (typeof fetch !== "function") return;
+    let body: unknown;
+    try {
+      const response = await fetch(CONFIG_CLIENT_ROUTE, { method: "GET" });
+      if (!response.ok) return;
+      body = await response.json();
+    } catch {
+      return;
+    }
+    const parsed = parseEffectiveConfig(body);
+    if (parsed === undefined) return;
+    this.effectiveConfig = parsed;
+    this.publish();
+  }
+
+  /**
    * Stage one switch or select value.
    *
    * @param field - the settings field the control writes.
@@ -247,6 +335,62 @@ export class HindsightCardController {
     if (!(STAGED_FIELDS as readonly string[]).includes(field)) return;
     this.staged.set(field, value);
     this.failed = false;
+    this.savedAt = undefined;
+    this.publish();
+  }
+
+  /**
+   * Stage one change that MOVES memory, and ask before it is saved.
+   *
+   * Switching the connection (or the bank a session writes to) is not a preference: it decides
+   * whether this profile keeps talking to the shared server Hermes writes to, and a mis-click used
+   * to apply it silently. The value is staged so the control shows what the user picked, and Save
+   * refuses until the confirmation is answered.
+   */
+  requestStage(field: "serverMode" | "bankId" | "apiUrl", value: string): void {
+    // The mode is one of this page's own controls, so the pick is staged and the select shows it.
+    // The bank is a form field the user is already typing into; nothing is staged there.
+    if (field === "serverMode") this.staged.set("serverMode", value);
+    const from = String(this.effective(field) ?? "");
+    this.pending = { field, from, to: value };
+    this.savedAt = undefined;
+    this.publish();
+  }
+
+  /** Apply the staged change the confirmation is about. */
+  confirmPending(): void {
+    this.pending = undefined;
+    this.publish();
+  }
+
+  /** Abandon it and put the control back on the value in force. */
+  cancelPending(): void {
+    const pending = this.pending;
+    this.pending = undefined;
+    if (pending?.field === "serverMode") this.staged.delete("serverMode");
+    if (pending?.field === "bankId") {
+      this.edited.delete("bankId");
+      this.form.actions().resetField("bankId");
+    }
+    if (pending?.field === "apiUrl") {
+      this.edited.delete("apiUrl");
+      this.form.actions().resetField("apiUrl");
+    }
+    this.publish();
+  }
+
+  /** Ask the server named in the configuration in force whether it answers. */
+  async checkEndpoint(): Promise<void> {
+    this.check = { status: "checking", at: this.check.at, error: undefined };
+    this.publish();
+    const answer = await this.callLibraries("GET");
+    this.check =
+      answer === undefined
+        ? { status: "error", at: Date.now(), error: "no route" }
+        : answer.ok
+          ? { status: "ok", at: Date.now(), error: undefined }
+          : { status: "error", at: Date.now(), error: answer.error };
+    if (answer?.ok === true) this.applyLibraries(answer);
     this.publish();
   }
 
@@ -267,24 +411,33 @@ export class HindsightCardController {
    * behind their back. `adopted` rides the same mutation: this click is a deliberate act of
    * configuration, which is exactly what that marker means.
    */
-  async runSetup(): Promise<void> {
+  async runSetup(switchToLocal = false): Promise<void> {
+    // A click that did not ask for a local service must not move to one. Switching the mode is the
+    // single change that can take memory off a shared server, so it needs the intent that only the
+    // card's "switch to local" button carries — an idle page or a stray click gets no write at all.
+    if (this.effective("serverMode") !== "daemon" && !switchToLocal) return;
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     this.setupRequestedAt = Date.now();
     this.setupWriteFailed = false;
     this.armSetupAnswerTimer();
-    const ops: SettingsOp[] = [
-      { op: "set", path: ["serverMode"], value: "daemon" },
-      { op: "set", path: ["setupRequest"], value: nonce },
-    ];
+    const ops: SettingsOp[] = [];
+    if (this.scope.getSnapshot().value?.adopted !== true) {
+      ops.push({ op: "set", path: ["adopted"], value: true });
+    }
+    // The mode is written only when it actually changes: an unchanged write would still count as a
+    // new revision and re-drop every cached workspace.
+    if (this.effective("serverMode") !== "daemon") {
+      ops.push({ op: "set", path: ["serverMode"], value: "daemon" });
+    }
     // Clicking the setup button is itself the user saying "I want memory", so a SAVED `enabled:
     // false` does not stop the run from turning the switch on — the alternative is a prepared
     // service the configuration then refuses to use. But a SWITCH THE USER JUST STAGED OFF is
     // the newer statement: reverting it silently was exactly the wrong read of this click.
     const mayEnable = this.staged.get("enabled") !== false;
-    if (mayEnable) ops.unshift({ op: "set", path: ["enabled"], value: true });
-    if (this.scope.getSnapshot().value?.adopted !== true) {
-      ops.unshift({ op: "set", path: ["adopted"], value: true });
+    if (mayEnable && this.effective("enabled") !== true) {
+      ops.push({ op: "set", path: ["enabled"], value: true });
     }
+    ops.push({ op: "set", path: ["setupRequest"], value: nonce });
     // The staged switches would win over the values written here, so drop the ones this writes.
     this.staged.delete("serverMode");
     if (mayEnable) this.staged.delete("enabled");
@@ -326,8 +479,14 @@ export class HindsightCardController {
     const actions = this.form.actions();
     return {
       hooks: { hindsightCard: this.store },
-      edit: actions.edit,
-      resetField: actions.resetField,
+      edit: (field: string, text: string) => {
+        this.edited.add(field);
+        actions.edit(field, text);
+      },
+      resetField: (field: string) => {
+        this.edited.delete(field);
+        actions.resetField(field);
+      },
       // The returned promise is what a test awaits; the slot's `onSave` ignores a value.
       save: (): Promise<void> => this.save(),
       discard: () => {
@@ -336,8 +495,20 @@ export class HindsightCardController {
       stage: (field: string, value: unknown) => {
         this.stage(field, value);
       },
-      runSetup: (): Promise<void> => this.runSetup(),
-      refreshLibraries: (all = false): Promise<void> => this.loadLibraries(all),
+      runSetup: (switchToLocal?: boolean): Promise<void> => this.runSetup(switchToLocal === true),
+      requestStage: (field: "serverMode" | "bankId" | "apiUrl", value: string) => {
+        this.requestStage(field, value);
+      },
+      confirmPending: () => {
+        if (this.pending?.field === "bankId") this.staged.set("bankIdConfirmed", true);
+        if (this.pending?.field === "apiUrl") this.staged.set("apiUrlConfirmed", true);
+        this.confirmPending();
+      },
+      cancelPending: () => {
+        this.cancelPending();
+      },
+      checkEndpoint: (): Promise<void> => this.checkEndpoint(),
+      refreshLibraries: (): Promise<void> => this.loadLibraries(),
       askRemove: (bankId: string) => {
         this.askRemove(bankId);
       },
@@ -360,28 +531,26 @@ export class HindsightCardController {
    * refresh racing it would bump the generation and strand the delete's `deleting`/`confirming`
    * state forever — the old code let the user click "refresh" mid-delete and lock the whole card.
    *
-   * @param all - include banks this integration did not create.
+   * There is no "which banks" argument: the host answers with the profile's managed set, and the
+   * page has no way to ask for another tenant's (see bank-admin.ts). A refresh is a refresh.
    */
-  async loadLibraries(all = false): Promise<void> {
+  async loadLibraries(): Promise<void> {
     if (this.libraries.deleting !== undefined) return;
     const generation = ++this.libraryGeneration;
     this.libraries.status = "loading";
     this.libraries.error = undefined;
     this.libraries.removedLabel = undefined;
-    // OPTIMISTIC, and rolled back on failure below: the toggle button and the hidden count read
-    // `all`, so leaving a flipped value behind while the rows on screen are still the OTHER
-    // view's would render a list that lies about which question it answers.
-    const previousAll = this.libraries.all;
-    this.libraries.all = all;
     this.publish();
-    const answer = await this.callLibraries("GET", all);
+    const answer = await this.callLibraries("GET");
     if (generation !== this.libraryGeneration) return;
-    if (answer === undefined || answer.ok !== true) this.libraries.all = previousAll;
     this.applyLibraries(answer);
   }
 
   /** Open the delete confirmation for one bank. Nothing is sent until it is confirmed. */
   private askRemove(bankId: string): void {
+    // The row's own `canDelete` is the host's answer to "would this be refused?"; the card already
+    // renders no control for a read-only bank, and this makes a programmatic ask a no-op too.
+    if (this.libraries.rows.find((row) => row.bankId === bankId)?.canDelete !== true) return;
     this.libraries.removedLabel = undefined;
     this.libraries.confirming = bankId;
     this.publish();
@@ -408,7 +577,14 @@ export class HindsightCardController {
     this.libraries.deleting = bankId;
     this.libraries.error = undefined;
     this.publish();
-    const answer = await this.callLibraries("POST", this.libraries.all, { action: "delete", bankId });
+    // `confirmBankId` is the host's explicit deletion guard (see bank-admin.ts): the id is repeated
+    // because the user confirmed THIS row in the dialog, and the host refuses a body that names it
+    // only once. Sending it here is what turns the dialog's acknowledgement into an authorisation.
+    const answer = await this.callLibraries("POST", {
+      action: "delete",
+      bankId,
+      confirmBankId: bankId,
+    });
     // Unconditional cleanup first: the lock and the dialog must not survive a lost generation.
     this.libraries.deleting = undefined;
     if (generation !== this.libraryGeneration) {
@@ -438,16 +614,14 @@ export class HindsightCardController {
    * a retry, and the card words it differently — so the distinction is made here, not at the view.
    *
    * @param method - GET to list, POST to act.
-   * @param all - whether the listing should include banks of every origin.
    * @param body - the JSON body of a POST.
    */
   private async callLibraries(
     method: "GET" | "POST",
-    all: boolean,
     body?: unknown,
   ): Promise<LibrariesResponse | undefined> {
     if (typeof fetch !== "function") return undefined;
-    const url = all ? `${LIBRARY_CLIENT_ROUTE}?all=1` : LIBRARY_CLIENT_ROUTE;
+    const url = LIBRARY_CLIENT_ROUTE;
     let response: Response;
     try {
       response = await fetch(url, {
@@ -490,12 +664,13 @@ export class HindsightCardController {
       this.publish();
       return;
     }
-    this.libraries.status = "ready";
+    this.libraries.status = answer.refreshError === undefined ? "ready" : "error";
     this.libraries.rows = answer.libraries;
     this.libraries.endpoint = answer.endpoint;
-    this.libraries.all = answer.all;
     this.libraries.hidden = answer.hidden;
-    this.libraries.error = undefined;
+    // A delete whose read-back failed still succeeded: the success notice is set by the caller, and
+    // this line only explains why the list is empty behind it.
+    this.libraries.error = answer.refreshError;
     this.publish();
   }
 
@@ -509,6 +684,38 @@ export class HindsightCardController {
   private async save(): Promise<void> {
     const snapshot = this.scope.getSnapshot();
     if (this.saving || snapshot.status !== "ready" || !snapshot.writable) return;
+    // An unanswered "move memory elsewhere?" blocks the write: the confirmation is the consent.
+    if (this.pending !== undefined) return;
+    // A bank that changed in the form field is a move too, and gets the same confirmation before it
+    // is written — the field's own dirty state is what the form model would otherwise commit.
+    const bankDraft = this.form.field("bankId").text.trim();
+    const bankInForce = String(this.effective("bankId") ?? "").trim();
+    if (
+      this.edited.has("bankId") &&
+      bankInForce !== "" &&
+      bankDraft !== bankInForce &&
+      this.staged.get("bankIdConfirmed") !== true
+    ) {
+      this.pending = { field: "bankId", from: bankInForce, to: bankDraft };
+      this.publish();
+      return;
+    }
+    this.staged.delete("bankIdConfirmed");
+    // The endpoint is the other half of "where memory lives": pointing it at another server is the
+    // same kind of move, so it takes the same confirmation.
+    const urlDraft = this.form.field("apiUrl").text.trim();
+    const urlInForce = String(this.effective("apiUrl") ?? "").trim();
+    if (
+      this.edited.has("apiUrl") &&
+      urlInForce !== "" &&
+      urlDraft !== urlInForce &&
+      this.staged.get("apiUrlConfirmed") !== true
+    ) {
+      this.pending = { field: "apiUrl", from: urlInForce, to: urlDraft };
+      this.publish();
+      return;
+    }
+    this.staged.delete("apiUrlConfirmed");
     this.saving = true;
     this.failed = false;
     this.publish();
@@ -521,18 +728,23 @@ export class HindsightCardController {
       this.effective("serverMode") === "daemon" &&
       String(this.staged.get("llmChoice") ?? "").trim() !== "";
     try {
-      const ops: SettingsOp[] = [...this.staged].map(([field, value]) => ({
-        op: "set",
-        path: [field],
-        value,
-      }));
-      // The first save adopts this page as the authoritative config surface: until this marker is
-      // set, the host projects NOTHING over the shared config file (see toRuntimeConfig). It rides
-      // the same mutation the save already makes, so adoption cannot be lost to a failure the save
-      // itself survives.
-      if (ops.length && this.scope.getSnapshot().value?.adopted !== true) {
-        ops.unshift({ op: "set", path: ["adopted"], value: true });
-      }
+      // A Save with nothing changed writes nothing at all — including the adoption marker. Adoption
+      // is an edit the user made, not a side effect of pressing Save.
+      const changed = this.staged.size > 0 || this.form.shell().dirty;
+      const ops: SettingsOp[] = changed
+        ? [
+            ...this.adoptionBaseline(new Set(this.staged.keys())),
+            ...[...this.staged]
+              // `bankIdConfirmed` is this controller's own flag that the user answered the bank
+              // confirmation; it is never a settings key.
+              .filter(([field]) => field !== "bankIdConfirmed" && field !== "apiUrlConfirmed")
+              .map(([field, value]) => ({
+                op: "set" as const,
+                path: [field],
+                value,
+              })),
+          ]
+        : [];
       if (ops.length) {
         // No explicit revision: the scope fences with the latest it holds, and this page holds no
         // read it needs to defend — a conflict here is a lost race, not a stale editor.
@@ -545,6 +757,14 @@ export class HindsightCardController {
       }
       await this.form.save();
       this.failed = this.form.shell().failed;
+      if (!this.failed) {
+        this.savedAt = Date.now();
+        // The saved layer is now the one in force, so the "where these values come from" line is
+        // stale until it is read again — and it would keep claiming the file for a page that just
+        // adopted it.
+        this.effectiveRequested = false;
+        void this.loadEffective();
+      }
     } catch {
       this.failed = true;
     } finally {
@@ -557,6 +777,46 @@ export class HindsightCardController {
         this.publish();
       }
     }
+  }
+
+  /**
+   * The ops that adopt this page without rewriting what it never showed.
+   *
+   * The overrides layer outranks the shared config file, so every field this page projects is
+   * replaced by whatever the page holds — its defaults included. Writing the RESOLVED values at
+   * adoption keeps the effective configuration exactly as it was a second earlier (`autoInject:
+   * "recall"`, `autoInjectEveryTurn: true`, `injectTimeoutMs: 40000`, `retainSessions` and the rest
+   * all survive the click), while the user's own edit rides on top of them. Fields the user staged
+   * are skipped here and written by the caller, so one value never lands twice.
+   *
+   * Without a resolved read (an older host half, or a failed GET) the baseline is `adopted` alone:
+   * `toRuntimeConfig` projects only the keys the document carries, so every untouched field stays
+   * the file's.
+   */
+  private adoptionBaseline(staged: ReadonlySet<string>): SettingsOp[] {
+    if (this.scope.getSnapshot().value?.adopted === true) return [];
+    const ops: SettingsOp[] = [{ op: "set", path: ["adopted"], value: true }];
+    const eff = this.effectiveConfig;
+    if (!eff) return ops;
+    const keep: Array<[string, unknown]> = [
+      ["enabled", eff.enabled],
+      ["serverMode", eff.serverMode],
+      ["autoInject", eff.autoInject],
+      ["autoInjectEveryTurn", eff.autoInjectEveryTurn],
+      ["injectTimeoutMs", eff.injectTimeoutMs > 0 ? eff.injectTimeoutMs : undefined],
+      ["retainSessions", eff.retainSessions],
+      ["compactionAware", eff.compactionAware],
+      ["rehydrateMode", eff.rehydrateMode],
+      ["codeFactEnabled", eff.codeFactEnabled],
+      ["autoSeed", eff.autoSeed],
+      ["optInOnly", eff.optInOnly],
+      ["logLevel", eff.logLevel],
+    ];
+    for (const [field, value] of keep) {
+      if (staged.has(field) || value === undefined) continue;
+      ops.push({ op: "set", path: [field], value });
+    }
+    return ops;
   }
 
   private discard(): void {
@@ -597,8 +857,17 @@ export class HindsightCardController {
 
   private effective(field: string): unknown {
     if (this.staged.has(field)) return this.staged.get(field);
-    const value = this.scope.getSnapshot().value?.[field];
-    return value === undefined ? (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field] : value;
+    const snapshot = this.scope.getSnapshot().value;
+    const value = snapshot?.[field];
+    const inForce = this.effectiveConfig as unknown as Record<string, unknown> | undefined;
+    // The document only owns this field once it has been SAVED. Before that its value is the
+    // host's schema default (a local daemon on 9077, no bank), and rendering that over a working
+    // self-hosted server is the mistake this page used to make — so the value in force wins until
+    // adoption sets the document's own.
+    if (snapshot?.adopted === true && value !== undefined) return value;
+    if (inForce?.[field] !== undefined) return inForce[field];
+    if (value !== undefined) return value;
+    return (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field];
   }
 
   private publish(): void {
@@ -628,6 +897,9 @@ export class HindsightCardController {
       failed: this.failed || shell.failed,
       serverMode: String(this.effective("serverMode") ?? DEFAULT_SETTINGS.serverMode),
       autoInject: String(this.effective("autoInject") ?? DEFAULT_SETTINGS.autoInject),
+      autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
+      injectTimeoutMs: this.form.field("injectTimeoutMs"),
+      effective: this.effectiveConfig,
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
       enabled: boolean("enabled"),
@@ -660,6 +932,9 @@ export class HindsightCardController {
       // `snapshot.libraries` has to see a new reference when the list changed, or React would keep
       // the previous render.
       libraries: { ...this.libraries },
+      check: { ...this.check },
+      pending: this.pending,
+      savedAt: this.savedAt,
     };
   }
 }

@@ -31,7 +31,14 @@ describe("the library wire", () => {
     });
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    expect(parsed.libraries[0]).toEqual({ bankId: "coding-agent::a", label: "a", factCount: 2, sessions: 1 });
+    // `canDelete` absent means "no": the page must never invent an authority the host did not send.
+    expect(parsed.libraries[0]).toEqual({
+      bankId: "coding-agent::a",
+      label: "a",
+      factCount: 2,
+      sessions: 1,
+      canDelete: false,
+    });
   });
 
   it("drops a malformed row instead of failing the whole listing", () => {
@@ -49,7 +56,34 @@ describe("the library wire", () => {
       label: "coding-agent::a",
       factCount: 0,
       sessions: null,
+      canDelete: false,
     });
+  });
+
+  it("carries canDelete only when the host said so", () => {
+    const parsed = parseLibrariesResponse({
+      ok: true,
+      libraries: [
+        { bankId: "mine", canDelete: true },
+        { bankId: "shared", canDelete: false },
+        { bankId: "old-host" },
+        { bankId: "wrong-type", canDelete: "yes" },
+      ],
+    });
+    if (!parsed.ok) throw new Error("expected a listing");
+    expect(parsed.libraries.map((row) => row.canDelete)).toEqual([true, false, false, false]);
+  });
+
+  it("keeps the facts of a delete whose listing failed", () => {
+    const parsed = parseLibrariesResponse({
+      ok: true,
+      libraries: [],
+      deleted: "coding-agent::gone",
+      refreshError: "the bank was removed, but the list could not be read back: ECONNREFUSED",
+    });
+    if (!parsed.ok) throw new Error("expected a listing");
+    expect(parsed.deleted).toBe("coding-agent::gone");
+    expect(parsed.refreshError).toContain("could not be read back");
   });
 
   it("treats a missing session count as unknown, never as zero", () => {

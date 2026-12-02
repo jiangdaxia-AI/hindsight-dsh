@@ -8,6 +8,7 @@ import {
   type CommandsLike,
   type HindsightInvocation,
 } from "./command";
+import { bankPolicyOf } from "./bank-policy";
 import type { InspectApi, InspectDeps } from "./inspect";
 
 const BANK = { bankId: "coding-agent::repo", factCount: 12, lastWriteAt: "2026-10-14T07:01:44.000Z" };
@@ -24,11 +25,13 @@ function stubApi(): InspectApi {
 }
 
 function deps(): InspectDeps {
+  const cfg = { apiUrl: "http://127.0.0.1:9077", serverMode: "daemon", disabled: false } as unknown as Config;
   return {
     api: stubApi(),
-    cfg: { apiUrl: "http://127.0.0.1:9077", serverMode: "daemon", disabled: false } as unknown as Config,
+    cfg,
     directory: "/tmp/repo",
     bankId: BANK.bankId,
+    policy: bankPolicyOf(cfg, BANK.bankId),
   };
 }
 
@@ -115,7 +118,9 @@ describe("the /hindsight command", () => {
     const out = await registry.run("teleport");
     expect(out.kind).toBe("error");
     expect(out.text).toContain('unknown option "teleport"');
-    expect(out.text).toContain("/hindsight banks [--all]");
+    expect(out.text).toContain("/hindsight banks");
+    // The flag is gone from the grammar, so the usage text cannot advertise it either.
+    expect(out.text).not.toContain("--all");
   });
 
   it("calls a subcommand with nothing after it 'missing an argument', not an unknown option", async () => {
@@ -125,6 +130,24 @@ describe("the /hindsight command", () => {
     expect(out.kind).toBe("error");
     expect(out.text).toContain("hindsight: missing an argument");
     expect(out.text).not.toContain('unknown option ""');
+  });
+
+  it("refuses another bank from the command, as text the UI can render", async () => {
+    const registry = stubRegistry();
+    registerHindsightCommand({ commands: registry.commands }, { directoryOf: () => "/tmp/repo", inspectFor: () => deps() });
+    const out = await registry.run("bank team-knowledge");
+    expect(out.kind).toBe("error");
+    expect(out.text).toContain('bank "team-knowledge" is not managed by this profile');
+    // No usage dump: this is not a typo in the command, it is a refusal by policy.
+    expect(out.text).not.toContain("hindsight — this project's memory");
+  });
+
+  it("rejects the removed --all flag with the shared wording", async () => {
+    const registry = stubRegistry();
+    registerHindsightCommand({ commands: registry.commands }, { directoryOf: () => "/tmp/repo", inspectFor: () => deps() });
+    const out = await registry.run("banks --all");
+    expect(out.kind).toBe("error");
+    expect(out.text).toContain('unknown option "--all"');
   });
 
   it("reports a failed report as an error instead of throwing at the UI", async () => {

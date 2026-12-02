@@ -1,0 +1,95 @@
+/**
+ * The settings page's read-only view of the EFFECTIVE configuration.
+ *
+ * See `config-contract.ts` for why the page needs one. This module is the host half: it turns the
+ * runtime's own resolved `Config` into the wire payload, so the page can say "memory is using the
+ * shared config file: self-hosted, http://127.0.0.1:8888, bank hermes-personal" instead of showing
+ * the schema defaults of a settings document that was never saved.
+ *
+ * The values come from `loadConfig`, i.e. the same resolution a session uses — file, environment,
+ * and the page's overrides when it has adopted them. Nothing here mutates state.
+ */
+import type { Config } from "../vendor/coding-agents/src/core/config";
+import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload } from "./config-contract";
+
+/** The resolved values, as the page reads them. */
+export type ConfigView = Pick<
+  Config,
+  | "serverMode"
+  | "disabled"
+  | "apiUrl"
+  | "bankId"
+  | "bankIdTemplate"
+  | "autoInject"
+  | "autoInjectEveryTurn"
+  | "injectTimeoutMs"
+  | "retainSessions"
+  | "compactionAware"
+  | "autoSeed"
+  | "optInOnly"
+  | "codeFactEnabled"
+  | "rehydrateMode"
+  | "logLevel"
+  | "apiPort"
+>;
+
+/**
+ * Project the runtime config onto the page's payload.
+ *
+ * @param cfg - the config a session would actually use.
+ * @param source - `page` when this plugin's saved settings are in force, `file` when they are not.
+ */
+export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): EffectiveConfig {
+  return {
+    source,
+    serverMode: cfg.serverMode,
+    enabled: cfg.disabled !== true,
+    apiUrl: cfg.apiUrl,
+    bankId: cfg.bankId ?? "",
+    bankIdTemplate: cfg.bankIdTemplate ?? "",
+    autoInject: cfg.autoInject,
+    autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
+    injectTimeoutMs: cfg.injectTimeoutMs,
+    retainSessions: cfg.retainSessions,
+    compactionAware: cfg.compactionAware,
+    autoSeed: cfg.autoSeed,
+    optInOnly: cfg.optInOnly,
+    codeFactEnabled: cfg.codeFactEnabled,
+    rehydrateMode: cfg.rehydrateMode,
+    logLevel: cfg.logLevel,
+    apiPort: cfg.apiPort,
+  };
+}
+
+/** What the handler needs, resolved at CALL time so a save a second ago is the value in force. */
+export interface ConfigViewDeps {
+  /** The config a session started now would use. */
+  cfg(): ConfigView;
+  /** Whether this plugin's own saved settings are the layer in force. */
+  adopted(): boolean;
+}
+
+/**
+ * Answer the page's GET.
+ *
+ * Read-only by construction: no settings write, no spawn, no bank request. A failure is still a
+ * value the page can render (`ok: false`), because a page that cannot read the effective config
+ * keeps whatever the settings document says rather than blanking its controls.
+ *
+ * @param request - the Fetch request the connection service routed here.
+ * @param deps - the currently resolved configuration.
+ */
+export function handleConfigRequest(request: Request, deps: ConfigViewDeps): Response {
+  const json = (body: EffectiveConfigPayload | { ok: false; error: string }, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
+  if (request.method !== "GET") return json({ ok: false, error: `unsupported method ${request.method}` }, 405);
+  try {
+    const adopted = deps.adopted();
+    return json({ ok: true, ...effectiveConfigOf(deps.cfg(), adopted ? "page" : "file") });
+  } catch (error) {
+    return json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+  }
+}

@@ -9,6 +9,9 @@
  *     per session, injected on the turn it ran. A failed or empty attempt is retried on a later
  *     prompt within a small budget. ALL of that policy lives in `core/auto-inject.ts`, which this
  *     file asks one question: what is this step's memory?
+ *     `autoInjectEveryTurn` narrows the once-only part to the SYNTHESIS: with "pages"/"recall" the
+ *     source is re-asked on every user turn for that turn's prompt, nothing is cached, and a turn
+ *     that times out is retried by the next one rather than poisoning the session.
  *   - KNOWLEDGE PAGES every turn: the page set is fetched on a cadence and matched LOCALLY against
  *     the prompt (section-level lexical scoring — no server/LLM call); the top sections are
  *     injected with provenance. Fast like recall, organized like reflect.
@@ -204,7 +207,14 @@ export async function buildStepOutput(args: {
   // silent: the session still got memory, just not a synthesis, and saying which source answered
   // reads as an error on a step that worked (diag's reflect_failed + reflect_fallback_* carry it).
   let notice: string | undefined;
-  if (delivery.body && (delivery.source === "synthesis" || delivery.source === "source")) {
+  // A per-turn retrieval would repeat its notice every turn — the same sentence with a fresh
+  // excerpt — which is noise once the feature has visibly worked. Only its first turn says it.
+  const repeatNotice = cfg.autoInjectEveryTurn === true && turns > 1;
+  if (
+    !repeatNotice &&
+    delivery.body &&
+    (delivery.source === "synthesis" || delivery.source === "source")
+  ) {
     // The goal QUOTED is the one this body was produced for — this step's own prompt for a configured
     // retrieval source, and the turn that ASKED for the synthesis when one is collected late. A step
     // that happens to pick it up must not attribute the memory to a question it never saw. It is

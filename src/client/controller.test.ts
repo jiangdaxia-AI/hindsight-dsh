@@ -196,9 +196,11 @@ describe("settings page controller", () => {
   });
 
   it("asks for a setup as one click: a request, and the config that request needs", async () => {
+    // `true` is the card's "switch to the local service" button — the ONLY caller allowed to move
+    // the mode off an external server (see the no-op test below).
     const scope = new FakeScope({ serverMode: "cloud", enabled: false });
     const { face } = controllerFor(scope);
-    const running = face.runSetup();
+    const running = face.runSetup(true);
     // The page claims it is starting before the Host has said anything, because the click IS the
     // intent — otherwise the button would look inert for as long as a cold start takes.
     expect(face.hooks.hindsightCard.getSnapshot().setupPending).toBe(true);
@@ -318,6 +320,7 @@ describe("the settings page's library list", () => {
     label: "repo",
     factCount: 3,
     sessions: 2,
+    canDelete: true,
     lastWriteAt: "2026-10-15T10:01:40.000Z",
   };
 
@@ -389,14 +392,15 @@ describe("the settings page's library list", () => {
     expect(calls[0]?.[1].method).toBe("GET");
   });
 
-  it("asks for every library on the server when the user widens the list", async () => {
+  it("never asks to widen: the route is the same for every refresh", async () => {
+    // The host ignores `?all=1`, and the page no longer sends it — a capability the server refuses
+    // is not a capability the client should keep offering.
     const scope = new FakeScope();
     const { face } = controllerFor(scope);
-    const calls = stubFetch([{ body: payload({ all: true, hidden: 4 }) }]);
-    await face.refreshLibraries(true);
-    expect(calls[0]?.[0]).toBe("api/hindsight/libraries?all=1");
+    const calls = stubFetch([{ body: payload({ all: false, hidden: 4 }) }]);
+    await face.refreshLibraries();
+    expect(calls[0]?.[0]).toBe("api/hindsight/libraries");
     const libraries = face.hooks.hindsightCard.getSnapshot().libraries;
-    expect(libraries.all).toBe(true);
     expect(libraries.hidden).toBe(4);
   });
 
@@ -447,18 +451,17 @@ describe("the settings page's library list", () => {
     expect(libraries.rows[0]?.label).toBe("fresh");
   });
 
-  it("rolls the view toggle back when a widened refresh fails", async () => {
-    // The list stays on screen with the rows of the view that WAS showing; the toggle button and
-    // the hidden count must not claim the view the failed refresh asked for.
+  it("keeps the rows on screen when a refresh fails", async () => {
+    // The list stays with the rows that WERE showing, and the failure is a line rather than a
+    // blank card: that is the state a refresh is asked for in.
     const scope = new FakeScope();
     const { face } = controllerFor(scope);
     stubFetch([{ body: payload() }, "reject"]);
     await face.refreshLibraries();
-    await face.refreshLibraries(true);
+    await face.refreshLibraries();
     const libraries = face.hooks.hindsightCard.getSnapshot().libraries;
     expect(libraries.status).toBe("error");
     expect(libraries.rows).toEqual([ROW]);
-    expect(libraries.all).toBe(false); // rolled back, not stuck on the failed request's view
   });
 
   it("removes a library through the route, and repaints from the answer to the delete", async () => {
@@ -473,11 +476,55 @@ describe("the settings page's library list", () => {
     const [, init] = calls[1]!;
     expect(calls[1]?.[0]).toBe("api/hindsight/libraries");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(String(init.body))).toEqual({ action: "delete", bankId: ROW.bankId });
+    // The id twice, on purpose: the host refuses a delete that does not repeat it in
+    // `confirmBankId` (see bank-admin.ts), so the dialog's confirmation is what authorises it.
+    expect(JSON.parse(String(init.body))).toEqual({
+      action: "delete",
+      bankId: ROW.bankId,
+      confirmBankId: ROW.bankId,
+    });
     expect(libraries.confirming).toBeUndefined();
     expect(libraries.rows).toEqual([]);
     // Named, not just gone: a row that silently disappears reads as a rendering bug.
     expect(libraries.removedLabel).toBe("repo");
+  });
+
+  it("does not offer a delete for a row the host marked read-only", async () => {
+    // `manageBanks` makes a bank readable, not removable. The card hides the control; the controller
+    // refuses the ask too, so no path can open a dialog for a request the host would 403.
+    const scope = new FakeScope();
+    const { face } = controllerFor(scope);
+    const calls = stubFetch([{ body: payload({ libraries: [{ ...ROW, canDelete: false }] }) }]);
+    await face.refreshLibraries();
+    face.askRemove(ROW.bankId);
+    expect(face.hooks.hindsightCard.getSnapshot().libraries.confirming).toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reports a delete as done when only its read-back failed", async () => {
+    // The delete landed; the repaint did not. The row is gone, the success notice names it, and the
+    // error line explains the empty list — the old answer said "unreachable" and kept the row.
+    const scope = new FakeScope();
+    const { face } = controllerFor(scope);
+    stubFetch([
+      { body: payload() },
+      {
+        body: payload({
+          total: 0,
+          libraries: [],
+          deleted: ROW.bankId,
+          refreshError: "the bank was removed, but the list could not be read back: ECONNREFUSED",
+        }),
+      },
+    ]);
+    await face.refreshLibraries();
+    face.askRemove(ROW.bankId);
+    await face.confirmRemove();
+    const libraries = face.hooks.hindsightCard.getSnapshot().libraries;
+    expect(libraries.removedLabel).toBe("repo");
+    expect(libraries.rows).toEqual([]);
+    expect(libraries.status).toBe("error");
+    expect(libraries.error).toContain("could not be read back");
   });
 
   it("sends nothing at all until a delete is confirmed", async () => {
@@ -526,14 +573,14 @@ describe("the settings page's library list", () => {
         await deleted;
         return new Response(JSON.stringify(payload({ total: 0, libraries: [] })), { status: 200 });
       },
-      { body: payload({ all: true, hidden: 0 }) },
+      { body: payload({ hidden: 0 }) },
     ]);
     await face.refreshLibraries();
     face.askRemove(ROW.bankId);
     const confirming = face.confirmRemove();
     // While the delete is in flight, a refresh click must be a no-op — the delete's own answer
     // repaints, and a racing generation would strand the delete's lock.
-    await face.refreshLibraries(true);
+    await face.refreshLibraries();
     expect(face.hooks.hindsightCard.getSnapshot().libraries.status).not.toBe("loading");
     releaseDelete?.();
     await confirming;

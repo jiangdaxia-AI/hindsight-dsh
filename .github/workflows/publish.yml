@@ -8,7 +8,7 @@ name: publish
 # bypass-2FA token has to exist at all. The pairing must agree — the repository and workflow
 # filename below are what npm has on file, and a rename here means re-configuring there.
 #
-#   git tag v0.1.2 && git push origin v0.1.2
+#   git tag v0.2.0 && git push origin v0.2.0
 
 on:
   push:

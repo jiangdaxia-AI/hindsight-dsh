@@ -42,7 +42,9 @@ import { resolveHostMemory } from "../vendor/coding-agents/src/core/host-client"
 import { log } from "../vendor/coding-agents/src/core/log";
 import { SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-credentials";
 import { registerHindsightCommand, type CommandScope } from "./command";
-import { handleLibraryRequest, LIBRARY_ROUTE, type BankAdminDeps } from "./bank-admin";
+import { bankAdminDepsOf, handleLibraryRequest, LIBRARY_ROUTE, type BankAdminDeps } from "./bank-admin";
+import { CONFIG_ROUTE } from "./config-contract";
+import { handleConfigRequest, type ConfigViewDeps } from "./config-view";
 import { DEFAULT_SETTINGS, NAMESPACE, type DshSettings } from "./fields";
 import { HARNESS } from "./harness";
 import { inspectDepsOf, type InspectDeps } from "./inspect";
@@ -602,20 +604,35 @@ export function apply(ctx: HostContext, config?: unknown): void {
     /**
      * Everything the settings page's library list needs, resolved per request.
      *
-     * `process.cwd()` rather than a session's directory: the page asks about the whole SERVER, and
-     * the directory only decides which bank this process would write to — which the list does not
-     * use. It matters in one case, though: with `optInOnly` set, an un-opted directory resolves to
-     * "disabled", and the resolved config still carries the endpoint, so the list works there too
-     * and the page says memory is off for this process.
+     * `process.cwd()` rather than a session's directory: the page belongs to THIS process, and the
+     * bank it would write to is the one it may manage. A host launched from a GUI therefore starts
+     * in whatever directory the application chose, and the card is about that directory — the README
+     * says so, because the alternative (the last session's cwd) would show a list that changes
+     * while the page is open.
+     *
+     * A switched-off context (global `disabled`, `optInOnly` outside its list, a `disabled: true`
+     * path/bank section) has no current bank — `bank-policy.ts` decides that from `cfg.disabled`,
+     * not from the derived id the resolver keeps — so the route still answers (the resolved config
+     * carries the endpoint) but shows nothing it may not touch, and deletes nothing.
+     *
+     * The deps are built here, once per request, from the same resolved config the runtime uses —
+     * so editing `manageBanks` and saving is what changes the page's reach, not a cache. The
+     * builder itself is exported by `bank-admin.ts` so the resolver → policy seam is testable.
      */
-    const libraryDeps = (): BankAdminDeps => {
-      const memory = resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config)));
-      return {
-        transport: () => memory.client,
-        serverMode: () => memory.cfg.serverMode,
-        disabled: () => memory.cfg.disabled,
-      };
-    };
+    const libraryDeps = (): BankAdminDeps =>
+      bankAdminDepsOf(resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config))));
+
+    /**
+     * What the page needs to show the configuration in force, resolved per request.
+     *
+     * `loadConfig` is the runtime's own resolution — file, environment, and the page's saved layer
+     * when it has adopted one — so the answer is what a session started now would use, not what the
+     * settings document happens to store. Read at call time: a save a second ago is in force.
+     */
+    const configViewDeps = (): ConfigViewDeps => ({
+      adopted: () => readSettings(config).adopted === true,
+      cfg: () => loadConfig({ harness: HARNESS, overrides: toRuntimeConfig(readSettings(config)) }),
+    });
 
     // WHERE THE PAGE ASKS ABOUT ITS LIBRARIES. The settings document carries CONFIGURATION and this
     // is not configuration: a refresh would have to write a bank list into the profile's own config
@@ -652,6 +669,17 @@ export function apply(ctx: HostContext, config?: unknown): void {
           // the registration, so the line means the route IS there rather than that it was asked
           // for — a registry that refuses the path leaves no such line.
           log.info(HARNESS, "hindsight library route registered", { path: LIBRARY_ROUTE });
+          // The page's read of the EFFECTIVE configuration (see config-contract.ts): a GET that
+          // serializes what a session would use, so an unsaved page shows the shared config file's
+          // server and bank instead of the schema's local-daemon defaults. Read-only by design —
+          // opening a settings page must not write a profile.
+          register({
+            path: CONFIG_ROUTE,
+            methods: ["GET"],
+            requestBody: "buffered",
+            fetch: async (request) => handleConfigRequest(request, configViewDeps()),
+          });
+          log.info(HARNESS, "hindsight config route registered", { path: CONFIG_ROUTE });
         },
         "hindsight: library route"
       );

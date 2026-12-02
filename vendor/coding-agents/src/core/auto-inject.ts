@@ -91,7 +91,9 @@ export interface AutoInjectDelivery {
    *   "synthesis" — this step took the session's synthesis: it finished inside the wait, or it is
    *                 the late answer a later step is here to collect.
    *   "source"    — this step ran the CONFIGURED retrieval source (`autoInject: pages`/`recall`)
-   *                 and it answered. Cached like a synthesis: injected once, not retried.
+   *                 and it answered. Cached like a synthesis — injected once, not retried — unless
+   *                 `cfg.autoInjectEveryTurn` re-asks it per turn, in which case nothing is cached
+   *                 and each answer belongs to the prompt of the step that got it.
    *   "fallback"  — the synthesis missed this step's wait (or failed); cheap retrieval answered
    *                 instead. The session still has memory, so the caller stays silent about it.
    *   "none"      — no injection: already resolved earlier, deferred on a cold bank, or a tool
@@ -291,18 +293,44 @@ export class AutoInject {
     }
     if (!prompt) return { source: "none", failed: false };
 
+    // Whether this step re-asks the configured RETRIEVAL source (cfg.autoInjectEveryTurn).
+    // Retrieval only: a synthesis is an LLM call and keeps its once-per-session slot.
+    const everyTurn =
+      req.cfg.autoInjectEveryTurn === true &&
+      (req.cfg.autoInject === "pages" || req.cfg.autoInject === "recall");
+
     // (2) A real user turn. A new/empty bank defers its first synthesis so the tool-guide preamble
     // goes in first; the marker is consumed here, exactly once, so the NEXT turn stays eligible.
     if (this.consumeDefer(req)) {
       diag(req.harness, "reflect_deferred_new_bank", { query: prompt.slice(0, 80) });
       return { source: "none", failed: false };
     }
-    if (st.cacheResolved) return { source: "none", failed: false };
+    if (st.cacheResolved && !everyTurn) return { source: "none", failed: false };
     if (req.cfg.autoInject === "none") return { source: "none", failed: false };
 
     // (3) Retrieval-only sources: no LLM, so no patience and no late delivery — they are cheap
     // enough to be the step's own synchronous answer, which is what they have always been.
     if (req.cfg.autoInject === "pages" || req.cfg.autoInject === "recall") {
+      // Per-turn retrieval (cfg.autoInjectEveryTurn). The session cache and its once-only slot
+      // describe the ONE answer a session gets, so a source re-asked per turn must neither read them
+      // (`cacheResolved` is skipped above) nor write them: recording a recall body there would freeze
+      // turn 1 as the session's memory and close the session to a synthesis the user may switch on.
+      if (everyTurn) {
+        // One attempt per turn, against THAT turn's prompt, with nothing cached. A timeout therefore
+        // costs this turn only and is retried by the next turn asking its own question — never a
+        // stale body resurfacing for a question it was not retrieved for. `failed` still separates a
+        // broken request from a bank that simply had nothing.
+        const got = await this.retrievalSource(req, prompt, req.cfg.autoInject);
+        diag(req.harness, "inject_everyturn", {
+          session: req.sessionId,
+          source: req.cfg.autoInject,
+          answered: got != null,
+          chars: got?.length ?? 0,
+        });
+        return got
+          ? { body: got, source: "source", failed: false }
+          : { source: "none", failed: got === undefined };
+      }
       st.attempts += 1;
       const got = await this.retrievalSource(req, prompt, req.cfg.autoInject);
       const answer = resolveRetrieval(got, st.attempts);

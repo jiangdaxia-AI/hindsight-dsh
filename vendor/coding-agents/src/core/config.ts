@@ -169,6 +169,18 @@ export interface RawConfig {
    *  server decides when to give up, not an arbitrary client deadline (#3590). Unset, it inherits
    *  an explicitly-raised `reflectTimeoutMs` — a user who raised that meant "let reflect run". */
   reflectToolTimeoutMs?: number;
+  /**
+   * Timeout for the agent-invoked `hindsight_recall_facts` tool (default 120000).
+   *
+   * Deliberately its own knob, and NOT the 20s this tool used to hard-code. A recall is retrieval
+   * with no LLM in the path, so it is cheap, but it is not fast on a populated bank: the server's
+   * own `budget: "mid"` search over a large bank measures 21–25s, which made the tool abort on
+   * every call there — the shared search the tool exists for simply did not work, with no setting
+   * to raise. The default is now wide enough for that latency, and this knob is how a slower bank
+   * raises it further. Keep it BELOW `reflectToolTimeoutMs`: a recall that has to wait as long as
+   * a synthesis is a symptom, not a budget.
+   */
+  recallTimeoutMs?: number;
   /** Retrieval timeout for autoInject "pages"/"recall" (default 7000), the shared budget for the
    *  page-search -> recall fallback after a reflect timeout/5xx, and the budget for the per-turn
    *  knowledge-page roster fetch — everything the automatic injection pulls from the server, so one
@@ -186,6 +198,19 @@ export interface RawConfig {
    *    "recall"  — the bank's memories recalled for the prompt (`recallOptions`; no LLM)
    *    "none"    — nothing; the tool guide routes new goals through pages before optional reflection */
   autoInject?: AutoInject;
+  /** Repeat the configured retrieval source (`autoInject: "pages"`/`"recall"`) on EVERY user turn
+   *  instead of once per session (default false).
+   *
+   *  Retrieval only, by construction: a synthesis is an LLM call and stays one-per-session, so this
+   *  flag is ignored when `autoInject` is `"reflect"`. Nothing is cached and no
+   *  synthesis slot is spent: each turn is retrieved for ITS OWN prompt, so a turn that times out
+   *  costs that turn alone and is retried by the next one, and a body is never reused for a prompt
+   *  it was not retrieved for. Budget is unchanged — one retrieval per turn, still held to
+   *  `injectTimeoutMs`, which is therefore the knob to raise if a bank cannot answer inside it.
+   *
+   *  Pays off only on a bank that answers within that budget: a source that always times out turns
+   *  "one empty block per session" into one per turn. Deliberately NOT content-truncating to fit. */
+  autoInjectEveryTurn?: boolean;
   /** @deprecated Use `autoInject`. Still honoured: false = `autoInject: "none"`, true = "reflect";
    *  ignored when `autoInject` is set. Setting it logs a deprecation warning. */
   autoReflect?: boolean;
@@ -306,6 +331,23 @@ export interface RawConfig {
    *  instead — so a diff, a transcript and a survey marker all get the same generic treatment.
    *  Knowledge pages are seeded either way (see `pageTriggerType`). */
   manageBankConfig?: boolean;
+  /**
+   * Bank ids, besides the one this session resolves to, that the LOCAL ADMIN surfaces may read —
+   * `/hindsight banks`, `/hindsight bank <id>`, `/hindsight documents <id>` and the settings page's
+   * library card. Default: none, which means exactly the configured bank.
+   *
+   * WHY THIS IS A LIST AND WHY IT DEFAULTS TO EMPTY. Those surfaces used to reach every bank on the
+   * server: `banks --all` listed them, any id could be read, and the library route could delete any
+   * bank outright. The bank a session writes to is a private namespace like any other, so the default
+   * is now the smallest set that still answers "what does THIS project remember": the resolved bank,
+   * and nothing else. An operator who deliberately shares several banks between projects names them
+   * here, one id per entry; nothing outside the union is reachable, and the deletion guard (see
+   * `src/bank-policy.ts`) still accepts only a bank the process is actually configured for.
+   *
+   * File-only by default (`HINDSIGHT_MANAGE_BANKS` accepts a comma-separated list), like
+   * `retainTags`.
+   */
+  manageBanks?: string[];
   /** How the server extracts memories from what this plugin retains — sessions, commits, documents
    *  (default "concise"). One of "concise", "verbose", "verbatim", "chunks" (store the text with no
    *  extraction). Every Stop writes the session back, so this is what each turn costs: "verbose"
@@ -392,9 +434,13 @@ export interface Config {
   reflectTimeoutMs: number;
   reflectPatienceMs: number;
   reflectToolTimeoutMs: number;
+  /** Timeout for `hindsight_recall_facts` — see RawConfig.recallTimeoutMs. */
+  recallTimeoutMs: number;
   injectTimeoutMs: number;
   reflectBudget: "low" | "mid" | "high";
   autoInject: AutoInject;
+  /** Re-ask the configured retrieval source on every user turn — see RawConfig.autoInjectEveryTurn. */
+  autoInjectEveryTurn: boolean;
   pageSearchLimit: number;
   recallOptions: Record<string, unknown>;
   toolGuideExtra?: string;
@@ -414,6 +460,8 @@ export interface Config {
   retainMetadata: Record<string, string>;
   retainContext?: string;
   manageBankConfig: boolean;
+  /** Bank ids the local admin surfaces may read besides `bankId` — see RawConfig.manageBanks. */
+  manageBanks: string[];
   retainExtractionMode: RetainExtractionMode;
   defaultBankConfig: Record<string, unknown>;
   observationScopes: ObservationScopes;
@@ -559,6 +607,15 @@ export const DEFAULT_REFLECT_TIMEOUT_MS = 20_000;
 export const DEFAULT_REFLECT_PATIENCE_MS = 5_000;
 /** Default timeout for the agent-invoked `hindsight_reflect` tool — see RawConfig.reflectToolTimeoutMs. */
 export const DEFAULT_REFLECT_TOOL_TIMEOUT_MS = 330_000;
+/**
+ * Default timeout for the agent-invoked `hindsight_recall_facts` tool — see RawConfig.recallTimeoutMs.
+ *
+ * 120s, not the 20s this used to be. The tool is a retrieval, so it does not need reflect's 330s;
+ * but 20s was below the measured latency of `budget: "mid"` recall on a populated bank (21–25s), so
+ * the tool aborted on every call there and no setting could raise it. Wide enough to be useful,
+ * still short enough that a hung server is not mistaken for a slow one.
+ */
+export const DEFAULT_RECALL_TOOL_TIMEOUT_MS = 120_000;
 /** Default retrieval budget for automatic injection — see RawConfig.injectTimeoutMs. */
 export const DEFAULT_INJECT_TIMEOUT_MS = 7_000;
 /** Character cap on one retained compacted-span document — see RawConfig.compactionMaxChars. */
@@ -571,6 +628,31 @@ export const DEFAULT_REHYDRATE_SESSION_MAX_CHARS = 20_000;
 export const DEFAULT_REHYDRATE_MAX_HANDLES = 3;
 /** Character cap on one code-fact diff — see RawConfig.codeFactMaxChars. */
 export const DEFAULT_CODE_FACT_MAX_CHARS = 24_000;
+
+/**
+ * Validate `manageBanks`: ids only, trimmed, de-duplicated, empty removed.
+ *
+ * A malformed entry is dropped with a warning rather than widened into "everything": this list is
+ * the ONLY way the local admin surfaces reach a bank other than the configured one, so a value that
+ * cannot be read as an id must shrink access, not grow it.
+ */
+function resolveManageBanks(raw: unknown): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    log.warn("config", `ignoring manageBanks=${JSON.stringify(raw)} — expected a list of bank ids`);
+    return [];
+  }
+  const out: string[] = [];
+  for (const entry of raw) {
+    const id = typeof entry === "string" ? entry.trim() : "";
+    if (id === "") {
+      log.warn("config", `ignoring manageBanks entry ${JSON.stringify(entry)} — expected a bank id`);
+      continue;
+    }
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
 
 const REFLECT_BUDGETS = ["low", "mid", "high"] as const;
 
@@ -678,6 +760,17 @@ function resolveAutoInject(raw: RawConfig): AutoInject {
   return raw.autoReflect === false ? "none" : "reflect";
 }
 
+/**
+ * A millisecond deadline, or the default when the value cannot be one.
+ *
+ * `AbortSignal.timeout()` throws on a negative or non-finite delay, which would turn a typo in a
+ * config file into a failed tool call instead of a usable default. Applies to `recallTimeoutMs`
+ * (the field this PR introduces).
+ */
+function positiveMs(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 export function resolveConfig(raw: RawConfig = {}): Config {
   const serverMode = ["cloud", "self-hosted", "daemon"].includes(raw.serverMode as string)
     ? (raw.serverMode as "cloud" | "self-hosted" | "daemon")
@@ -726,6 +819,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     codeFactEnabled: raw.codeFactEnabled ?? false,
     codeFactMaxChars: raw.codeFactMaxChars || DEFAULT_CODE_FACT_MAX_CHARS,
     manageBankConfig: raw.manageBankConfig ?? true,
+    manageBanks: resolveManageBanks(raw.manageBanks),
     retainExtractionMode: RETAIN_EXTRACTION_MODES.includes(raw.retainExtractionMode!)
       ? raw.retainExtractionMode!
       : DEFAULT_RETAIN_EXTRACTION_MODE,
@@ -740,9 +834,11 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     reflectToolTimeoutMs:
       raw.reflectToolTimeoutMs ||
       Math.max(raw.reflectTimeoutMs || 0, DEFAULT_REFLECT_TOOL_TIMEOUT_MS),
+    recallTimeoutMs: positiveMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
     injectTimeoutMs: raw.injectTimeoutMs || DEFAULT_INJECT_TIMEOUT_MS,
     reflectBudget: resolveReflectBudget(raw),
     autoInject: resolveAutoInject(raw),
+    autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
     // Same shape as retainMetadata: an object, or nothing. An array would spread into numeric
     // keys and reach the API as garbage, so it is rejected like any other non-object.
@@ -902,6 +998,7 @@ const ENV_KEYS = {
   reflectTimeoutMs: "HINDSIGHT_REFLECT_TIMEOUT_MS",
   reflectPatienceMs: "HINDSIGHT_REFLECT_PATIENCE_MS",
   reflectToolTimeoutMs: "HINDSIGHT_REFLECT_TOOL_TIMEOUT_MS",
+  recallTimeoutMs: "HINDSIGHT_RECALL_TIMEOUT_MS",
   injectTimeoutMs: "HINDSIGHT_INJECT_TIMEOUT_MS",
   reflectBudget: "HINDSIGHT_REFLECT_BUDGET",
   autoInject: "HINDSIGHT_AUTO_INJECT",
@@ -927,6 +1024,7 @@ const ENV_KEYS = {
   // a map, so it flattens cleanly; its sibling retainMetadata stays file-only for the reason above.
   retainTags: "HINDSIGHT_RETAIN_TAGS",
   manageBankConfig: "HINDSIGHT_MANAGE_BANK_CONFIG",
+  manageBanks: "HINDSIGHT_MANAGE_BANKS",
   retainExtractionMode: "HINDSIGHT_RETAIN_EXTRACTION_MODE",
 } as const satisfies Partial<Record<keyof RawConfig, string>>;
 
@@ -946,7 +1044,7 @@ const ENV_BOOLEANS = new Set<keyof RawConfig>([
   "autoUpdate",
   "manageBankConfig",
 ]);
-const ENV_LISTS = new Set<keyof RawConfig>(["retainTags", "optInPaths"]);
+const ENV_LISTS = new Set<keyof RawConfig>(["retainTags", "optInPaths", "manageBanks"]);
 const ENV_NUMBERS = new Set<keyof RawConfig>([
   "apiPort",
   "daemonIdleTimeout",
@@ -954,6 +1052,7 @@ const ENV_NUMBERS = new Set<keyof RawConfig>([
   "reflectTimeoutMs",
   "reflectPatienceMs",
   "reflectToolTimeoutMs",
+  "recallTimeoutMs",
   "injectTimeoutMs",
   "pageSearchLimit",
   "pageRefreshEveryTurns",
