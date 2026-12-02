@@ -33,6 +33,11 @@ import {
 } from "../library-contract";
 import { parseSetupStatus, type SetupStatus } from "../setup-types";
 
+/** How long the page waits before asking for the effective config again. */
+export const EFFECTIVE_RETRY_MS = 1_500;
+/** Additional reads after a transient failure — bounded, so a dead host is not polled forever. */
+export const EFFECTIVE_RETRY_LIMIT = 1;
+
 /** One row of the shared settings-describe mirror, as the browser receives it. */
 interface DescribeRow {
   ns?: string;
@@ -232,6 +237,15 @@ export class HindsightCardController {
   private effectiveConfig: EffectiveConfigPayload | undefined;
   /** One read per page: a trip away and back does not re-ask the host. */
   private effectiveRequested = false;
+  /** Reads spent on retrying a transient failure — bounded by EFFECTIVE_RETRY_LIMIT. */
+  private effectiveFailures = 0;
+  /** The pending retry, so `dispose` can cancel it with the page. */
+  private effectiveTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Set by `dispose`. The read is fire-and-forget, so it can still be in flight when the page goes
+   * away; a completion that lands afterwards must not arm a timer nobody will clear.
+   */
+  private disposed = false;
   /** The reachability probe's last answer (Diagnostics). */
   private check: EndpointCheck = { status: "idle", at: undefined, error: undefined };
   /** A connection/bank change waiting for its confirmation. */
@@ -289,6 +303,11 @@ export class HindsightCardController {
 
   /** Release the form's subscription, the mirror subscription, and the unanswered-setup timer. */
   dispose(): void {
+    this.disposed = true;
+    if (this.effectiveTimer !== undefined) {
+      clearTimeout(this.effectiveTimer);
+      this.effectiveTimer = undefined;
+    }
     if (this.setupAnswerTimer !== undefined) {
       clearTimeout(this.setupAnswerTimer);
       this.setupAnswerTimer = undefined;
@@ -310,13 +329,42 @@ export class HindsightCardController {
   async loadEffective(): Promise<void> {
     if (this.effectiveRequested) return;
     this.effectiveRequested = true;
-    if (typeof fetch !== "function") return;
+    await this.attemptEffective();
+  }
+
+  /**
+   * Ask again after a transient failure, once.
+   *
+   * The read races the host half's start and a page reload: without this, one failure left the page
+   * rendering the settings document for the rest of the session even though the host came up a
+   * moment later. Bounded, one timer at a time, cancelled by `dispose`, and not armed at all once
+   * the page is gone.
+   */
+  private scheduleEffectiveRetry(): void {
+    if (this.disposed || this.effectiveFailures >= EFFECTIVE_RETRY_LIMIT) return;
+    this.effectiveFailures += 1;
+    this.effectiveTimer = setTimeout(() => {
+      this.effectiveTimer = undefined;
+      void this.attemptEffective();
+    }, EFFECTIVE_RETRY_MS);
+  }
+
+  /** One read of the configuration in force. `effectiveRequested` gates it; `disposed` stops it. */
+  private async attemptEffective(): Promise<void> {
+    if (this.disposed || typeof fetch !== "function") return;
     let body: unknown;
     try {
       const response = await fetch(CONFIG_CLIENT_ROUTE, { method: "GET" });
-      if (!response.ok) return;
+      // A 404 means a host half from before this feature: it will not grow the route while the
+      // page is open, so this is the one failure that is not retried.
+      if (response.status === 404) return;
+      if (!response.ok) {
+        this.scheduleEffectiveRetry();
+        return;
+      }
       body = await response.json();
     } catch {
+      this.scheduleEffectiveRetry();
       return;
     }
     const parsed = parseEffectiveConfig(body);
