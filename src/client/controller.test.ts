@@ -590,4 +590,26 @@ describe("the settings page's library list", () => {
     expect(libraries.rows).toEqual([]);
     expect(libraries.removedLabel).toBe("repo");
   });
+
+  it("does not repaint or re-order the library list when the reachability probe answers", async () => {
+    // "Check now" asks the same route the list does. Letting its answer write the list made the
+    // probe re-render (and, on a slower server, re-order or blank) rows the user was reading (G-30).
+    const OTHER = { ...ROW, bankId: "coding-agent::other", label: "other" };
+    const scope = new FakeScope();
+    const { face } = controllerFor(scope);
+    const calls = stubFetch([{ body: payload() }, { body: payload({ libraries: [OTHER], hidden: 3 }) }]);
+    await face.refreshLibraries();
+    const before = face.hooks.hindsightCard.getSnapshot().libraries;
+    expect(before.rows).toEqual([ROW]);
+
+    await face.checkEndpoint();
+    const after = face.hooks.hindsightCard.getSnapshot();
+    expect(after.check.status).toBe("ok");
+    // The probe still ran (one more GET), and its answer did not touch the list it shares a route
+    // with: same rows, same order, same total.
+    expect(calls.length).toBe(2);
+    expect(after.libraries.rows).toEqual(before.rows);
+    expect(after.libraries.hidden).toBe(before.hidden);
+    expect(after.libraries.status).toBe("ready");
+  });
 });
