@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Config, toRuntimeConfig } from "./settings";
+import { readSettings } from "./host";
 import { DEFAULT_SETTINGS, NAMESPACE, SECRET_FIELD } from "./fields";
 
 /** The schema's fields, as the settings service reads them. */
@@ -32,6 +33,18 @@ describe("Config schema", () => {
   it("defaults to something that works without an account", () => {
     expect(DEFAULT_SETTINGS.serverMode).toBe("daemon");
     expect(DEFAULT_SETTINGS.enabled).toBe(true);
+  });
+
+  it("accepts its own defaults through the schema, so the entry activates", () => {
+    // The Loader validates the profile's config against this schema BEFORE `apply` runs, and a
+    // field that rejects its own default fails the whole entry: memory went off on this host once
+    // because `injectTimeoutMs` had a `.step()` that the 7000 default did not satisfy.
+    const validate = Config as unknown as (value: unknown) => Record<string, unknown>;
+    expect(() => validate({})).not.toThrow();
+    // Volatile fields arrive as live references; `readSettings` is the host's own unwrapping.
+    expect(readSettings(validate({}))).toMatchObject({ injectTimeoutMs: 7000, autoInjectEveryTurn: false });
+    expect(readSettings(validate({ injectTimeoutMs: 40000 }))).toMatchObject({ injectTimeoutMs: 40000 });
+    expect(() => validate({ injectTimeoutMs: -1 })).toThrow();
   });
 
   it("names the settings namespace after the Loader entry id", () => {
@@ -108,6 +121,21 @@ describe("toRuntimeConfig", () => {
     expect(raw.apiUrl).toBe("http://localhost:8888");
     expect(raw.apiToken).toBe("tok");
     expect(raw.bankId).toBe("team");
+  });
+
+  it("projects only the keys the document carries, so an adopted page keeps the file's other settings", () => {
+    // The regression this exists for: adoption used to fill every field from DEFAULT_SETTINGS
+    // (`serverMode: "daemon"`, `autoInject: "reflect"`, `injectTimeoutMs: 7000` …) and those
+    // defaults outrank the shared config file. A page that saved one switch must not silently move
+    // memory to a local daemon or stop recalling per turn.
+    expect(toRuntimeConfig({ adopted: true, retainSessions: false })).toEqual({ retainSessions: false });
+    expect(toRuntimeConfig({ adopted: true, autoInjectEveryTurn: true, injectTimeoutMs: 40000 })).toEqual({
+      autoInjectEveryTurn: true,
+      injectTimeoutMs: 40000,
+    });
+    // A nonsense deadline is omitted rather than forwarded as a choice.
+    expect(toRuntimeConfig({ adopted: true, injectTimeoutMs: 0 })).toEqual({});
+    expect(toRuntimeConfig({ adopted: true, injectTimeoutMs: Number.NaN })).toEqual({});
   });
 
   it("projects nothing at all for a config the Loader has not filled in", () => {

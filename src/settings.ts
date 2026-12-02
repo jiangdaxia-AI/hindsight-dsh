@@ -120,6 +120,23 @@ const Config = z.object({
     .default(DEFAULT_SETTINGS.autoInject)
     .volatile()
     .description("What the first prompt of a session receives: a reflect synthesis, knowledge pages, raw recall, or nothing."),
+  autoInjectEveryTurn: z
+    .boolean()
+    .default(DEFAULT_SETTINGS.autoInjectEveryTurn)
+    .volatile()
+    .description(
+      "Repeat the chosen retrieval source on every message instead of only a session's first prompt. Retrieval only — no model call, nothing cached. Ignored when the source is a synthesis."
+    ),
+  injectTimeoutMs: z
+    .number()
+    // No `.step()`: Schemastery validates a multiple of the step OFFSET BY `min`, so a 1000 step
+    // with a 500 floor rejected the 7000 default itself. A budget is any positive number of ms.
+    .min(500)
+    .default(DEFAULT_SETTINGS.injectTimeoutMs)
+    .volatile()
+    .description(
+      "How long one step waits for memory, in milliseconds. Raise it when a large bank answers slower than the default and the block would otherwise arrive empty."
+    ),
   retainSessions: z
     .boolean()
     .default(DEFAULT_SETTINGS.retainSessions)
@@ -176,21 +193,34 @@ export { Config };
  * @returns the layer `loadConfig` applies above the file and the environment.
  */
 export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): RawConfig {
-  const value = { ...DEFAULT_SETTINGS, ...(settings ?? {}) };
+  // Deliberately NOT merged with DEFAULT_SETTINGS. This layer OVERWRITES the key it carries
+  // (`mergeRaw`), so a default filled in here is indistinguishable from a value the user chose —
+  // and every default this page has describes a local daemon, which is exactly what a page opened
+  // but never saved must not impose on a hand-configured shared server. A key the settings object
+  // does not carry therefore stays the file's (or the environment's).
+  const value: Partial<DshSettings> = settings ?? {};
   const raw: RawConfig = {};
   if (value.adopted !== true) return raw;
-  raw.disabled = !value.enabled;
-  raw.serverMode = value.serverMode;
-  raw.apiPort = value.apiPort;
-  raw.bankIdTemplate = value.bankIdTemplate;
-  raw.autoInject = value.autoInject;
-  raw.retainSessions = value.retainSessions;
-  raw.compactionAware = value.compactionAware;
-  raw.rehydrateMode = value.rehydrateMode;
-  raw.codeFactEnabled = value.codeFactEnabled;
-  raw.autoSeed = value.autoSeed;
-  raw.optInOnly = value.optInOnly;
-  raw.logLevel = value.logLevel;
+  // Presence, not truthiness: `false` and `0` are real choices, and `enabled: false` has to be able
+  // to turn memory off.
+  if (value.enabled !== undefined) raw.disabled = value.enabled === false;
+  if (value.serverMode !== undefined) raw.serverMode = value.serverMode;
+  if (value.apiPort !== undefined) raw.apiPort = value.apiPort;
+  if (value.bankIdTemplate !== undefined) raw.bankIdTemplate = value.bankIdTemplate;
+  if (value.autoInject !== undefined) raw.autoInject = value.autoInject;
+  if (value.autoInjectEveryTurn !== undefined) raw.autoInjectEveryTurn = value.autoInjectEveryTurn === true;
+  // A nonsense deadline is not a choice to forward: a zero/negative/NaN budget would time every
+  // retrieval out, so it is omitted and the file's (or the runtime's) value stays in force.
+  if (typeof value.injectTimeoutMs === "number" && Number.isFinite(value.injectTimeoutMs) && value.injectTimeoutMs > 0) {
+    raw.injectTimeoutMs = value.injectTimeoutMs;
+  }
+  if (value.retainSessions !== undefined) raw.retainSessions = value.retainSessions;
+  if (value.compactionAware !== undefined) raw.compactionAware = value.compactionAware;
+  if (value.rehydrateMode !== undefined) raw.rehydrateMode = value.rehydrateMode;
+  if (value.codeFactEnabled !== undefined) raw.codeFactEnabled = value.codeFactEnabled;
+  if (value.autoSeed !== undefined) raw.autoSeed = value.autoSeed;
+  if (value.optInOnly !== undefined) raw.optInOnly = value.optInOnly;
+  if (value.logLevel !== undefined) raw.logLevel = value.logLevel;
   const url = value.apiUrl?.trim();
   if (url) raw.apiUrl = url;
   const token = value.apiToken?.trim();

@@ -43,6 +43,8 @@ import { log } from "../vendor/coding-agents/src/core/log";
 import { SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-credentials";
 import { registerHindsightCommand, type CommandScope } from "./command";
 import { bankAdminDepsOf, handleLibraryRequest, LIBRARY_ROUTE, type BankAdminDeps } from "./bank-admin";
+import { CONFIG_ROUTE } from "./config-contract";
+import { handleConfigRequest, type ConfigViewDeps } from "./config-view";
 import { DEFAULT_SETTINGS, NAMESPACE, type DshSettings } from "./fields";
 import { HARNESS } from "./harness";
 import { inspectDepsOf, type InspectDeps } from "./inspect";
@@ -620,6 +622,18 @@ export function apply(ctx: HostContext, config?: unknown): void {
     const libraryDeps = (): BankAdminDeps =>
       bankAdminDepsOf(resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config))));
 
+    /**
+     * What the page needs to show the configuration in force, resolved per request.
+     *
+     * `loadConfig` is the runtime's own resolution — file, environment, and the page's saved layer
+     * when it has adopted one — so the answer is what a session started now would use, not what the
+     * settings document happens to store. Read at call time: a save a second ago is in force.
+     */
+    const configViewDeps = (): ConfigViewDeps => ({
+      adopted: () => readSettings(config).adopted === true,
+      cfg: () => loadConfig({ harness: HARNESS, overrides: toRuntimeConfig(readSettings(config)) }),
+    });
+
     // WHERE THE PAGE ASKS ABOUT ITS LIBRARIES. The settings document carries CONFIGURATION and this
     // is not configuration: a refresh would have to write a bank list into the profile's own config
     // file, and a delete has no honest spelling as a settings write. So this half registers one
@@ -655,6 +669,17 @@ export function apply(ctx: HostContext, config?: unknown): void {
           // the registration, so the line means the route IS there rather than that it was asked
           // for — a registry that refuses the path leaves no such line.
           log.info(HARNESS, "hindsight library route registered", { path: LIBRARY_ROUTE });
+          // The page's read of the EFFECTIVE configuration (see config-contract.ts): a GET that
+          // serializes what a session would use, so an unsaved page shows the shared config file's
+          // server and bank instead of the schema's local-daemon defaults. Read-only by design —
+          // opening a settings page must not write a profile.
+          register({
+            path: CONFIG_ROUTE,
+            methods: ["GET"],
+            requestBody: "buffered",
+            fetch: async (request) => handleConfigRequest(request, configViewDeps()),
+          });
+          log.info(HARNESS, "hindsight config route registered", { path: CONFIG_ROUTE });
         },
         "hindsight: library route"
       );

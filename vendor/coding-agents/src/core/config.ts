@@ -198,6 +198,19 @@ export interface RawConfig {
    *    "recall"  — the bank's memories recalled for the prompt (`recallOptions`; no LLM)
    *    "none"    — nothing; the tool guide routes new goals through pages before optional reflection */
   autoInject?: AutoInject;
+  /** Repeat the configured retrieval source (`autoInject: "pages"`/`"recall"`) on EVERY user turn
+   *  instead of once per session (default false).
+   *
+   *  Retrieval only, by construction: a synthesis is an LLM call and stays one-per-session, so this
+   *  flag is ignored when `autoInject` is `"reflect"`. Nothing is cached and no
+   *  synthesis slot is spent: each turn is retrieved for ITS OWN prompt, so a turn that times out
+   *  costs that turn alone and is retried by the next one, and a body is never reused for a prompt
+   *  it was not retrieved for. Budget is unchanged — one retrieval per turn, still held to
+   *  `injectTimeoutMs`, which is therefore the knob to raise if a bank cannot answer inside it.
+   *
+   *  Pays off only on a bank that answers within that budget: a source that always times out turns
+   *  "one empty block per session" into one per turn. Deliberately NOT content-truncating to fit. */
+  autoInjectEveryTurn?: boolean;
   /** @deprecated Use `autoInject`. Still honoured: false = `autoInject: "none"`, true = "reflect";
    *  ignored when `autoInject` is set. Setting it logs a deprecation warning. */
   autoReflect?: boolean;
@@ -426,6 +439,8 @@ export interface Config {
   injectTimeoutMs: number;
   reflectBudget: "low" | "mid" | "high";
   autoInject: AutoInject;
+  /** Re-ask the configured retrieval source on every user turn — see RawConfig.autoInjectEveryTurn. */
+  autoInjectEveryTurn: boolean;
   pageSearchLimit: number;
   recallOptions: Record<string, unknown>;
   toolGuideExtra?: string;
@@ -823,6 +838,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     injectTimeoutMs: raw.injectTimeoutMs || DEFAULT_INJECT_TIMEOUT_MS,
     reflectBudget: resolveReflectBudget(raw),
     autoInject: resolveAutoInject(raw),
+    autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
     // Same shape as retainMetadata: an object, or nothing. An array would spread into numeric
     // keys and reach the API as garbage, so it is rejected like any other non-object.

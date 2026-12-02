@@ -64,8 +64,9 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 interface ClientOptions {
   reflect?: () => Promise<string>;
-  pages?: () => Promise<{ id: string; name: string; snippet: string }[]>;
-  recall?: () => Promise<string[]>;
+  /** The query is forwarded so a per-turn test can answer per prompt, not per session. */
+  pages?: (query: string) => Promise<{ id: string; name: string; snippet: string }[]>;
+  recall?: (query: string) => Promise<string[]>;
 }
 
 const PAGE = { id: "kp-1", name: "The architecture page", snippet: "a snippet" };
@@ -79,13 +80,13 @@ function makeClient(opts: ClientOptions = {}) {
       calls.reflect += 1;
       return opts.reflect ? opts.reflect() : "MEMORY";
     },
-    async searchKnowledgePages() {
+    async searchKnowledgePages(query: string) {
       calls.pages += 1;
-      return opts.pages ? opts.pages() : [];
+      return opts.pages ? opts.pages(query) : [];
     },
-    async recallObservations() {
+    async recallObservations(query: string) {
       calls.recall += 1;
-      return opts.recall ? opts.recall() : [];
+      return opts.recall ? opts.recall(query) : [];
     },
   };
   return { client, calls };
@@ -437,5 +438,163 @@ describe("the edges the review found", () => {
 
     expect(collected).toMatchObject({ body: "LATE SYNTHESIS", source: "synthesis" });
     expect(collected.goal).toBe("the original goal");
+  });
+});
+
+/**
+ * PER-TURN RETRIEVAL (`cfg.autoInjectEveryTurn`).
+ *
+ * WHY THESE EXIST. Without the flag, `autoInject` means "once per session": the source's answer is
+ * cached as the session's answer and every later turn is told the session is resolved. A host whose
+ * user wants memory on EVERY message needs the RETRIEVAL source re-asked per turn — and the failure
+ * modes are all silent, which is why each has a test: a previous turn's body handed to a different
+ * question, one timeout poisoning the rest of the session, a recall running on a tool continuation,
+ * or the flag quietly changing synthesis behaviour.
+ */
+describe("per-turn retrieval", () => {
+  it("re-asks the recall source on every user turn, each for its own prompt", async () => {
+    const queries: string[] = [];
+    const s = scenario(
+      { autoInject: "recall", autoInjectEveryTurn: true },
+      {
+        recall: async (query) => {
+          queries.push(query);
+          return [`memory for ${query}`];
+        },
+      }
+    );
+    const inject = new AutoInject({ patienceMs: 5 });
+
+    const first = await s.step(inject, "how is the bank backed up");
+    const second = await s.step(inject, "which port does dsh listen on");
+
+    expect(first).toMatchObject({ source: "source", failed: false });
+    expect(second).toMatchObject({ source: "source", failed: false });
+    expect(first.body).toContain("how is the bank backed up");
+    expect(second.body).toContain("which port does dsh listen on");
+    expect(second.body).not.toContain("how is the bank backed up");
+    expect(queries).toEqual(["how is the bank backed up", "which port does dsh listen on"]);
+    // The once-only slot belongs to the synthesis: this mode must leave it empty.
+    expect(s.cache().reflectAnswer).toBeUndefined();
+    expect(s.cache().reflectAttempts).toBeUndefined();
+    expect(s.calls.reflect).toBe(0);
+  });
+
+  it("answers every turn even when the session cache already holds a resolved answer", async () => {
+    const s = scenario({ autoInject: "recall", autoInjectEveryTurn: true }, { recall: async () => ["FRESH"] });
+    // A session that resolved under an earlier setting (a synthesis, or once-only recall): the
+    // once-only gate would otherwise silence every remaining turn of that session.
+    writeSessionCache(s.cacheFile, { reflectAnswer: "OLD", reflectAttempts: 1 });
+    const inject = new AutoInject({ patienceMs: 5 });
+
+    const delivery = await s.step(inject, "a question asked after the switch");
+
+    expect(delivery).toMatchObject({ source: "source", failed: false });
+    expect(delivery.body).toContain("FRESH");
+    expect(s.cache().reflectAnswer).toBe("OLD"); // untouched: this mode writes nothing there
+  });
+
+  it("does not recall on a tool continuation", async () => {
+    const s = scenario(
+      { autoInject: "recall", autoInjectEveryTurn: true },
+      { recall: async () => ["MEMORY"] }
+    );
+    const inject = new AutoInject({ patienceMs: 5 });
+
+    await s.step(inject, "turn one");
+    const continuation = await s.continuation(inject);
+
+    expect(continuation).toMatchObject({ source: "none", failed: false });
+    expect(s.calls.recall).toBe(1); // the user turn only — a continuation is not a new question
+  });
+
+  it("retries a failed turn on the next one instead of poisoning the session", async () => {
+    let call = 0;
+    const s = scenario(
+      { autoInject: "recall", autoInjectEveryTurn: true },
+      {
+        recall: async (query) => {
+          call += 1;
+          if (call === 1) throw new Error("recall timed out");
+          return [`memory for ${query}`];
+        },
+      }
+    );
+    const inject = new AutoInject({ patienceMs: 5 });
+
+    const failed = await s.step(inject, "the turn that timed out");
+    expect(failed).toMatchObject({ source: "none", failed: true });
+    expect(s.cache().reflectAnswer).toBeUndefined(); // a failure resolved nothing
+
+    const retried = await s.step(inject, "the next question");
+    expect(retried).toMatchObject({ source: "source", failed: false });
+    expect(retried.body).toContain("the next question");
+  });
+
+  it("never hands a previous turn's body to a turn whose recall failed", async () => {
+    let call = 0;
+    const s = scenario(
+      { autoInject: "recall", autoInjectEveryTurn: true },
+      {
+        recall: async (query) => {
+          call += 1;
+          if (call === 2) throw new Error("recall timed out");
+          return [`memory for ${query}`];
+        },
+      }
+    );
+    const inject = new AutoInject({ patienceMs: 5 });
+
+    const first = await s.step(inject, "turn one");
+    const second = await s.step(inject, "turn two");
+
+    expect(first.body).toContain("turn one");
+    // Nothing is cached, so there is no body to serve stale: the failed turn gets silence + a flag.
+    expect(second).toMatchObject({ source: "none", failed: true });
+    expect(second.body).toBeUndefined();
+    expect(s.cache().reflectAnswer).toBeUndefined();
+  });
+
+  it("re-asks a per-turn PAGE search the same way", async () => {
+    const s = scenario(
+      { autoInject: "pages", autoInjectEveryTurn: true },
+      { pages: async (query) => [{ id: "kp-1", name: `page for ${query}`, snippet: "s" }] }
+    );
+    const inject = new AutoInject({ patienceMs: 5 });
+
+    const first = await s.step(inject, "first problem");
+    const second = await s.step(inject, "second problem");
+
+    expect(first.body).toContain("page for first problem");
+    expect(second.body).toContain("page for second problem");
+    expect(s.calls.pages).toBe(2);
+  });
+
+  it("keeps the once-only gate when the flag is off", async () => {
+    const s = scenario({ autoInject: "recall" }, { recall: async (query) => [`memory for ${query}`] });
+    const inject = new AutoInject({ patienceMs: 5 });
+
+    const first = await s.step(inject, "turn one");
+    const second = await s.step(inject, "turn two");
+
+    expect(first).toMatchObject({ source: "source" });
+    expect(second).toMatchObject({ source: "none", failed: false });
+    expect(s.calls.recall).toBe(1);
+    expect(s.cache().reflectAnswer).toContain("turn one");
+  });
+
+  it("ignores the flag when a synthesis is configured", async () => {
+    const s = scenario(
+      { autoInject: "reflect", autoInjectEveryTurn: true, reflectPatienceMs: 200 },
+      { reflect: async () => "MEMORY" }
+    );
+    const inject = new AutoInject({ patienceMs: 200 });
+
+    const first = await s.step(inject, "turn one");
+    const second = await s.step(inject, "turn two");
+
+    expect(first).toMatchObject({ body: "MEMORY", source: "synthesis" });
+    expect(second).toMatchObject({ source: "none", failed: false });
+    expect(s.calls.reflect).toBe(1); // an LLM call stays once per session
   });
 });

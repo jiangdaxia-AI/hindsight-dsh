@@ -151,6 +151,9 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     failed: false,
     serverMode: "daemon",
     autoInject: "reflect",
+    autoInjectEveryTurn: false,
+    injectTimeoutMs: field(),
+    effective: undefined,
     rehydrateMode: "handle",
     logLevel: "info",
     enabled: true,
@@ -168,6 +171,9 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     llmChoice: "",
     llmChoices: [],
     llmChoiceStale: false,
+    check: { status: "idle", at: undefined, error: undefined },
+    pending: undefined,
+    savedAt: undefined,
     setup: { at: Date.now(), phase: "ok", code: "ok", steps: [] },
     setupPending: false,
     setupUnanswered: false,
@@ -246,11 +252,12 @@ describe("the settings page, rendered", () => {
     const { html } = page(cardState({ rows: [ROW], endpoint: "http://127.0.0.1:9077" }));
     expect(html).toContain("title");
     expect(html).toContain("libraries");
-    // The other sections are still there: this is one form, not a library list.
-    expect(html).toContain("behaviour");
-    expect(html).toContain("seeding");
+    // The other sections are still there: this is one form, not a library list. The page reads, in
+    // order, status → connection → automatic memory → advanced/diagnostics disclosures.
+    expect(html).toContain("connection");
+    expect(html).toContain("automatic");
     expect(html).toContain("advancedSettings");
-    expect(html).toContain("setupReady");
+    expect(html).toContain("diagnostics");
   });
 
   it("shows the server, the bank's own name, and both counts", () => {

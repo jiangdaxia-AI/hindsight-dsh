@@ -196,9 +196,11 @@ describe("settings page controller", () => {
   });
 
   it("asks for a setup as one click: a request, and the config that request needs", async () => {
+    // `true` is the card's "switch to the local service" button — the ONLY caller allowed to move
+    // the mode off an external server (see the no-op test below).
     const scope = new FakeScope({ serverMode: "cloud", enabled: false });
     const { face } = controllerFor(scope);
-    const running = face.runSetup();
+    const running = face.runSetup(true);
     // The page claims it is starting before the Host has said anything, because the click IS the
     // intent — otherwise the button would look inert for as long as a cold start takes.
     expect(face.hooks.hindsightCard.getSnapshot().setupPending).toBe(true);

@@ -490,6 +490,9 @@ async function retainCodeFacts(
 export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefined) {
   // sessionId -> the block last appended. dsh keeps every injected message in the history it sends,
   // so re-appending an unchanged block (the per-turn roster) only stacks identical copies (#5026).
+  // For a per-turn recall this dedup is what keeps ONE copy: an unchanged block is already in the
+  // history the next step sends, so skipping it leaves the memory in effective context rather than
+  // duplicating it. A DIFFERENT block (the normal case — every turn has its own prompt) is appended.
   const lastInjected = new Map<string, string>();
   return {
     sessionStart({ agent, source }: { agent: DshAgent; source?: string }): void {

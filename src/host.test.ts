@@ -241,11 +241,19 @@ describe("host plugin", () => {
       },
     };
     apply(ctx as never, volatileConfig());
-    expect(routes).toHaveLength(1);
-    expect(routes[0]?.path).toBe("/api/hindsight/libraries");
-    expect(routes[0]?.methods).toEqual(["GET", "POST"]);
+    // Two routes: the library list/delete, and the read-only view of the configuration in force
+    // (the page must show the shared config file, not its own defaults).
+    expect(routes.map((route) => route.path)).toEqual([
+      "/api/hindsight/libraries",
+      "/api/hindsight/config",
+    ]);
+    const [libraries, config] = routes;
+    expect(libraries?.methods).toEqual(["GET", "POST"]);
     // Buffered: the delete's body is JSON the handler is about to read.
-    expect(routes[0]?.requestBody).toBe("buffered");
+    expect(libraries?.requestBody).toBe("buffered");
+    // Read-only: nothing on this route may change a profile.
+    expect(config?.methods).toEqual(["GET"]);
+    expect(config?.requestBody).toBe("buffered");
   });
 
   it("binds without a connection service, because a headless run has no page to serve", () => {

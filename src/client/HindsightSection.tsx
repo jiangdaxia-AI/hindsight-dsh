@@ -55,7 +55,7 @@ import type { LibraryRow } from "../library-contract";
 import type { CardState, LibrariesState } from "./controller";
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
-type ValueFieldName = "apiUrl" | "apiPort" | "uvDir" | "bankId" | "bankIdTemplate";
+type ValueFieldName = "apiUrl" | "apiPort" | "uvDir" | "bankId" | "bankIdTemplate" | "injectTimeoutMs";
 
 /** The page's copy reader, which substitutes `{name}` placeholders. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -69,7 +69,14 @@ export interface SectionProps {
   save: () => void;
   discard: () => void;
   stage: (field: string, value: unknown) => void;
-  runSetup: () => void;
+  /** `switchToLocal` is the card's "switch to the local service" click, and the only one that may
+   *  move memory off the configured server. */
+  runSetup: (switchToLocal?: boolean) => void;
+  /** Stage a change that MOVES memory (mode, endpoint, bank) and ask before saving it. */
+  requestStage: (field: "serverMode" | "bankId" | "apiUrl", value: string) => void;
+  confirmPending: () => void;
+  cancelPending: () => void;
+  checkEndpoint: () => void;
   refreshLibraries: (all?: boolean) => void;
   askRemove: (bankId: string) => void;
   cancelRemove: () => void;
@@ -104,6 +111,26 @@ const cardTitleStyle: CSSProperties = {
 /** The card's first line: its title on the left, one trailing action on the right. */
 const cardHeadStyle: CSSProperties = { alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" };
 const rowStyle: CSSProperties = { display: "flex", alignItems: "flex-start", gap: 16, padding: "12px 0" };
+const confirmStyle: CSSProperties = {
+  background: "var(--dsw-alias-interactive-bg-hover)",
+  border: "0.5px solid var(--dsw-alias-state-warn-primary)",
+  borderRadius: "var(--dsw-radius-sm)",
+  margin: "0 0 8px",
+  padding: "10px 12px",
+};
+const effectiveGridStyle: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+  gap: "6px 16px",
+  paddingBottom: 10,
+};
+const effectiveRowStyle: CSSProperties = { display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 };
+const effectiveValueStyle: CSSProperties = {
+  color: "var(--dsw-alias-label-primary)",
+  fontFamily: "var(--ds-font-family-code)",
+  fontSize: 12,
+  overflowWrap: "anywhere",
+};
 const controlRowStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, padding: "12px 0" };
 const textRowStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, minWidth: 0, flex: 1 };
 const subsectionStyle: CSSProperties = {
@@ -463,7 +490,8 @@ function SetupCard({
   state: CardState;
   daemon: boolean;
   disabled: boolean;
-  onRun: () => void;
+  /** `true` is the external-server card's "switch to the local service" click. */
+  onRun: (switchToLocal?: boolean) => void;
   onToggleEnabled: (next: boolean) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -507,7 +535,15 @@ function SetupCard({
         : null}
       {view.remedy ? <p style={{ ...hintStyle, marginTop: 6 }}>{view.remedy}</p> : null}
       <div style={{ ...rowStyle, paddingBottom: 4 }}>
-        <Button variant="primary" disabled={view.running || disabled} onClick={onRun}>
+        <Button
+          variant="primary"
+          disabled={view.running || disabled}
+          onClick={() => {
+            // Only the external-server card's button is a mode switch; every other button acts on
+            // the mode already configured (see HindsightCardController.runSetup).
+            onRun(!daemon && view.state === "idle");
+          }}
+        >
           {view.button}
         </Button>
       </div>
@@ -518,6 +554,54 @@ function SetupCard({
         disabled={disabled}
         onChange={onToggleEnabled}
       />
+    </Card>
+  );
+}
+
+/**
+ * One line of the "what memory is using" card: a label and the resolved value.
+ *
+ * The values come from the host's own `loadConfig` (see config-contract.ts), NOT from the settings
+ * document — the document is empty until someone saves this page, so rendering it would show the
+ * local-daemon defaults and invite the user to "repair" a working shared server.
+ */
+function EffectiveRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div style={effectiveRowStyle}>
+      <span style={hintStyle}>{label}</span>
+      <code style={effectiveValueStyle}>{value}</code>
+    </div>
+  );
+}
+
+/** The configuration a session in this process would use right now. */
+function EffectiveCard({ t, state }: { t: Translate; state: CardState }) {
+  const eff = state.effective;
+  if (!eff) return null;
+  return (
+    <Card title={t("effectiveTitle")}>
+      <p style={{ ...hintStyle, margin: "2px 0 8px" }} role="status">
+        {eff.source === "file" ? t("effectiveFromFile") : t("effectiveFromPage")}
+      </p>
+      <div style={effectiveGridStyle}>
+        <EffectiveRow label={t("serverMode")} value={t(`serverMode.${eff.serverMode}`)} />
+        <EffectiveRow
+          label={t("apiUrl")}
+          value={eff.serverMode === "daemon" ? `127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
+        />
+        <EffectiveRow label={t("bankId")} value={eff.bankId || eff.bankIdTemplate || "—"} />
+        <EffectiveRow label={t("autoInject")} value={t(`autoInject.${eff.autoInject}`)} />
+        <EffectiveRow
+          label={t("autoInjectEveryTurn")}
+          value={eff.autoInjectEveryTurn ? t("switchOn") : t("switchOff")}
+        />
+        <EffectiveRow label={t("injectTimeoutMs")} value={`${eff.injectTimeoutMs} ms`} />
+        <EffectiveRow
+          label={t("retainSessions")}
+          value={eff.retainSessions ? t("switchOn") : t("switchOff")}
+        />
+        <EffectiveRow label={t("enabled")} value={eff.enabled ? t("switchOn") : t("switchOff")} />
+      </div>
     </Card>
   );
 }
@@ -785,31 +869,139 @@ function LibrariesCard({
 }
 
 /**
- * The page body.
+ * Where memory lives, what it does automatically, and whether it answers — in that order.
  *
- * @param props - the slot renderer's props, including the injected store hook and actions.
- * @returns the settings form for this plugin's namespace.
+ * The page is a settings SECTION inside dsh's own dialog, so it holds no visual language of its
+ * own: host cards, host switches, host fields (see DESIGN.md). What it owns is the reading order.
+ *
+ *  1. STATUS — one line of truth: on or off, which server, which bank, and whether those values
+ *     come from the shared config file or from this page. Everything below explains that line.
+ *  2. CONNECTION — mode, endpoint, bank. Changing any of them moves where memory is written, so a
+ *     change is staged and confirmed (see `HindsightCardController.requestStage`).
+ *  3. AUTOMATIC MEMORY — recall on every message, write-back, and the wait budget. The three
+ *     behaviours a user comes here to change.
+ *  4. ADVANCED — everything else, collapsed.
+ *  5. DIAGNOSTICS — reachability, the libraries on the server, and the one destructive action,
+ *     separated from the settings and behind its own confirmation.
+ *
+ * The local-service setup card appears ONLY in daemon mode: a self-hosted or cloud deployment must
+ * never be invited to start a second Hindsight next to the one it already uses.
  */
+
+/** The one line of truth, plus the behaviours in force underneath it. */
+function StatusCard({ t, state }: { t: Translate; state: CardState }) {
+  const eff = state.effective;
+  const dot = eff === undefined ? "warning" : eff.enabled ? "done" : "warning";
+  const endpoint = eff === undefined ? "" : eff.serverMode === "daemon" ? `127.0.0.1:${eff.apiPort}` : eff.apiUrl;
+  const line =
+    eff === undefined
+      ? t("statusUnreadable")
+      : `${eff.enabled ? t("statusOn") : t("statusOff")} · ${t(`serverMode.${eff.serverMode}`)}${
+          endpoint ? ` · ${endpoint}` : ""
+        }${eff.bankId ? ` · ${t("bank")} ${eff.bankId}` : ""}`;
+  return (
+    <Card>
+      <div style={statusHeadStyle}>
+        <StateDot state={dot} />
+        <span style={statusTitleStyle} role="status">
+          {line}
+        </span>
+      </div>
+      {eff === undefined ? (
+        <p style={{ ...hintStyle, margin: "4px 0 8px" }}>{t("statusUnreadableHint")}</p>
+      ) : (
+        <>
+          <p style={{ ...hintStyle, margin: "4px 0 10px" }}>
+            {eff.source === "file" ? t("effectiveFromFile") : t("effectiveFromPage")}
+          </p>
+          <div style={effectiveGridStyle}>
+            <EffectiveRow label={t("autoInject")} value={t(`autoInject.${eff.autoInject}`)} />
+            <EffectiveRow
+              label={t("autoInjectEveryTurn")}
+              value={eff.autoInjectEveryTurn ? t("switchOn") : t("switchOff")}
+            />
+            <EffectiveRow label={t("injectTimeoutMs")} value={`${eff.injectTimeoutMs} ms`} />
+            <EffectiveRow label={t("retainSessions")} value={eff.retainSessions ? t("switchOn") : t("switchOff")} />
+          </div>
+        </>
+      )}
+      {state.savedAt === undefined ? null : (
+        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-success-primary)", margin: "6px 0 2px" }} role="status">
+          {t("savedNote")}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+/** "You are about to point memory somewhere else" — the confirmation, inline in the section. */
+function ConfirmMove({
+  t,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  t: Translate;
+  pending: NonNullable<CardState["pending"]>;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const subject = pending.field === "bankId" ? t("confirmBank") : pending.field === "apiUrl" ? t("confirmServer") : t("confirmMode");
+  return (
+    <div style={confirmStyle} role="alertdialog" aria-label={subject}>
+      <p style={{ ...labelStyle, margin: 0 }}>{subject}</p>
+      <p style={{ ...hintStyle, margin: "4px 0 8px" }}>
+        {t("confirmFrom")} <code style={effectiveValueStyle}>{pending.from || "—"}</code> →{" "}
+        <code style={effectiveValueStyle}>{pending.to || "—"}</code>
+      </p>
+      <div style={{ display: "flex", gap: 8 }}>
+        <Button variant="primary" size="sm" onClick={onConfirm}>
+          {t("confirmApply")}
+        </Button>
+        <Button variant="outline" size="sm" onClick={onCancel}>
+          {t("confirmCancel")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** The page body. */
 export function HindsightSection(props: SectionProps) {
   const { t } = props;
   const state = props.useHindsightCard((snapshot) => snapshot);
+  // A draft is explicit here (Save/Cancel), so leaving the whole page with unsaved changes asks
+  // first. The Settings DIALOG is the host's and closable without a hook we own; that path shows
+  // the dirty bar instead, and the limitation is recorded in DESIGN.md.
+  useEffect(() => {
+    if (!state.dirty) return undefined;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [state.dirty]);
   const disabled = !state.writable || state.saving;
   const daemon = state.serverMode === "daemon";
+  const eff = state.effective;
   const tokenLabel = state.apiTokenKnown
     ? state.apiTokenConfigured
       ? t("apiTokenSet")
       : t("apiTokenUnset")
     : t("apiTokenUnknown");
-  /**
-   * One value field, since all eight take the same five props: the copy is keyed off the settings
-   * field name (`bankId` → `bankId` + `bankIdHint`), and only the id and the numeric
-   * hint differ between them.
-   */
+  /** One value field; the copy is keyed off the settings field name. */
   const valueField = (id: string, name: ValueFieldName, value: FieldState, numeric = false) => (
     <SettingsValueField
       id={`hindsight-${id}`}
       label={t(name)}
       hint={t(`${name}Hint`)}
+      // The field is empty until this page saves a value. Showing the value IN FORCE as the
+      // placeholder is what keeps "empty" from reading as "unset": the shared config file supplies
+      // it, and the field only carries an override.
+      placeholder={
+        value.text === "" ? String((eff as unknown as Record<string, unknown> | undefined)?.[name] ?? "") : undefined
+      }
       overriddenLabel={t("overridden")}
       resetLabel={t("reset")}
       invalidLabel={t("invalidNumber")}
@@ -840,31 +1032,88 @@ export function HindsightSection(props: SectionProps) {
       <h2 style={titleStyle}>{t("title")}</h2>
       <p style={introStyle}>{t("description")}</p>
 
-      <SetupCard
-        t={t}
-        state={state}
-        daemon={daemon}
-        disabled={disabled}
-        onRun={props.runSetup}
-        onToggleEnabled={(next) => {
-          props.stage("enabled", next);
-        }}
-      />
+      <StatusCard t={t} state={state} />
 
-      <LibrariesCard
-        t={t}
-        state={state.libraries}
-        onRefresh={props.refreshLibraries}
-        onAskRemove={props.askRemove}
-        onCancelRemove={props.cancelRemove}
-        onConfirmRemove={props.confirmRemove}
-      />
+      <Card title={t("connection")}>
+        <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("connectionHint")}</p>
+        <SelectRow
+          id="hindsight-server-mode"
+          label={t("serverMode")}
+          hint={t("serverModeHint")}
+          value={state.serverMode}
+          options={SERVER_MODE_OPTIONS}
+          optionLabel={(option) => t(`serverMode.${option}`)}
+          disabled={disabled}
+          onChange={(next) => {
+            props.requestStage("serverMode", next);
+          }}
+        />
+        {state.pending?.field === "serverMode" ? (
+          <ConfirmMove
+            t={t}
+            pending={state.pending}
+            onConfirm={props.confirmPending}
+            onCancel={props.cancelPending}
+          />
+        ) : null}
+        {daemon ? null : valueField("api-url", "apiUrl", state.apiUrl)}
+        {state.pending?.field === "apiUrl" ? (
+          <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
+        ) : null}
+        {valueField("bank-id", "bankId", state.bankId)}
+        {state.pending?.field === "bankId" ? (
+          <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
+        ) : null}
+        <p style={{ ...hintStyle, margin: "2px 0 4px" }}>{t("sharedBankHint")}</p>
+        {eff === undefined ? null : (
+          <p style={{ ...hintStyle, margin: "0 0 10px" }}>
+            {t("inForceNow")}{" "}
+            <code style={effectiveValueStyle}>
+              {eff.serverMode === "daemon" ? `daemon · 127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
+            </code>
+            {" · "}
+            <code style={effectiveValueStyle}>{eff.bankId || t("bankPerRepo")}</code>
+          </p>
+        )}
+      </Card>
 
-      {/* The model pick only means anything where a local service exists: showing it in cloud mode
-          invites the user to configure something nothing reads. */}
+      <Card title={t("automatic")}>
+        <SelectRow
+          id="hindsight-auto-inject"
+          label={t("autoInject")}
+          hint={t("autoInjectHint")}
+          value={state.autoInject}
+          options={AUTO_INJECT_OPTIONS}
+          optionLabel={(option) => t(`autoInject.${option}`)}
+          disabled={disabled}
+          onChange={(next) => {
+            props.stage("autoInject", next);
+          }}
+        />
+        <SwitchRow
+          label={t("autoInjectEveryTurn")}
+          hint={t("autoInjectEveryTurnHint")}
+          checked={state.autoInjectEveryTurn}
+          disabled={disabled}
+          onChange={(next) => {
+            props.stage("autoInjectEveryTurn", next);
+          }}
+        />
+        {valueField("inject-timeout", "injectTimeoutMs", state.injectTimeoutMs, true)}
+        <SwitchRow
+          label={t("retainSessions")}
+          hint={t("retainSessionsHint")}
+          checked={state.retainSessions}
+          disabled={disabled}
+          onChange={(next) => {
+            props.stage("retainSessions", next);
+          }}
+        />
+      </Card>
+
       {daemon ? (
         <Card title={t("daemonLlm")}>
-          <p style={{ ...hintStyle, margin: "2px 0 0" }}>{t("daemonLlmHint")}</p>
+          <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("daemonLlmHint")}</p>
           <SelectRow
             id="hindsight-llm-choice"
             label={t("llmChoice")}
@@ -896,102 +1145,73 @@ export function HindsightSection(props: SectionProps) {
         </Card>
       ) : null}
 
-      <Card title={t("behaviour")}>
-        <SelectRow
-          id="hindsight-auto-inject"
-          label={t("autoInject")}
-          hint={t("autoInjectHint")}
-          value={state.autoInject}
-          options={AUTO_INJECT_OPTIONS}
-          optionLabel={(option) => t(`autoInject.${option}`)}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("autoInject", next);
-          }}
-        />
-        <SelectRow
-          id="hindsight-rehydrate-mode"
-          label={t("rehydrateMode")}
-          hint={t("rehydrateModeHint")}
-          value={state.rehydrateMode}
-          options={REHYDRATE_OPTIONS}
-          optionLabel={(option) => t(`rehydrateMode.${option}`)}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("rehydrateMode", next);
-          }}
-        />
-        <SwitchRow
-          label={t("retainSessions")}
-          hint={t("retainSessionsHint")}
-          checked={state.retainSessions}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("retainSessions", next);
-          }}
-        />
-        <SwitchRow
-          label={t("compactionAware")}
-          hint={t("compactionAwareHint")}
-          checked={state.compactionAware}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("compactionAware", next);
-          }}
-        />
-      </Card>
-
-      <Card title={t("seeding")}>
-        <SwitchRow
-          label={t("autoSeed")}
-          hint={t("autoSeedHint")}
-          checked={state.autoSeed}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("autoSeed", next);
-          }}
-        />
-        <SwitchRow
-          label={t("codeFactEnabled")}
-          hint={t("codeFactEnabledHint")}
-          checked={state.codeFactEnabled}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("codeFactEnabled", next);
-          }}
-        />
-        <SwitchRow
-          label={t("optInOnly")}
-          hint={t("optInOnlyHint")}
-          checked={state.optInOnly}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("optInOnly", next);
-          }}
-        />
-      </Card>
-
       <details style={advancedStyle}>
         <summary style={advancedSummaryStyle}>{t("advancedSettings")}</summary>
         <p style={{ ...hintStyle, margin: "0 0 12px" }}>{t("advancedSettingsHint")}</p>
-        {/* ONE card holding two labelled groups, rather than a card per group: a bordered card
-            inside `<details>` frames the disclosure's own content twice and makes the nesting read
-            as depth that is not there. */}
         <Card>
-          <h4 style={subsectionTitleStyle}>{t("connection")}</h4>
-          <SelectRow
-            id="hindsight-server-mode"
-            label={t("serverMode")}
-            hint={t("serverModeHint")}
-            value={state.serverMode}
-            options={SERVER_MODE_OPTIONS}
-            optionLabel={(option) => t(`serverMode.${option}`)}
+          {daemon ? valueField("uv-dir", "uvDir", state.uvDir) : null}
+          {daemon ? valueField("api-port", "apiPort", state.apiPort, true) : null}
+          {valueField("bank-template", "bankIdTemplate", state.bankIdTemplate)}
+          <SwitchRow
+            label={t("compactionAware")}
+            hint={t("compactionAwareHint")}
+            checked={state.compactionAware}
             disabled={disabled}
             onChange={(next) => {
-              props.stage("serverMode", next);
+              props.stage("compactionAware", next);
             }}
           />
-          {daemon ? null : valueField("api-url", "apiUrl", state.apiUrl)}
+          <SelectRow
+            id="hindsight-rehydrate-mode"
+            label={t("rehydrateMode")}
+            hint={t("rehydrateModeHint")}
+            value={state.rehydrateMode}
+            options={REHYDRATE_OPTIONS}
+            optionLabel={(option) => t(`rehydrateMode.${option}`)}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("rehydrateMode", next);
+            }}
+          />
+          <SwitchRow
+            label={t("autoSeed")}
+            hint={t("autoSeedHint")}
+            checked={state.autoSeed}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("autoSeed", next);
+            }}
+          />
+          <SwitchRow
+            label={t("codeFactEnabled")}
+            hint={t("codeFactEnabledHint")}
+            checked={state.codeFactEnabled}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("codeFactEnabled", next);
+            }}
+          />
+          <SwitchRow
+            label={t("optInOnly")}
+            hint={t("optInOnlyHint")}
+            checked={state.optInOnly}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("optInOnly", next);
+            }}
+          />
+          <SelectRow
+            id="hindsight-log-level"
+            label={t("logLevel")}
+            hint={t("logLevelHint")}
+            value={state.logLevel}
+            options={LOG_LEVEL_OPTIONS}
+            optionLabel={(option) => t(`logLevel.${option}`)}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("logLevel", next);
+            }}
+          />
           <SettingsSecretField
             id="hindsight-api-token"
             label={t("apiToken")}
@@ -1004,34 +1224,65 @@ export function HindsightSection(props: SectionProps) {
               props.edit(SECRET_FIELD, text);
             }}
           />
-          {daemon ? valueField("uv-dir", "uvDir", state.uvDir) : null}
-          {daemon ? valueField("api-port", "apiPort", state.apiPort, true) : null}
-          {daemon ? (
-            <p style={noticeStyle}>
-              {t("daemonNeedsUv")}
-              <code style={commandStyle}>{t("daemonNeedsUvCommand")}</code>
-            </p>
-          ) : null}
-
-          <div style={subsectionStyle}>
-            <h4 style={subsectionTitleStyle}>{t("banks")}</h4>
-            {valueField("bank-id", "bankId", state.bankId)}
-            {valueField("bank-template", "bankIdTemplate", state.bankIdTemplate)}
-            <SelectRow
-              id="hindsight-log-level"
-              label={t("logLevel")}
-              hint={t("logLevelHint")}
-              value={state.logLevel}
-              options={LOG_LEVEL_OPTIONS}
-              optionLabel={(option) => t(`logLevel.${option}`)}
-              disabled={disabled}
-              onChange={(next) => {
-                props.stage("logLevel", next);
-              }}
-            />
-          </div>
         </Card>
       </details>
+
+      <details style={advancedStyle}>
+        <summary style={advancedSummaryStyle}>{t("diagnostics")}</summary>
+        <p style={{ ...hintStyle, margin: "0 0 12px" }}>{t("diagnosticsHint")}</p>
+        <Card
+          title={t("reachability")}
+          action={
+            <Button variant="outline" size="sm" disabled={disabled || state.check.status === "checking"} onClick={props.checkEndpoint}>
+              {state.check.status === "checking" ? t("checking") : t("checkNow")}
+            </Button>
+          }
+        >
+          <p style={{ ...hintStyle, margin: "2px 0 6px" }} role="status">
+            {state.check.status === "idle"
+              ? t("checkIdle")
+              : state.check.status === "checking"
+                ? t("checking")
+                : state.check.status === "ok"
+                  ? t("checkOk")
+                  : `${t("checkFailed")} — ${state.check.error ?? ""}`}
+            {state.check.at === undefined ? "" : ` · ${stamp(new Date(state.check.at).toISOString())}`}
+          </p>
+        </Card>
+        <LibrariesCard
+          t={t}
+          state={state.libraries}
+          onRefresh={props.refreshLibraries}
+          onAskRemove={props.askRemove}
+          onCancelRemove={props.cancelRemove}
+          onConfirmRemove={props.confirmRemove}
+        />
+      </details>
+
+      {daemon ? (
+        <SetupCard
+          t={t}
+          state={state}
+          daemon={daemon}
+          disabled={disabled}
+          onRun={props.runSetup}
+          onToggleEnabled={(next) => {
+            props.stage("enabled", next);
+          }}
+        />
+      ) : eff === undefined ? null : (
+        <Card>
+          <SwitchRow
+            label={t("enabled")}
+            hint={t("enabledHint")}
+            checked={state.enabled}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("enabled", next);
+            }}
+          />
+        </Card>
+      )}
     </SettingsForm>
   );
 }

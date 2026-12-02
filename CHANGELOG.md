@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.2.6 — 2026-12-02
+
+### Fixed
+
+- After a save the section re-reads the configuration in force, so the "from the shared config file"
+  line turns into "these are the values this page saved" instead of describing the state before the
+  click.
+
+## 0.2.5 — 2026-12-02
+
+### Fixed
+
+- The Connection controls show the configuration in force until this page saves its own: the mode
+  select and the bank/endpoint fields no longer render the host schema's local-daemon defaults over
+  a working self-hosted server, and an empty field shows the value in force as its placeholder.
+
+## 0.2.4 — 2026-12-02
+
+### Changed
+
+- The Hindsight settings section is rebuilt around the native dsh surface (see `DESIGN.md`): a
+  status summary of the configuration in force, then Connection, Automatic memory, Advanced and
+  Diagnostics, with the local-service setup card shown only in daemon mode.
+- Switching the connection mode, the endpoint or the bank is staged and confirmed before it is
+  saved; a draft that would move memory cannot be written silently.
+- A manual reachability check and the saved/error states report what was actually observed, and a
+  dirty draft warns before the page is left.
+
+## 0.2.3 — 2026-12-02
+
+### Fixed
+
+- The `injectTimeoutMs` schema field no longer rejects its own default. Schemastery validates a
+  step as a multiple OFFSET BY `min`, so `.step(1000).min(500)` refused 7000 and the whole Loader
+  entry failed to activate — memory off, no tools, no page. A regression test now validates the
+  defaults through the schema itself.
+
+## 0.2.2 — 2026-12-02
+
+### Fixed
+
+- The settings page shows the configuration memory is **actually using**. A new read-only route
+  (`GET /api/hindsight/config`) returns the values a session would get from `loadConfig` — the
+  shared `~/.hindsight/coding-agent.json` included — and the page renders them, so a profile that
+  never saved the page no longer displays the local-daemon defaults (port 9077, no bank) over a
+  working self-hosted server. Opening the page issues that one GET and writes nothing.
+- Saving one control no longer rewrites the settings it never showed. The page's layer now projects
+  only the keys the document carries (no `DEFAULT_SETTINGS` fill-in), and the first save adopts with
+  the resolved values in tow, so `autoInject`, `autoInjectEveryTurn`, `injectTimeoutMs`,
+  `retainSessions`, `retainMetadata` and any key the page does not render survive the click.
+- A setup run only moves memory to a local service when the click asked for it. The mode switch is
+  the card's own "switch to the local service" button; an idle page or a stray click writes nothing.
+
+### Added
+
+- The page exposes `autoInjectEveryTurn` and `injectTimeoutMs`, so per-message recall and its
+  budget can be read and changed where the rest of the memory behaviour lives.
+
+## 0.2.1 — 2026-12-02
+
+### Added
+
+- `autoInjectEveryTurn` (harness config, dsh): repeat the configured retrieval source
+  (`autoInject: "pages"` / `"recall"`) on **every user turn** instead of once per session. Retrieval
+  only — no LLM call, the synthesis slot is untouched, nothing is cached, and a turn that times out
+  is retried by the next one’s own prompt. Ignored when `autoInject` is `"reflect"`. The per-turn
+  notice is emitted once, and dsh’s `lastInjected` dedup still keeps a single copy of an unchanged
+  block in history.
+
 ## 0.2.0 — 2026-12-02
 
 ### Changed

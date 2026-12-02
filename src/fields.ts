@@ -77,6 +77,22 @@ export interface DshSettings {
   /** The host's answer to {@link DshSettings.setupRequest}: one JSON `SetupStatus`, or "". */
   setupStatus: string;
   autoInject: AutoInjectMode;
+  /**
+   * Repeat the configured retrieval source (`autoInject: "recall"`/`"pages"`) on EVERY user turn.
+   *
+   * This is the runtime knob of the same name: retrieval only, no LLM, nothing cached. Presented
+   * because it is the setting that decides whether a conversation is remembered mid-flight or only
+   * on its first prompt; a page that cannot see it would silently save over it.
+   */
+  autoInjectEveryTurn: boolean;
+  /**
+   * How long one step may wait for retrieval, in milliseconds.
+   *
+   * The same budget the runtime holds pages+recall to. A populated bank can take tens of seconds to
+   * answer, so this is the knob that decides whether a slow bank returns memory or an empty block —
+   * and, like the two above, a page that does not carry it would replace the file's value.
+   */
+  injectTimeoutMs: number;
   retainSessions: boolean;
   compactionAware: boolean;
   rehydrateMode: RehydrateMode;
@@ -109,6 +125,8 @@ export const DEFAULT_SETTINGS: DshSettings = {
   setupRequest: "",
   setupStatus: "",
   autoInject: "reflect",
+  autoInjectEveryTurn: false,
+  injectTimeoutMs: 7000,
   retainSessions: true,
   compactionAware: true,
   rehydrateMode: "handle",
@@ -121,7 +139,7 @@ export const DEFAULT_SETTINGS: DshSettings = {
 /** Fields the page reads and writes as free text. */
 export const TEXT_FIELDS = ["apiUrl", "uvDir", "bankId", "bankIdTemplate"] as const;
 /** Fields the page reads and writes as numbers. */
-export const NUMBER_FIELDS = ["apiPort"] as const;
+export const NUMBER_FIELDS = ["apiPort", "injectTimeoutMs"] as const;
 /** Fields written through a select control, with the members they offer. */
 export const SELECT_FIELDS = {
   serverMode: SERVER_MODES,
@@ -132,6 +150,7 @@ export const SELECT_FIELDS = {
 /** Fields written through a switch. */
 export const SWITCH_FIELDS = [
   "enabled",
+  "autoInjectEveryTurn",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",
