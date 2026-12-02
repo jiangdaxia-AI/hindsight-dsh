@@ -33,6 +33,13 @@ export type ConfigView = Pick<
   | "apiPort"
 >;
 
+/** The failure text the page may show: the message unless it carries a filesystem path. */
+function safeConfigError(error: unknown): string {
+  const message = (error instanceof Error ? error.message : String(error)).trim();
+  if (message === "" || /[\\/~]|\.json\b|\b[A-Za-z]:\\/.test(message)) return "config-unreadable";
+  return message;
+}
+
 /**
  * Project the runtime config onto the page's payload.
  *
@@ -90,6 +97,9 @@ export function handleConfigRequest(request: Request, deps: ConfigViewDeps): Res
     const adopted = deps.adopted();
     return json({ ok: true, ...effectiveConfigOf(deps.cfg(), adopted ? "page" : "file") });
   } catch (error) {
-    return json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    // A SHORT REASON, never a path: an exception from config resolution can name the file it failed
+    // on, and this answer is rendered into the page and pasted into bug reports (G-31). A plain,
+    // path-free message is passed through; anything path-shaped is replaced wholesale.
+    return json({ ok: false, error: safeConfigError(error) });
   }
 }
