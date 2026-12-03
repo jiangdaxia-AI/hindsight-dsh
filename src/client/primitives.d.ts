@@ -121,12 +121,16 @@ export function SettingsValueField(props: {
   numeric?: boolean;
   text: string;
   onEdit: (text: string) => void;
+  /** Links the control to its hint/error ids; the host forwards it onto the input. */
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
 }): ReactNode;
 
 export function SettingsSecretField(props: {
   id: string;
   label: string;
-  hint?: string;
+  /** Rendered as the paragraph's children, so an element here can carry the hint's id. */
+  hint?: ReactNode;
   disabled?: boolean;
   text: string;
   configured: boolean;
@@ -141,6 +145,10 @@ export function Switch(props: {
   disabled?: boolean;
   title?: string;
   className?: string;
+  /** The name the installed bundle reads and puts on the button's `aria-describedby`. */
+  describedBy?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
 }): ReactNode;
 
 /**

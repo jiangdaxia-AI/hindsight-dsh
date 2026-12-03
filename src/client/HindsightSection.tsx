@@ -34,7 +34,7 @@
  * lives in roughly 564px of content: one column, full-width controls, nothing that needs a second
  * column to exist.
  */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Button,
   type FieldState,
@@ -66,6 +66,12 @@ export interface SectionProps {
   useHindsightCard: <S>(selector: (state: CardState) => S) => S;
   edit: (field: string, text: string) => void;
   resetField: (field: string) => void;
+  /** Put a switch/select back on its factory default (there is no hosted reset for those). */
+  resetStagedField: (field: string) => void;
+  /** Delete the stored token; a blank secret field never does that on its own. */
+  removeToken: () => void;
+  /** Ask again after the effective read failed. */
+  retryEffective: () => void;
   save: () => void;
   discard: () => void;
   stage: (field: string, value: unknown) => void;
@@ -133,6 +139,9 @@ const effectiveValueStyle: CSSProperties = {
 };
 const controlRowStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, padding: "12px 0" };
 const textRowStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, minWidth: 0, flex: 1 };
+/** The chip plus the one helper line under a field. */
+const noteRowStyle: CSSProperties = { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, margin: "2px 0 6px" };
+const pageStyle: CSSProperties = { maxWidth: 720, width: "100%" };
 const subsectionStyle: CSSProperties = {
   borderTop: "0.5px solid var(--dsw-alias-border-l2)",
   marginTop: 8,
@@ -286,34 +295,148 @@ function Card({ title, action, children }: { title?: string; action?: ReactNode;
   );
 }
 
+/** Which of the five states a field is in (see DESIGN.md, "Field states"). */
+type FieldOrigin = "factory" | "inherited" | "page" | "page-default" | "unknown";
+
+/** One value as a control or a helper line spells it. */
+function formatFieldValue(t: Translate, name: string, value: unknown): string {
+  if (value === undefined || value === null || value === "") return "";
+  if (typeof value === "boolean") return value ? t("switchOn") : t("switchOff");
+  if (name === "injectTimeoutMs") return `${String(value)} ms`;
+  return String(value);
+}
+
+/**
+ * Which state one field is in.
+ *
+ * `inherited` is claimed only when the host actually resolved the key: a partial or unreadable read
+ * is `unknown`, never "the file says 0" (G-21, G-25). A field the page reset is `page-default` even
+ * while its text still equals the inherited value — the chip is about WHERE the value comes from.
+ */
+function fieldOriginOf(state: CardState, name: string, text: string): FieldOrigin {
+  if (state.unknownEffective.includes(name)) return "unknown";
+  if (state.factoryResets.includes(name)) return "page-default";
+  if (text !== "" && text !== "false") return "page";
+  if (state.effectiveRead !== "ready") return "unknown";
+  const value = (state.effective as unknown as Record<string, unknown> | undefined)?.[name];
+  return value === undefined || value === "" || value === false ? "factory" : "inherited";
+}
+
+/**
+ * The chip and the one helper line that make a field's provenance readable.
+ *
+ * Every control carries one: `Default: 7000 ms` for the schema's value, `In force: 40000 ms —
+ * shared config` for the file's, `Set here` for the page's. The old page had none, so "empty" and
+ * "off" and "the file says so" were the same grey text (G-03, G-16, G-17, G-21, G-35).
+ */
+function FieldNote({
+  t,
+  state,
+  name,
+  origin,
+  inForce,
+}: {
+  t: Translate;
+  state: CardState;
+  name: string;
+  origin: FieldOrigin;
+  inForce?: string;
+}) {
+  const eff = (state.effective as unknown as Record<string, unknown> | undefined)?.[name];
+  const inForceText = formatFieldValue(t, name, eff) || t("emptyValue");
+  const factoryText =
+    formatFieldValue(t, name, (state.factoryDefaults as Record<string, unknown>)[name]) || t("emptyValue");
+  const helper =
+    origin === "factory"
+      ? `${t("defaultLabel")}: ${factoryText}`
+      : origin === "unknown"
+        ? `${t("inForceNow")} ${t("unknownValue")}`
+        : origin === "inherited"
+          ? `${t("inForceNow")} ${inForceText} — ${t("sharedConfig")}`
+          : `${t("inForceNow")} ${inForce || inForceText} — ${t("thisPage")}`;
+  return (
+    <div style={noteRowStyle} id={`hindsight-${name}-note`} data-field-note={name} data-origin={origin}>
+      <Tag tone={origin === "unknown" ? "quiet" : origin === "factory" || origin === "inherited" ? "neutral" : "info"}>
+        {t(`chip.${origin}`)}
+      </Tag>
+      <p style={hintStyle}>{helper}</p>
+    </div>
+  );
+}
+
+/**
+ * The carrier for a description the field's own control cannot hold.
+ *
+ * `SettingsValueField` computes `aria-describedby` itself — `<id>-message` and `<id>-help`, nothing
+ * else — so the provenance note the page renders beside it never reaches the input. A group is the
+ * native place for that description, and it is deliberately UNNAMED: the input beside it already
+ * carries the field's name through its own label, and naming the group with that same label made a
+ * reader say the field twice in browse mode. `role` plus `aria-describedby` alone expose the note
+ * as the group's description, with no new node, no name, and no change to the control (G-28).
+ */
+function describedCarrier(describedBy: string): { role: "group"; "aria-describedby": string } {
+  return { role: "group", "aria-describedby": describedBy };
+}
+
 /** A switch row: what it does on the left, the control on the right, top-aligned. */
 function SwitchRow({
+  t,
+  state,
+  name,
   label,
   hint,
   checked,
   disabled,
   onChange,
+  onReset,
 }: {
+  t: Translate;
+  state: CardState;
+  name: string;
   label: string;
   hint: string;
   checked: boolean;
   disabled: boolean;
   onChange: (next: boolean) => void;
+  onReset?: () => void;
 }) {
+  const origin = fieldOriginOf(state, name, checked ? t("switchOn") : t("switchOff"));
   return (
-    <div style={rowStyle}>
+    <div style={rowStyle} data-switch-row={name}>
       <div style={textRowStyle}>
         <div style={labelStyle}>{label}</div>
-        <p style={hintStyle}>{hint}</p>
+        <p style={hintStyle} id={`hindsight-${name}-hint`}>
+          {hint}
+        </p>
+        <FieldNote t={t} state={state} name={name} origin={origin} inForce={checked ? t("switchOn") : t("switchOff")} />
       </div>
-      <Switch checked={checked} label={label} disabled={disabled} onChange={onChange} />
+      <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+        {onReset === undefined ? null : (
+          <Button variant="ghost" size="sm" aria-label={`${t("resetToFactory")}: ${label}`} onClick={onReset} disabled={disabled}>
+            {t("resetShort")}
+          </Button>
+        )}
+        {/* `describedBy` is the name the shipped switch reads; `aria-describedby` stays because it is
+            the declared contract (and what the host-side tests read), and the control drops it. */}
+        <Switch
+          checked={checked}
+          label={label}
+          disabled={disabled}
+          describedBy={`hindsight-${name}-hint hindsight-${name}-note`}
+          onChange={onChange}
+          aria-describedby={`hindsight-${name}-hint hindsight-${name}-note`}
+        />
+      </div>
     </div>
   );
 }
 
 /** A select row, built to the metrics of a value field so the two interleave as one list. */
 function SelectRow({
+  t,
+  state,
   id,
+  name,
   label,
   hint,
   value,
@@ -321,8 +444,12 @@ function SelectRow({
   optionLabel,
   disabled,
   onChange,
+  onReset,
 }: {
+  t: Translate;
+  state: CardState;
   id: string;
+  name: string;
   label: string;
   hint: string;
   value: string;
@@ -330,9 +457,11 @@ function SelectRow({
   optionLabel: (option: string) => string;
   disabled: boolean;
   onChange: (next: string) => void;
+  onReset?: () => void;
 }) {
+  const origin = fieldOriginOf(state, name, value);
   return (
-    <div style={controlRowStyle}>
+    <div style={controlRowStyle} data-select-row={name}>
       <label style={labelStyle} htmlFor={id}>
         {label}
       </label>
@@ -341,6 +470,8 @@ function SelectRow({
         style={selectStyleOf(disabled)}
         value={value}
         disabled={disabled}
+        aria-describedby={`hindsight-${name}-hint hindsight-${name}-note`}
+        aria-invalid={state.invalidFields.includes(name) ? true : undefined}
         onChange={(event) => {
           onChange(event.target.value);
         }}
@@ -351,7 +482,17 @@ function SelectRow({
           </option>
         ))}
       </select>
-      <p style={hintStyle}>{hint}</p>
+      <p style={hintStyle} id={`hindsight-${name}-hint`}>
+        {hint}
+      </p>
+      <FieldNote t={t} state={state} name={name} origin={origin} inForce={optionLabel(value)} />
+      {onReset === undefined ? null : (
+        <div>
+          <Button variant="ghost" size="sm" aria-label={`${t("resetToFactory")}: ${label}`} onClick={onReset} disabled={disabled}>
+            {t("resetShort")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -484,7 +625,6 @@ function SetupCard({
   daemon,
   disabled,
   onRun,
-  onToggleEnabled,
 }: {
   t: Translate;
   state: CardState;
@@ -492,7 +632,6 @@ function SetupCard({
   disabled: boolean;
   /** `true` is the external-server card's "switch to the local service" click. */
   onRun: (switchToLocal?: boolean) => void;
-  onToggleEnabled: (next: boolean) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const running = state.setupPending || state.setup?.phase === "running";
@@ -547,13 +686,6 @@ function SetupCard({
           {view.button}
         </Button>
       </div>
-      <SwitchRow
-        label={t("enabled")}
-        hint={t("enabledHint")}
-        checked={state.enabled}
-        disabled={disabled}
-        onChange={onToggleEnabled}
-      />
     </Card>
   );
 }
@@ -571,38 +703,6 @@ function EffectiveRow({ label, value }: { label: string; value: string }) {
       <span style={hintStyle}>{label}</span>
       <code style={effectiveValueStyle}>{value}</code>
     </div>
-  );
-}
-
-/** The configuration a session in this process would use right now. */
-function EffectiveCard({ t, state }: { t: Translate; state: CardState }) {
-  const eff = state.effective;
-  if (!eff) return null;
-  return (
-    <Card title={t("effectiveTitle")}>
-      <p style={{ ...hintStyle, margin: "2px 0 8px" }} role="status">
-        {eff.source === "file" ? t("effectiveFromFile") : t("effectiveFromPage")}
-      </p>
-      <div style={effectiveGridStyle}>
-        <EffectiveRow label={t("serverMode")} value={t(`serverMode.${eff.serverMode}`)} />
-        <EffectiveRow
-          label={t("apiUrl")}
-          value={eff.serverMode === "daemon" ? `127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
-        />
-        <EffectiveRow label={t("bankId")} value={eff.bankId || eff.bankIdTemplate || "—"} />
-        <EffectiveRow label={t("autoInject")} value={t(`autoInject.${eff.autoInject}`)} />
-        <EffectiveRow
-          label={t("autoInjectEveryTurn")}
-          value={eff.autoInjectEveryTurn ? t("switchOn") : t("switchOff")}
-        />
-        <EffectiveRow label={t("injectTimeoutMs")} value={`${eff.injectTimeoutMs} ms`} />
-        <EffectiveRow
-          label={t("retainSessions")}
-          value={eff.retainSessions ? t("switchOn") : t("switchOff")}
-        />
-        <EffectiveRow label={t("enabled")} value={eff.enabled ? t("switchOn") : t("switchOff")} />
-      </div>
-    </Card>
   );
 }
 
@@ -765,7 +865,7 @@ function LibrariesCard({
         </p>
       ) : null}
       {state.removedLabel === undefined ? null : (
-        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-success-primary)", margin: "6px 0 0" }} role="status">
+        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-success-primary)", margin: "6px 0 0" }} aria-live="polite">
           {t("libraryRemoved", { name: state.removedLabel })}
         </p>
       )}
@@ -783,7 +883,7 @@ function LibrariesCard({
 
       {loading ? (
         <>
-          <p style={srOnlyStyle} role="status">
+          <p style={srOnlyStyle} aria-live="polite">
             {t("librariesLoading")}
           </p>
           <LibrarySkeletons />
@@ -888,53 +988,144 @@ function LibrariesCard({
  * never be invited to start a second Hindsight next to the one it already uses.
  */
 
-/** The one line of truth, plus the behaviours in force underneath it. */
-function StatusCard({ t, state }: { t: Translate; state: CardState }) {
+/**
+ * The one line of truth, its master switch, and the behaviours in force underneath it.
+ *
+ * This is the page's ONLY `role="status"`: the library list, the reachability probe and the save
+ * note each had their own, so a screen reader announced three competing "statuses" for one page
+ * (G-26). The master switch lives here because it is part of "is memory on", not a separate card.
+ */
+function StatusCard({
+  t,
+  state,
+  disabled,
+  onToggleEnabled,
+  onRetry,
+}: {
+  t: Translate;
+  state: CardState;
+  disabled: boolean;
+  onToggleEnabled: (next: boolean) => void;
+  onRetry: () => void;
+}) {
   const eff = state.effective;
-  const dot = eff === undefined ? "warning" : eff.enabled ? "done" : "warning";
-  const endpoint = eff === undefined ? "" : eff.serverMode === "daemon" ? `127.0.0.1:${eff.apiPort}` : eff.apiUrl;
-  const line =
-    eff === undefined
-      ? t("statusUnreadable")
-      : `${eff.enabled ? t("statusOn") : t("statusOff")} · ${t(`serverMode.${eff.serverMode}`)}${
-          endpoint ? ` · ${endpoint}` : ""
-        }${eff.bankId ? ` · ${t("bank")} ${eff.bankId}` : ""}`;
+  const read = state.effectiveRead;
+  if (read === "loading") {
+    // The first frame: a skeleton, not "could not read" — the read has not failed yet (G-25).
+    return (
+      <Card>
+        <div style={statusHeadStyle} aria-busy="true" data-status-state="loading">
+          <StateDot state="ongoing" />
+          <span style={statusTitleStyle}>{t("statusLoading")}</span>
+        </div>
+        <div style={skeletonBarStyle} />
+      </Card>
+    );
+  }
+  if (read === "older-host") {
+    return (
+      <Card>
+        <div style={statusHeadStyle} data-status-state="older-host">
+          <StateDot state="idle" />
+          <span style={statusTitleStyle} role="status">
+            {t("statusOlderHost")}
+          </span>
+        </div>
+        <p style={{ ...hintStyle, margin: "4px 0 8px" }}>{t("statusOlderHostHint")}</p>
+        <SwitchRow
+          t={t}
+          state={state}
+          name="enabled"
+          label={t("enabled")}
+          hint={t("enabledHint")}
+          checked={state.enabled}
+          disabled={disabled}
+          onChange={onToggleEnabled}
+        />
+      </Card>
+    );
+  }
+  if (read === "unreadable" || read === "unknown" || eff === undefined) {
+    return (
+      <Card>
+        <div style={statusHeadStyle} data-status-state={read}>
+          <StateDot state="warning" />
+          <span style={statusTitleStyle} role="status">
+            {t("statusReadFailed")}
+          </span>
+        </div>
+        <p style={{ ...hintStyle, margin: "4px 0 8px" }}>{t("statusReadFailedHint")}</p>
+        {read === "unreadable" ? (
+          <Button variant="outline" size="sm" onClick={onRetry} aria-label={t("statusRetry")}>
+            {t("statusRetry")}
+          </Button>
+        ) : null}
+        <SwitchRow
+          t={t}
+          state={state}
+          name="enabled"
+          label={t("enabled")}
+          hint={t("enabledHint")}
+          checked={state.enabled}
+          disabled={disabled}
+          onChange={onToggleEnabled}
+        />
+      </Card>
+    );
+  }
+  const dot = eff.enabled ? "done" : "warning";
+  const endpoint = eff.serverMode === "daemon" ? `127.0.0.1:${eff.apiPort}` : eff.apiUrl;
+  const line = `${eff.enabled ? t("statusOn") : t("statusOff")} · ${t(`serverMode.${eff.serverMode}`)}${
+    endpoint ? ` · ${endpoint}` : ""
+  }${eff.bankId ? ` · ${t("bank")} ${eff.bankId}` : ""}`;
   return (
     <Card>
-      <div style={statusHeadStyle}>
+      <div style={statusHeadStyle} data-status-state="ready">
         <StateDot state={dot} />
         <span style={statusTitleStyle} role="status">
           {line}
         </span>
       </div>
-      {eff === undefined ? (
-        <p style={{ ...hintStyle, margin: "4px 0 8px" }}>{t("statusUnreadableHint")}</p>
-      ) : (
-        <>
-          <p style={{ ...hintStyle, margin: "4px 0 10px" }}>
-            {eff.source === "file" ? t("effectiveFromFile") : t("effectiveFromPage")}
-          </p>
-          <div style={effectiveGridStyle}>
-            <EffectiveRow label={t("autoInject")} value={t(`autoInject.${eff.autoInject}`)} />
-            <EffectiveRow
-              label={t("autoInjectEveryTurn")}
-              value={eff.autoInjectEveryTurn ? t("switchOn") : t("switchOff")}
-            />
-            <EffectiveRow label={t("injectTimeoutMs")} value={`${eff.injectTimeoutMs} ms`} />
-            <EffectiveRow label={t("retainSessions")} value={eff.retainSessions ? t("switchOn") : t("switchOff")} />
-          </div>
-        </>
-      )}
-      {state.savedAt === undefined ? null : (
-        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-success-primary)", margin: "6px 0 2px" }} role="status">
-          {t("savedNote")}
-        </p>
-      )}
+      <p style={{ ...hintStyle, margin: "4px 0 10px" }}>
+        {eff.source === "page"
+          ? t("effectiveFromPage")
+          : state.ownedFields.length > 0
+            ? t("effectiveMixed")
+            : t("effectiveFromFile")}
+      </p>
+      <div style={effectiveGridStyle}>
+        <EffectiveRow label={t("autoInject")} value={t(`autoInject.${eff.autoInject}`)} />
+        <EffectiveRow
+          label={t("autoInjectEveryTurn")}
+          value={eff.autoInjectEveryTurn ? t("switchOn") : t("switchOff")}
+        />
+        <EffectiveRow
+          label={t("injectTimeoutMs")}
+          value={state.unknownEffective.includes("injectTimeoutMs") ? t("unknownValue") : `${eff.injectTimeoutMs} ms`}
+        />
+        <EffectiveRow label={t("retainSessions")} value={eff.retainSessions ? t("switchOn") : t("switchOff")} />
+      </div>
+      <SwitchRow
+        t={t}
+        state={state}
+        name="enabled"
+        label={t("enabled")}
+        hint={t("enabledHint")}
+        checked={state.enabled}
+        disabled={disabled}
+        onChange={onToggleEnabled}
+      />
     </Card>
   );
 }
 
-/** "You are about to point memory somewhere else" — the confirmation, inline in the section. */
+/**
+ * "You are about to point memory somewhere else" — the confirmation, inline in the section.
+ *
+ * It is a real dialog contract, not a styled paragraph: `role="alertdialog"` with `aria-modal`, the
+ * Apply button takes focus when it opens, Escape cancels, and focus returns to where the user was
+ * when it closes (G-28). The copy names the field, so a template rename does not read as a bank move.
+ */
 function ConfirmMove({
   t,
   pending,
@@ -946,9 +1137,35 @@ function ConfirmMove({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const subject = pending.field === "bankId" ? t("confirmBank") : pending.field === "apiUrl" ? t("confirmServer") : t("confirmMode");
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const previous = typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null);
+    // The Apply button is the first control in the dialog, so focusing the box's first button both
+    // lands the user on the affirmative action and keeps the trap inside the card.
+    (boxRef.current?.querySelector?.("button") as HTMLElement | null | undefined)?.focus?.();
+    const onKey = (event: { key?: string; preventDefault?: () => void }) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault?.();
+      onCancel();
+    };
+    if (typeof document !== "undefined") document.addEventListener?.("keydown", onKey);
+    return () => {
+      if (typeof document !== "undefined") document.removeEventListener?.("keydown", onKey);
+      previous?.focus?.();
+    };
+  }, [onCancel]);
+  const subject =
+    pending.field === "bankId"
+      ? t("confirmBank")
+      : pending.field === "apiUrl"
+        ? t("confirmServer")
+        : pending.field === "bankIdTemplate"
+          ? t("confirmTemplate")
+          : pending.field === "optInOnly"
+            ? t("confirmOptIn")
+            : t("confirmMode");
   return (
-    <div style={confirmStyle} role="alertdialog" aria-label={subject}>
+    <div ref={boxRef} style={confirmStyle} role="alertdialog" aria-modal="true" aria-label={subject} data-confirm={pending.field} tabIndex={-1}>
       <p style={{ ...labelStyle, margin: 0 }}>{subject}</p>
       <p style={{ ...hintStyle, margin: "4px 0 8px" }}>
         {t("confirmFrom")} <code style={effectiveValueStyle}>{pending.from || "—"}</code> →{" "}
@@ -966,56 +1183,114 @@ function ConfirmMove({
   );
 }
 
-/** The page body. */
+/** The save/blocked/adoption lines, at the bottom of the page next to the form's own footer. */
+function SaveFeedback({ t, state }: { t: Translate; state: CardState }) {
+  const blocked =
+    state.saveBlocked === "pending"
+      ? t("saveBlockedPending")
+      : state.saveBlocked === "invalid"
+        ? t("saveBlockedInvalid")
+        : state.saveBlocked === "readonly"
+          ? t("readOnly")
+          : state.saveBlocked === "endpoint"
+            ? t("saveBlockedEndpoint")
+            : undefined;
+  return (
+    <div data-save-feedback="true" aria-live="polite">
+      {blocked === undefined ? null : (
+        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-warn-primary)", margin: "8px 0 0" }} data-save-blocked={state.saveBlocked}>
+          {blocked}
+        </p>
+      )}
+      {state.saveNote === "no-change" ? (
+        <p style={hintStyle} data-save-note="no-change">
+          {t("noChanges")}
+        </p>
+      ) : null}
+      {state.saveNote === "saved" ? (
+        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-success-primary)" }} data-save-note="saved">
+          {t("savedNote")}
+        </p>
+      ) : null}
+      {state.adoptedNow ? (
+        <p style={{ ...hintStyle, margin: "4px 0 0" }} data-adopted-note="true">
+          {t("adoptedNote")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function HindsightSection(props: SectionProps) {
   const { t } = props;
   const state = props.useHindsightCard((snapshot) => snapshot);
-  // A draft is explicit here (Save/Cancel), so leaving the whole page with unsaved changes asks
-  // first. The Settings DIALOG is the host's and closable without a hook we own; that path shows
-  // the dirty bar instead, and the limitation is recorded in DESIGN.md.
-  useEffect(() => {
-    if (!state.dirty) return undefined;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [state.dirty]);
+  // The unsaved-draft guard deliberately lives in the plugin entrypoint (`index.tsx`), not here:
+  // the host's Settings dialog unmounts this section on every close path, so an effect here would
+  // drop the guard exactly while the controller still holds the draft. See `watchDirty`.
   const disabled = !state.writable || state.saving;
   const daemon = state.serverMode === "daemon";
   const eff = state.effective;
+  const effRecord = eff as unknown as Record<string, unknown> | undefined;
   const tokenLabel = state.apiTokenKnown
     ? state.apiTokenConfigured
       ? t("apiTokenSet")
       : t("apiTokenUnset")
     : t("apiTokenUnknown");
-  /** One value field; the copy is keyed off the settings field name. */
-  const valueField = (id: string, name: ValueFieldName, value: FieldState, numeric = false) => (
-    <SettingsValueField
-      id={`hindsight-${id}`}
-      label={t(name)}
-      hint={t(`${name}Hint`)}
-      // The field is empty until this page saves a value. Showing the value IN FORCE as the
-      // placeholder is what keeps "empty" from reading as "unset": the shared config file supplies
-      // it, and the field only carries an override.
-      placeholder={
-        value.text === "" ? String((eff as unknown as Record<string, unknown> | undefined)?.[name] ?? "") : undefined
-      }
-      overriddenLabel={t("overridden")}
-      resetLabel={t("reset")}
-      invalidLabel={t("invalidNumber")}
-      disabled={disabled}
-      numeric={numeric}
-      {...value}
-      onEdit={(text: string) => {
-        props.edit(name, text);
-      }}
-      onReset={() => {
-        props.resetField(name);
-      }}
-    />
-  );
+  /** One value field: the host control, then the chip/helper/preview that explain it. */
+  const valueField = (id: string, name: ValueFieldName, value: FieldState, numeric = false) => {
+    const factoryText =
+      formatFieldValue(t, name, (state.factoryDefaults as Record<string, unknown>)[name]) || t("emptyValue");
+    const inForceText = formatFieldValue(t, name, effRecord?.[name]) || t("emptyValue");
+    const origin = fieldOriginOf(state, name, value.text);
+    const reset = state.factoryResets.includes(name);
+    const invalid = value.invalid || state.invalidFields.includes(name);
+    return (
+      <div data-value-field={name} key={name} {...describedCarrier(`hindsight-${name}-note`)}>
+        <SettingsValueField
+          id={`hindsight-${id}`}
+          label={t(name)}
+          hint={t(`${name}Hint`)}
+          // Never the value in force: a placeholder that carried it made an empty field look filled
+          // and a reset field look inherited (G-02).
+          placeholder=""
+          overriddenLabel={t("overridden")}
+          resetLabel={`${t("resetToDefault")} (${factoryText})`}
+          invalidLabel={t("invalidNumber")}
+          disabled={disabled}
+          numeric={numeric}
+          // Only the id this page renders: the host owns the hint element's id, and pointing at a
+          // missing id silences the description instead of adding one.
+          aria-describedby={`hindsight-${name}-note`}
+          {...value}
+          invalid={invalid}
+          aria-invalid={invalid ? true : undefined}
+          onEdit={(text: string) => {
+            props.edit(name, text);
+          }}
+          onReset={() => {
+            props.resetField(name);
+          }}
+        />
+        <FieldNote
+          t={t}
+          state={state}
+          name={name}
+          origin={origin}
+          inForce={formatFieldValue(t, name, value.text) || t("emptyValue")}
+        />
+        {reset && inForceText !== factoryText ? (
+          <p style={{ ...hintStyle, margin: "0 0 6px" }} data-reset-preview={name}>
+            {`${t("willChange")}: ${inForceText} → ${factoryText}`}
+          </p>
+        ) : null}
+        {invalid ? (
+          <p style={{ ...hintStyle, color: "var(--dsw-alias-label-error)", margin: "0 0 6px" }} role="alert">
+            {t(`invalid.${name}`)}
+          </p>
+        ) : null}
+      </div>
+    );
+  };
   return (
     <SettingsForm
       labels={{
@@ -1029,260 +1304,373 @@ export function HindsightSection(props: SectionProps) {
       onSave={props.save}
       onDiscard={props.discard}
     >
-      <h2 style={titleStyle}>{t("title")}</h2>
-      <p style={introStyle}>{t("description")}</p>
+      {/* One column, 720px: the host panel's own width is ~564px of content, and DESIGN promises the
+          same page at 375px. The rules below are the only media queries this plugin ships. */}
+      <style>
+        {"[data-hindsight-page]{max-width:720px;width:100%}" +
+          "@media (max-width:640px){[data-hindsight-page] [data-switch-row],[data-hindsight-page] [data-select-row]{flex-direction:column;align-items:stretch;gap:8px}[data-hindsight-page] [data-switch-row] button{min-height:44px}}"}
+      </style>
+      <div style={pageStyle} data-hindsight-page="true">
+        <h2 style={titleStyle}>{t("title")}</h2>
+        <p style={introStyle}>{t("description")}</p>
 
-      <StatusCard t={t} state={state} />
-
-      <Card title={t("connection")}>
-        <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("connectionHint")}</p>
-        <SelectRow
-          id="hindsight-server-mode"
-          label={t("serverMode")}
-          hint={t("serverModeHint")}
-          value={state.serverMode}
-          options={SERVER_MODE_OPTIONS}
-          optionLabel={(option) => t(`serverMode.${option}`)}
-          disabled={disabled}
-          onChange={(next) => {
-            props.requestStage("serverMode", next);
-          }}
-        />
-        {state.pending?.field === "serverMode" ? (
-          <ConfirmMove
-            t={t}
-            pending={state.pending}
-            onConfirm={props.confirmPending}
-            onCancel={props.cancelPending}
-          />
-        ) : null}
-        {daemon ? null : valueField("api-url", "apiUrl", state.apiUrl)}
-        {state.pending?.field === "apiUrl" ? (
-          <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
-        ) : null}
-        {valueField("bank-id", "bankId", state.bankId)}
-        {state.pending?.field === "bankId" ? (
-          <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
-        ) : null}
-        <p style={{ ...hintStyle, margin: "2px 0 4px" }}>{t("sharedBankHint")}</p>
-        {eff === undefined ? null : (
-          <p style={{ ...hintStyle, margin: "0 0 10px" }}>
-            {t("inForceNow")}{" "}
-            <code style={effectiveValueStyle}>
-              {eff.serverMode === "daemon" ? `daemon · 127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
-            </code>
-            {" · "}
-            <code style={effectiveValueStyle}>{eff.bankId || t("bankPerRepo")}</code>
+        {state.draftRestored ? (
+          <p style={noticeStyle} data-draft-banner="restored">
+            {t("draftRestored")}
           </p>
-        )}
-      </Card>
+        ) : null}
 
-      <Card title={t("automatic")}>
-        <SelectRow
-          id="hindsight-auto-inject"
-          label={t("autoInject")}
-          hint={t("autoInjectHint")}
-          value={state.autoInject}
-          options={AUTO_INJECT_OPTIONS}
-          optionLabel={(option) => t(`autoInject.${option}`)}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("autoInject", next);
-          }}
-        />
-        <SwitchRow
-          label={t("autoInjectEveryTurn")}
-          hint={t("autoInjectEveryTurnHint")}
-          checked={state.autoInjectEveryTurn}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("autoInjectEveryTurn", next);
-          }}
-        />
-        {valueField("inject-timeout", "injectTimeoutMs", state.injectTimeoutMs, true)}
-        <SwitchRow
-          label={t("retainSessions")}
-          hint={t("retainSessionsHint")}
-          checked={state.retainSessions}
-          disabled={disabled}
-          onChange={(next) => {
-            props.stage("retainSessions", next);
-          }}
-        />
-      </Card>
-
-      {daemon ? (
-        <Card title={t("daemonLlm")}>
-          <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("daemonLlmHint")}</p>
-          <SelectRow
-            id="hindsight-llm-choice"
-            label={t("llmChoice")}
-            hint={
-              state.llmChoiceStale
-                ? t("llmChoiceStaleHint")
-                : state.llmChoices.length === 0
-                  ? t("llmChoiceNone")
-                  : t("llmChoiceHint")
-            }
-            value={state.llmChoice}
-            options={[
-              "",
-              ...state.llmChoices.map((choice) => llmChoiceKey(choice)),
-              ...(state.llmChoice && !state.llmChoices.some((choice) => llmChoiceKey(choice) === state.llmChoice)
-                ? [state.llmChoice]
-                : []),
-            ]}
-            optionLabel={(option) =>
-              option === ""
-                ? t("llmChoiceFollow")
-                : `${state.llmChoices.find((choice) => llmChoiceKey(choice) === option)?.route ?? option.split("::")[0] ?? option} · ${option.split("::")[1] ?? ""}`
-            }
-            disabled={disabled}
-            onChange={(next) => {
-              props.stage("llmChoice", next);
-            }}
-          />
-        </Card>
-      ) : null}
-
-      <details style={advancedStyle}>
-        <summary style={advancedSummaryStyle}>{t("advancedSettings")}</summary>
-        <p style={{ ...hintStyle, margin: "0 0 12px" }}>{t("advancedSettingsHint")}</p>
-        <Card>
-          {daemon ? valueField("uv-dir", "uvDir", state.uvDir) : null}
-          {daemon ? valueField("api-port", "apiPort", state.apiPort, true) : null}
-          {valueField("bank-template", "bankIdTemplate", state.bankIdTemplate)}
-          <SwitchRow
-            label={t("compactionAware")}
-            hint={t("compactionAwareHint")}
-            checked={state.compactionAware}
-            disabled={disabled}
-            onChange={(next) => {
-              props.stage("compactionAware", next);
-            }}
-          />
-          <SelectRow
-            id="hindsight-rehydrate-mode"
-            label={t("rehydrateMode")}
-            hint={t("rehydrateModeHint")}
-            value={state.rehydrateMode}
-            options={REHYDRATE_OPTIONS}
-            optionLabel={(option) => t(`rehydrateMode.${option}`)}
-            disabled={disabled}
-            onChange={(next) => {
-              props.stage("rehydrateMode", next);
-            }}
-          />
-          <SwitchRow
-            label={t("autoSeed")}
-            hint={t("autoSeedHint")}
-            checked={state.autoSeed}
-            disabled={disabled}
-            onChange={(next) => {
-              props.stage("autoSeed", next);
-            }}
-          />
-          <SwitchRow
-            label={t("codeFactEnabled")}
-            hint={t("codeFactEnabledHint")}
-            checked={state.codeFactEnabled}
-            disabled={disabled}
-            onChange={(next) => {
-              props.stage("codeFactEnabled", next);
-            }}
-          />
-          <SwitchRow
-            label={t("optInOnly")}
-            hint={t("optInOnlyHint")}
-            checked={state.optInOnly}
-            disabled={disabled}
-            onChange={(next) => {
-              props.stage("optInOnly", next);
-            }}
-          />
-          <SelectRow
-            id="hindsight-log-level"
-            label={t("logLevel")}
-            hint={t("logLevelHint")}
-            value={state.logLevel}
-            options={LOG_LEVEL_OPTIONS}
-            optionLabel={(option) => t(`logLevel.${option}`)}
-            disabled={disabled}
-            onChange={(next) => {
-              props.stage("logLevel", next);
-            }}
-          />
-          <SettingsSecretField
-            id="hindsight-api-token"
-            label={t("apiToken")}
-            hint={t("apiTokenHint")}
-            disabled={disabled}
-            text={state.apiToken.text}
-            configured={state.apiTokenConfigured}
-            stateLabel={tokenLabel}
-            onEdit={(text) => {
-              props.edit(SECRET_FIELD, text);
-            }}
-          />
-        </Card>
-      </details>
-
-      <details style={advancedStyle}>
-        <summary style={advancedSummaryStyle}>{t("diagnostics")}</summary>
-        <p style={{ ...hintStyle, margin: "0 0 12px" }}>{t("diagnosticsHint")}</p>
-        <Card
-          title={t("reachability")}
-          action={
-            <Button variant="outline" size="sm" disabled={disabled || state.check.status === "checking"} onClick={props.checkEndpoint}>
-              {state.check.status === "checking" ? t("checking") : t("checkNow")}
-            </Button>
-          }
-        >
-          <p style={{ ...hintStyle, margin: "2px 0 6px" }} role="status">
-            {state.check.status === "idle"
-              ? t("checkIdle")
-              : state.check.status === "checking"
-                ? t("checking")
-                : state.check.status === "ok"
-                  ? t("checkOk")
-                  : `${t("checkFailed")} — ${state.check.error ?? ""}`}
-            {state.check.at === undefined ? "" : ` · ${stamp(new Date(state.check.at).toISOString())}`}
-          </p>
-        </Card>
-        <LibrariesCard
-          t={t}
-          state={state.libraries}
-          onRefresh={props.refreshLibraries}
-          onAskRemove={props.askRemove}
-          onCancelRemove={props.cancelRemove}
-          onConfirmRemove={props.confirmRemove}
-        />
-      </details>
-
-      {daemon ? (
-        <SetupCard
+        <StatusCard
           t={t}
           state={state}
-          daemon={daemon}
           disabled={disabled}
-          onRun={props.runSetup}
           onToggleEnabled={(next) => {
             props.stage("enabled", next);
           }}
+          onRetry={props.retryEffective}
         />
-      ) : eff === undefined ? null : (
-        <Card>
-          <SwitchRow
-            label={t("enabled")}
-            hint={t("enabledHint")}
-            checked={state.enabled}
+
+        <Card title={t("connection")}>
+          <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("connectionHint")}</p>
+          <SelectRow
+            t={t}
+            state={state}
+            id="hindsight-server-mode"
+            name="serverMode"
+            label={t("serverMode")}
+            hint={t("serverModeHint")}
+            value={state.serverMode}
+            options={SERVER_MODE_OPTIONS}
+            optionLabel={(option) => t(`serverMode.${option}`)}
             disabled={disabled}
             onChange={(next) => {
-              props.stage("enabled", next);
+              props.requestStage("serverMode", next);
+            }}
+          />
+          {state.pending?.field === "serverMode" ? (
+            <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
+          ) : null}
+          {daemon ? null : valueField("api-url", "apiUrl", state.apiUrl)}
+          {state.pending?.field === "apiUrl" ? (
+            <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
+          ) : null}
+          {valueField("bank-id", "bankId", state.bankId)}
+          {state.pending?.field === "bankId" ? (
+            <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
+          ) : null}
+          <p style={{ ...hintStyle, margin: "2px 0 4px" }}>{t("sharedBankHint")}</p>
+          {eff?.bankId && state.bankId.text === "" ? (
+            // The page value is blank and the file supplies the bank: say what clearing the page
+            // does, instead of the old "switches to one bank per repository" promise (G-17).
+            <p style={{ ...hintStyle, margin: "0 0 10px" }} data-shared-bank-note="true">
+              {t("clearedKeepsShared", { value: eff.bankId })}
+            </p>
+          ) : null}
+          {eff === undefined ? null : (
+            <p style={{ ...hintStyle, margin: "0 0 10px" }}>
+              {t("inForceNow")}{" "}
+              <code style={effectiveValueStyle}>
+                {eff.serverMode === "daemon" ? `daemon · 127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
+              </code>
+              {" · "}
+              <code style={effectiveValueStyle}>{eff.bankId || t("bankPerRepo")}</code>
+            </p>
+          )}
+        </Card>
+
+        <Card title={t("automatic")}>
+          <SelectRow
+            t={t}
+            state={state}
+            id="hindsight-auto-inject"
+            name="autoInject"
+            label={t("autoInject")}
+            hint={t("autoInjectHint")}
+            value={state.autoInject}
+            options={AUTO_INJECT_OPTIONS}
+            optionLabel={(option) => t(`autoInject.${option}`)}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("autoInject", next);
+            }}
+            onReset={() => {
+              props.resetStagedField("autoInject");
+            }}
+          />
+          <SwitchRow
+            t={t}
+            state={state}
+            name="autoInjectEveryTurn"
+            label={t("autoInjectEveryTurn")}
+            hint={t("autoInjectEveryTurnHint")}
+            checked={state.autoInjectEveryTurn}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("autoInjectEveryTurn", next);
+            }}
+            onReset={() => {
+              props.resetStagedField("autoInjectEveryTurn");
+            }}
+          />
+          {valueField("inject-timeout", "injectTimeoutMs", state.injectTimeoutMs, true)}
+          <SwitchRow
+            t={t}
+            state={state}
+            name="retainSessions"
+            label={t("retainSessions")}
+            hint={t("retainSessionsHint")}
+            checked={state.retainSessions}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("retainSessions", next);
+            }}
+            onReset={() => {
+              props.resetStagedField("retainSessions");
             }}
           />
         </Card>
-      )}
+
+        {daemon ? (
+          <Card title={t("daemonLlm")}>
+            <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("daemonLlmHint")}</p>
+            <SelectRow
+              t={t}
+              state={state}
+              id="hindsight-llm-choice"
+              name="llmChoice"
+              label={t("llmChoice")}
+              hint={
+                state.llmChoiceStale
+                  ? t("llmChoiceStaleHint")
+                  : state.llmChoices.length === 0
+                    ? t("llmChoiceNone")
+                    : t("llmChoiceHint")
+              }
+              value={state.llmChoice}
+              options={[
+                "",
+                ...state.llmChoices.map((choice) => llmChoiceKey(choice)),
+                ...(state.llmChoice && !state.llmChoices.some((choice) => llmChoiceKey(choice) === state.llmChoice)
+                  ? [state.llmChoice]
+                  : []),
+              ]}
+              optionLabel={(option) =>
+                option === ""
+                  ? t("llmChoiceFollow")
+                  : `${state.llmChoices.find((choice) => llmChoiceKey(choice) === option)?.route ?? option.split("::")[0] ?? option} · ${option.split("::")[1] ?? ""}`
+              }
+              disabled={disabled}
+              onChange={(next) => {
+                props.stage("llmChoice", next);
+              }}
+              onReset={() => {
+                props.resetStagedField("llmChoice");
+              }}
+            />
+          </Card>
+        ) : null}
+
+        <details style={advancedStyle}>
+          <summary style={advancedSummaryStyle}>{t("advancedSettings")}</summary>
+          <p style={{ ...hintStyle, margin: "0 0 12px" }}>{t("advancedSettingsHint")}</p>
+          <Card>
+            {daemon
+              ? valueField("uv-dir", "uvDir", state.uvDir)
+              : null}
+            {daemon ? (
+              <p style={{ ...hintStyle, margin: "-2px 0 8px" }} data-uv-resolved="false">
+                {t("uvDirNotResolved")}
+              </p>
+            ) : null}
+            {daemon ? valueField("api-port", "apiPort", state.apiPort, true) : null}
+            {valueField("bank-template", "bankIdTemplate", state.bankIdTemplate)}
+            {state.pending?.field === "bankIdTemplate" ? (
+              <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
+            ) : null}
+            <SwitchRow
+              t={t}
+              state={state}
+              name="compactionAware"
+              label={t("compactionAware")}
+              hint={t("compactionAwareHint")}
+              checked={state.compactionAware}
+              disabled={disabled}
+              onChange={(next) => {
+                props.stage("compactionAware", next);
+              }}
+              onReset={() => {
+                props.resetStagedField("compactionAware");
+              }}
+            />
+            <SelectRow
+              t={t}
+              state={state}
+              id="hindsight-rehydrate-mode"
+              name="rehydrateMode"
+              label={t("rehydrateMode")}
+              hint={t("rehydrateModeHint")}
+              value={state.rehydrateMode}
+              options={REHYDRATE_OPTIONS}
+              optionLabel={(option) => t(`rehydrateMode.${option}`)}
+              disabled={disabled}
+              onChange={(next) => {
+                props.stage("rehydrateMode", next);
+              }}
+              onReset={() => {
+                props.resetStagedField("rehydrateMode");
+              }}
+            />
+            <SwitchRow
+              t={t}
+              state={state}
+              name="autoSeed"
+              label={t("autoSeed")}
+              hint={t("autoSeedHint")}
+              checked={state.autoSeed}
+              disabled={disabled}
+              onChange={(next) => {
+                props.stage("autoSeed", next);
+              }}
+              onReset={() => {
+                props.resetStagedField("autoSeed");
+              }}
+            />
+            <SwitchRow
+              t={t}
+              state={state}
+              name="codeFactEnabled"
+              label={t("codeFactEnabled")}
+              hint={t("codeFactEnabledHint")}
+              checked={state.codeFactEnabled}
+              disabled={disabled}
+              onChange={(next) => {
+                props.stage("codeFactEnabled", next);
+              }}
+              onReset={() => {
+                props.resetStagedField("codeFactEnabled");
+              }}
+            />
+            <SwitchRow
+              t={t}
+              state={state}
+              name="optInOnly"
+              label={t("optInOnly")}
+              hint={t("optInOnlyHint")}
+              checked={state.optInOnly}
+              disabled={disabled}
+              onChange={(next) => {
+                props.stage("optInOnly", next);
+              }}
+              onReset={() => {
+                props.resetStagedField("optInOnly");
+              }}
+            />
+            {state.pending?.field === "optInOnly" ? (
+              <ConfirmMove t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
+            ) : null}
+            <SelectRow
+              t={t}
+              state={state}
+              id="hindsight-log-level"
+              name="logLevel"
+              label={t("logLevel")}
+              hint={t("logLevelHint")}
+              value={state.logLevel}
+              options={LOG_LEVEL_OPTIONS}
+              optionLabel={(option) => t(`logLevel.${option}`)}
+              disabled={disabled}
+              onChange={(next) => {
+                props.stage("logLevel", next);
+              }}
+              onReset={() => {
+                props.resetStagedField("logLevel");
+              }}
+            />
+            {/* The visible hint is the primitive's own paragraph, so the id rides on a span inside
+                it: pointing a description at a paragraph this page does not render was the bug
+                (`hindsight-apiToken-hint` named nothing). The carrier is a group, unnamed for the
+                same reason as a value field, and it may only ever point at the hint — a text input's
+                text alternative is its value. */}
+            <div {...describedCarrier("hindsight-apiToken-hint")}>
+              <SettingsSecretField
+                id="hindsight-api-token"
+                label={t("apiToken")}
+                hint={<span id="hindsight-apiToken-hint">{t("apiTokenHint")}</span>}
+                disabled={disabled}
+                text={state.apiToken.text}
+                configured={state.apiTokenConfigured}
+                stateLabel={tokenLabel}
+                onEdit={(text) => {
+                  props.edit(SECRET_FIELD, text);
+                }}
+              />
+            </div>
+            {state.apiTokenConfigured ? (
+              <div style={{ padding: "0 0 10px" }}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled || state.tokenRemovalPending}
+                  onClick={() => {
+                    props.removeToken();
+                  }}
+                >
+                  {t("removeToken")}
+                </Button>
+              </div>
+            ) : null}
+          </Card>
+        </details>
+
+        <details style={advancedStyle}>
+          <summary style={advancedSummaryStyle}>{t("diagnostics")}</summary>
+          <p style={{ ...hintStyle, margin: "0 0 12px" }}>{t("diagnosticsHint")}</p>
+          <Card
+            title={t("reachability")}
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={disabled || state.check.status === "checking"}
+                onClick={props.checkEndpoint}
+              >
+                {state.check.status === "checking" ? t("checking") : t("checkNow")}
+              </Button>
+            }
+          >
+            <p style={{ ...hintStyle, margin: "2px 0 6px" }} aria-live="polite">
+              {state.check.status === "idle"
+                ? t("checkIdle")
+                : state.check.status === "checking"
+                  ? t("checking")
+                  : state.check.status === "ok"
+                    ? t("checkOk")
+                    : `${t("checkFailed")} — ${state.check.error ?? ""}`}
+              {state.check.at === undefined ? "" : ` · ${stamp(new Date(state.check.at).toISOString())}`}
+            </p>
+          </Card>
+          <LibrariesCard
+            t={t}
+            state={state.libraries}
+            onRefresh={props.refreshLibraries}
+            onAskRemove={props.askRemove}
+            onCancelRemove={props.cancelRemove}
+            onConfirmRemove={props.confirmRemove}
+          />
+        </details>
+
+        {daemon ? (
+          <SetupCard
+            t={t}
+            state={state}
+            daemon={daemon}
+            disabled={disabled}
+            onRun={props.runSetup}
+          />
+        ) : null}
+
+        <SaveFeedback t={t} state={state} />
+      </div>
     </SettingsForm>
   );
 }

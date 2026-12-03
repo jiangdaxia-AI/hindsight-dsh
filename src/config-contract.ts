@@ -56,6 +56,13 @@ export interface EffectiveConfig {
 /** The answer the route returns. */
 export interface EffectiveConfigPayload extends EffectiveConfig {
   ok: true;
+  /**
+   * Keys the payload did not carry.
+   *
+   * "No key" and "0"/"off" are different facts, and rendering the second for the first is how a
+   * page claims a value the runtime never resolved (G-21). The page names these as unknown instead.
+   */
+  missing?: string[];
 }
 
 /** The GET's failure, which the page treats as "keep showing the document". */
@@ -84,8 +91,28 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   if (raw.ok !== true) return undefined;
   const text = (key: string): string => (typeof raw[key] === "string" ? (raw[key] as string) : "");
   const bool = (key: string): boolean => raw[key] === true;
+  const known = (key: string): boolean => raw[key] !== undefined && raw[key] !== null;
+  const missing = [
+    "serverMode",
+    "enabled",
+    "apiUrl",
+    "bankId",
+    "bankIdTemplate",
+    "autoInject",
+    "autoInjectEveryTurn",
+    "injectTimeoutMs",
+    "retainSessions",
+    "compactionAware",
+    "autoSeed",
+    "optInOnly",
+    "codeFactEnabled",
+    "rehydrateMode",
+    "logLevel",
+    "apiPort",
+  ].filter((key) => !known(key));
   return {
     ok: true,
+    missing,
     source: raw.source === "page" ? "page" : "file",
     serverMode: text("serverMode") || "daemon",
     enabled: raw.enabled !== false,

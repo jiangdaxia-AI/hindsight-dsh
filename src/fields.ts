@@ -29,15 +29,25 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
 /** Every value the settings page can write, as the page and the host schema both see it. */
 export interface DshSettings {
   /**
-   * Whether the user has ever SAVED this page.
+   * Whether an OLDER build of this page saved the whole page at once.
    *
-   * The overrides layer outranks `~/.hindsight/coding-agent.json`, so a page that projected its
-   * defaults unconditionally would override the file of a user who installed the plugin and never
-   * opened the settings. Until this marker is set, `toRuntimeConfig` projects nothing and the file
-   * is the single source of truth; the first save adopts the page as the authoritative surface for
-   * every field it renders.
+   * Kept for documents written before per-field ownership: such a document is read as a layer that
+   * supplies every field it carries, which is what the old projection did. Nothing writes `true`
+   * here any more — one Save is not consent for the fields the user did not touch (G-11); the page
+   * names exactly what it supplies in `ownedFields`.
    */
   adopted: boolean;
+  /**
+   * The settings this page supplies, as a JSON array of runtime keys (see {@link RUNTIME_KEYS}).
+   *
+   * Why it exists: the Loader resolves every schema default into the config the host half reads, so
+   * a field's presence cannot tell a value the user chose from one the schema filled in. Without
+   * that distinction, either every untouched field is pinned on the first save, or (if the page
+   * merely stops writing `adopted`) a saved field never takes effect. This manifest is the
+   * per-field consent: `toRuntimeConfig` projects exactly these keys and leaves the rest to the
+   * shared config file. It is written by the page, never rendered, and not a preference.
+   */
+  ownedFields: string;
   enabled: boolean;
   serverMode: ServerMode;
   apiUrl: string;
@@ -112,6 +122,7 @@ export interface DshSettings {
  */
 export const DEFAULT_SETTINGS: DshSettings = {
   adopted: false,
+  ownedFields: "",
   enabled: true,
   serverMode: "daemon",
   apiUrl: "",
@@ -135,6 +146,14 @@ export const DEFAULT_SETTINGS: DshSettings = {
   optInOnly: false,
   logLevel: "info",
 };
+
+/** Hard bounds next to the schema, so the page can refuse a value before it is written. */
+export const FIELD_LIMITS = {
+  /** A listening port: an integer in the TCP range. */
+  apiPort: { min: 1, max: 65_535, integer: true },
+  /** The schema's own floor (`settings.ts`): below it every retrieval would time out. */
+  injectTimeoutMs: { min: 500, max: Number.MAX_SAFE_INTEGER, integer: false },
+} as const;
 
 /** Fields the page reads and writes as free text. */
 export const TEXT_FIELDS = ["apiUrl", "uvDir", "bankId", "bankIdTemplate"] as const;
@@ -192,4 +211,69 @@ export function parseLlmChoice(value: string | undefined): { route: string; mode
   const route = raw.slice(0, split);
   const model = raw.slice(split + 2);
   return { route, ...(model ? { model } : {}) };
+}
+
+/**
+ * The setting keys the runtime's overrides layer can carry (see `toRuntimeConfig`).
+ *
+ * Exactly the fields where "the page supplies this" changes what a session uses. Deliberately not
+ * here: `adopted`/`ownedFields` (markers, not values), `uvDir`/`llmChoice`/`modelChoices` (read by
+ * the host half, not forwarded to the memory runtime), and `setupRequest`/`setupStatus` (a request
+ * and its answer). `bankId`, `apiUrl` and `apiToken` ARE here: a non-blank value the user saved has
+ * to reach the runtime, so it is owned like any other — a blank one is omitted by the projection
+ * rather than written as "".
+ */
+export const RUNTIME_KEYS = [
+  "enabled",
+  "serverMode",
+  "apiUrl",
+  "apiToken",
+  "apiPort",
+  "bankId",
+  "bankIdTemplate",
+  "autoInject",
+  "autoInjectEveryTurn",
+  "injectTimeoutMs",
+  "retainSessions",
+  "compactionAware",
+  "rehydrateMode",
+  "codeFactEnabled",
+  "autoSeed",
+  "optInOnly",
+  "logLevel",
+] as const;
+export type RuntimeKey = (typeof RUNTIME_KEYS)[number];
+
+/** Whether a settings key is one the runtime layer can carry. */
+export function isRuntimeKey(key: string): key is RuntimeKey {
+  return (RUNTIME_KEYS as readonly string[]).includes(key);
+}
+
+/**
+ * Read an `ownedFields` manifest; anything unparsable is "the page supplies nothing".
+ *
+ * Entries are filtered to {@link RUNTIME_KEYS}: a manifest is a consent list, and a name the
+ * projection cannot carry is not consent to anything. Tolerant on purpose — the value crosses a
+ * settings document an older build or a hand edit may have shaped.
+ */
+export function parseOwnedFields(raw: unknown): Set<RuntimeKey> {
+  if (typeof raw !== "string" || raw.trim() === "") return new Set();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((key): key is RuntimeKey => typeof key === "string" && isRuntimeKey(key)));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Serialize a manifest: sorted, deduplicated, runtime keys only; `""` for "nothing".
+ *
+ * Sorted so two pages that saved the same fields produce the same bytes, and empty as `""` so a
+ * page that supplies nothing carries the schema's own default rather than `"[]"`.
+ */
+export function serializeOwnedFields(keys: Iterable<string>): string {
+  const kept = [...new Set(keys)].filter(isRuntimeKey).sort();
+  return kept.length === 0 ? "" : JSON.stringify(kept);
 }

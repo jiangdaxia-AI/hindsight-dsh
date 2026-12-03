@@ -143,4 +143,38 @@ describe("toRuntimeConfig", () => {
     // overrides layer — the file (and the runtime's own defaults below it) stay in force.
     expect(toRuntimeConfig(undefined)).toEqual({});
   });
+
+  it("projects only the settings the page names in its manifest, never the schema's fill", () => {
+    // The Loader resolves every schema default into the config this function receives, so presence
+    // cannot tell a value the user chose from one the schema filled in. The manifest is that
+    // distinction: without it, either the untouched defaults are pinned or a saved field is inert
+    // (G-11).
+    const raw = toRuntimeConfig({
+      ...DEFAULT_SETTINGS,
+      ownedFields: JSON.stringify(["injectTimeoutMs"]),
+      injectTimeoutMs: 7000,
+    });
+    expect(raw).toEqual({ injectTimeoutMs: 7000 });
+  });
+
+  it("keeps a document adopted by an older build a whole-page layer", () => {
+    // Backward compatibility with the documents the previous build wrote: `adopted: true` plus the
+    // fields it showed. Such a document must keep projecting its keys, not silently become inert.
+    expect(toRuntimeConfig({ ...DEFAULT_SETTINGS, adopted: true })).toMatchObject({
+      serverMode: "daemon",
+      autoInject: "reflect",
+      injectTimeoutMs: 7000,
+      retainSessions: true,
+    });
+  });
+
+  it("ignores manifest entries the projection cannot carry, and an unreadable manifest", () => {
+    const raw = toRuntimeConfig({
+      ...DEFAULT_SETTINGS,
+      ownedFields: JSON.stringify(["adopted", "setupRequest", "nonsense", "retainSessions"]),
+      retainSessions: false,
+    });
+    expect(raw).toEqual({ retainSessions: false });
+    expect(toRuntimeConfig({ ...DEFAULT_SETTINGS, ownedFields: "{not json" })).toEqual({});
+  });
 });

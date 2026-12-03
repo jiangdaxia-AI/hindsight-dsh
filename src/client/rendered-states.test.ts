@@ -1,0 +1,461 @@
+/**
+ * Every field STATE as a rendered tree.
+ *
+ * WHY THIS FILE EXISTS. `section.test.ts` proves the page draws and that the library card works; it
+ * does not prove the defaults contract is VISIBLE. The bug behind G-03/G-16/G-17 was not a wrong
+ * value in the controller — it was a page that never said which value was the factory default, which
+ * was the file's, and which one a Reset would write. A state that exists only in `CardState` is not
+ * a state the user can see.
+ *
+ * The walker is the same minimal one `section.test.ts` uses (React elements, no reconciler, a hook
+ * double), deliberately duplicated rather than shared: a test helper that mutates between suites is
+ * how a render test starts passing for the wrong reason.
+ */
+import { describe, expect, it, vi } from "vitest";
+import type { ReactElement, ReactNode } from "react";
+import { HindsightSection, type SectionProps } from "./HindsightSection";
+import type { CardState } from "./controller";
+import { DEFAULT_SETTINGS } from "../fields";
+import type { EffectiveConfigPayload } from "../config-contract";
+
+const hooks = vi.hoisted(() => {
+  const byType = new Map<unknown, unknown[]>();
+  const stack: Array<[unknown[], number]> = [];
+  let slots: unknown[] = [];
+  let cursor = 0;
+  return {
+    enter(type: unknown) {
+      stack.push([slots, cursor]);
+      slots = byType.get(type) ?? [];
+      byType.set(type, slots);
+      cursor = 0;
+    },
+    exit() {
+      const previous = stack.pop();
+      if (previous !== undefined) [slots, cursor] = previous;
+    },
+    reset() {
+      byType.clear();
+      stack.length = 0;
+      slots = [];
+      cursor = 0;
+    },
+    useState(initial: unknown) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = typeof initial === "function" ? (initial as () => unknown)() : initial;
+      return [slots[index], (next: unknown) => {
+        slots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(slots[index]) : next;
+      }];
+    },
+    useEffect(effect: () => void | (() => void)) {
+      cursor++;
+      effect();
+    },
+  };
+});
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    useLayoutEffect: hooks.useEffect,
+    // One render, so a fresh box per call is the same thing a reconciler would keep.
+    useRef: (initial: unknown) => ({ current: initial ?? null }),
+  };
+});
+
+interface Seen {
+  type: unknown;
+  props: Record<string, unknown>;
+}
+
+function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
+  const seen: Seen[] = [];
+  hooks.reset();
+  const walk = (node: ReactNode): string => {
+    if (node === null || node === undefined || typeof node === "boolean") return "";
+    if (Array.isArray(node)) return node.map(walk).join("");
+    if (typeof node !== "object") return String(node);
+    const { type, props } = node as ReactElement<Record<string, unknown>>;
+    if (typeof type === "function") {
+      hooks.enter(type);
+      let produced: ReactNode;
+      try {
+        produced = (type as (p: Record<string, unknown>) => ReactNode)(props ?? {});
+      } finally {
+        hooks.exit();
+      }
+      return walk(produced);
+    }
+    const { children, ...rest } = props ?? {};
+    seen.push({ type, props: props ?? {} });
+    const attributes = Object.entries(rest)
+      .filter(([key]) => key.startsWith("data-") || key === "aria-label" || key === "role" || key === "aria-modal" || key === "aria-describedby" || key === "aria-invalid" || key === "aria-busy")
+      .map(([key, value]) => ` ${key}="${String(value)}"`)
+      .join("");
+    return `<${String(type)}${attributes}>${walk(children as ReactNode)}</${String(type)}>`;
+  };
+  return { html: walk(element), seen };
+}
+
+const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}(${JSON.stringify(params)})` : key);
+
+const IN_FORCE: EffectiveConfigPayload = {
+  ok: true,
+  source: "file",
+  serverMode: "self-hosted",
+  enabled: true,
+  apiUrl: "http://127.0.0.1:8888",
+  bankId: "hermes-personal",
+  bankIdTemplate: "coding-agent::{gitProject}",
+  autoInject: "recall",
+  autoInjectEveryTurn: true,
+  injectTimeoutMs: 40000,
+  retainSessions: true,
+  compactionAware: true,
+  autoSeed: false,
+  optInOnly: false,
+  codeFactEnabled: false,
+  rehydrateMode: "handle",
+  logLevel: "info",
+  apiPort: 9077,
+};
+
+function cardState(overrides: Partial<CardState> = {}): CardState {
+  const field = () => ({ text: "", overridden: false, invalid: false });
+  return {
+    available: true,
+    writable: true,
+    dirty: false,
+    invalid: false,
+    saving: false,
+    failed: false,
+    serverMode: "self-hosted",
+    autoInject: "recall",
+    autoInjectEveryTurn: true,
+    injectTimeoutMs: field(),
+    effective: IN_FORCE,
+    factoryDefaults: { ...DEFAULT_SETTINGS },
+    factoryResets: [],
+    rehydrateMode: "handle",
+    logLevel: "info",
+    enabled: true,
+    retainSessions: true,
+    compactionAware: true,
+    codeFactEnabled: false,
+    autoSeed: true,
+    optInOnly: false,
+    apiUrl: field(),
+    apiPort: field(),
+    uvDir: field(),
+    bankId: field(),
+    bankIdTemplate: field(),
+    apiToken: field(),
+    llmChoice: "",
+    llmChoices: [],
+    llmChoiceStale: false,
+    check: { status: "idle", at: undefined, error: undefined },
+    pending: undefined,
+    savedAt: undefined,
+    saveNote: undefined,
+    saveBlocked: undefined,
+    invalidFields: [],
+    effectiveRead: "ready",
+    unknownEffective: [],
+    ownedFields: [],
+    draftRestored: false,
+    adoptedNow: false,
+    tokenRemovalPending: false,
+    setup: { at: Date.now(), phase: "ok", code: "ok", steps: [] },
+    setupPending: false,
+    setupUnanswered: false,
+    setupUnavailable: false,
+    setupStartedAt: undefined,
+    apiTokenConfigured: false,
+    apiTokenKnown: true,
+    libraries: {
+      status: "ready",
+      rows: [],
+      error: undefined,
+      endpoint: undefined,
+      hidden: 0,
+      confirming: undefined,
+      deleting: undefined,
+      removedLabel: undefined,
+    },
+    ...overrides,
+  };
+}
+
+function page(state: CardState) {
+  const props = {
+    t,
+    useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
+    edit: vi.fn(),
+    resetField: vi.fn(),
+    resetStagedField: vi.fn(),
+    removeToken: vi.fn(),
+    retryEffective: vi.fn(),
+    save: vi.fn(),
+    discard: vi.fn(),
+    stage: vi.fn(),
+    runSetup: vi.fn(),
+    requestStage: vi.fn(),
+    confirmPending: vi.fn(),
+    cancelPending: vi.fn(),
+    checkEndpoint: vi.fn(),
+    refreshLibraries: vi.fn(),
+    askRemove: vi.fn(),
+    cancelRemove: vi.fn(),
+    confirmRemove: vi.fn(),
+  } as unknown as SectionProps;
+  return { props, ...renderTree(HindsightSection(props)) };
+}
+
+/** The note element for one field, as built. */
+function note(seen: Seen[], name: string): Record<string, unknown> | undefined {
+  return seen.find((element) => element.props["data-field-note"] === name)?.props;
+}
+
+/** The text an element's children carry (element children are skipped: no reconciler here). */
+function textOf(children: unknown): string {
+  if (children === null || children === undefined || typeof children === "boolean") return "";
+  if (Array.isArray(children)) return children.map(textOf).join("");
+  if (typeof children === "object") return "";
+  return String(children);
+}
+
+const VALUE_FIELDS = ["apiUrl", "apiPort", "uvDir", "bankId", "bankIdTemplate", "injectTimeoutMs"] as const;
+const SWITCH_FIELDS = ["enabled", "autoInjectEveryTurn", "retainSessions", "compactionAware", "autoSeed", "codeFactEnabled", "optInOnly"] as const;
+
+describe("every field names its factory default", () => {
+  it("renders a chip, a helper and a Default line for every visible field", () => {
+    // Daemon mode renders every control (port and uv dir are local-service fields).
+    const { seen, html } = page(cardState({ serverMode: "daemon" }));
+    // `apiUrl` is a self-hosted/cloud field only; it is covered in the state test below.
+    const names = [
+      ...VALUE_FIELDS.filter((name) => name !== "apiUrl"),
+      ...SWITCH_FIELDS,
+      "autoInject",
+      "rehydrateMode",
+      "logLevel",
+      "llmChoice",
+    ];
+    for (const name of names) {
+      const element = note(seen, name);
+      expect({ name, present: element !== undefined }).toEqual({ name, present: true });
+      // Default state: the note exists and carries one of the five provenance chips.
+      expect(["factory", "inherited", "page", "page-default", "unknown"]).toContain(element?.["data-origin"]);
+    }
+    // G-03: the defaults are named, not implied.
+    expect(html).toContain("Default");
+    expect(html).toContain("defaultLabel");
+  });
+
+  it("every field state renders its chip, default and in-force line", () => {
+    // Factory: the read landed and neither layer supplies a value.
+    const bare = cardState({
+      serverMode: "daemon",
+      effective: { ...IN_FORCE, bankId: "", apiUrl: "", injectTimeoutMs: 7000, serverMode: "daemon" },
+    });
+    const factory = page(bare);
+    expect(note(factory.seen, "bankId")?.["data-origin"]).toBe("factory");
+
+    // Inherited: the file supplies it.
+    const inherited = page(cardState());
+    expect(note(inherited.seen, "injectTimeoutMs")?.["data-origin"]).toBe("inherited");
+    expect(inherited.html).toContain("40000 ms");
+
+    // Page: the user typed a value.
+    const typed = page(cardState({ apiUrl: { text: "http://10.0.0.5:8888", overridden: true, invalid: false } }));
+    expect(note(typed.seen, "apiUrl")?.["data-origin"]).toBe("page");
+
+    // Page default: reset, not yet saved.
+    const reset = page(cardState({ factoryResets: ["injectTimeoutMs"], injectTimeoutMs: { text: "7000", overridden: true, invalid: false } }));
+    expect(note(reset.seen, "injectTimeoutMs")?.["data-origin"]).toBe("page-default");
+
+    // Unknown: the payload did not carry the key.
+    const unknown = page(cardState({ unknownEffective: ["injectTimeoutMs"] }));
+    expect(note(unknown.seen, "injectTimeoutMs")?.["data-origin"]).toBe("unknown");
+    expect(unknown.html).toContain("unknownValue");
+  });
+});
+
+describe("a factory reset is disclosed", () => {
+  it("a factory reset names the value it will write and shows the change against the value in force", () => {
+    const { html, seen } = page(
+      cardState({
+        factoryResets: ["injectTimeoutMs"],
+        injectTimeoutMs: { text: "7000", overridden: true, invalid: false },
+      })
+    );
+    const field = seen.find((element) => element.props["data-field"] === "injectTimeoutMs");
+    // The label carries the target, so the click is not a guess.
+    expect(String(field?.props["data-reset-label"])).toContain("resetToDefault");
+    expect(String(field?.props["data-reset-label"])).toContain("7000 ms");
+    // And the preview names both sides of the change.
+    const preview = seen.find((element) => element.props["data-reset-preview"] === "injectTimeoutMs");
+    const previewText = textOf(preview?.props.children);
+    expect(previewText).toContain("40000 ms");
+    expect(previewText).toContain("7000 ms");
+    expect(previewText).toContain("willChange");
+  });
+
+  it("clearing a bank id keeps the file's bank in force and says so", () => {
+    const { html, seen } = page(cardState({ bankId: { text: "", overridden: false, invalid: false } }));
+    // The old copy promised "switches to one bank per repository"; the file's bank in fact stays
+    // (the projection omits an empty page value), so the page now says exactly that (G-17).
+    const line = seen.find((element) => element.props["data-shared-bank-note"] === "true");
+    expect(line).toBeDefined();
+    expect(textOf(line?.props.children)).toContain("hermes-personal");
+    expect(html).not.toContain("switches to one bank per repository");
+  });
+
+  it("an absent key is shown as unknown, not as zero", () => {
+    const { html } = page(cardState({ unknownEffective: ["injectTimeoutMs", "retainSessions"] }));
+    expect(html).toContain("unknownValue");
+    // "7000 ms" contains "0 ms"; what must not appear is the invented ZERO.
+    expect(html).not.toContain("In force: 0 ms");
+    expect(html).not.toContain(">0 ms<");
+  });
+
+  it("offers a reset for switches and selects, and marks a reset one", () => {
+    const { seen } = page(cardState({ factoryResets: ["retainSessions"] }));
+    const reset = seen.find((element) => String(element.props["aria-label"] ?? "").startsWith("resetToFactory: retainSessions"));
+    expect(reset).toBeDefined();
+    (reset?.props.onClick as () => void)();
+    expect(note(seen, "retainSessions")?.["data-origin"]).toBe("page-default");
+  });
+
+  it("shows the resolved uv directory, or says it was not resolved", () => {
+    const { seen } = page(cardState({ serverMode: "daemon" }));
+    const line = seen.find((element) => element.props["data-uv-resolved"] === "false");
+    expect(line).toBeDefined();
+  });
+});
+
+describe("status, save feedback and accessibility", () => {
+  it("states the status once, with its master switch", () => {
+    const { html, seen } = page(cardState());
+    // One live status for the page: the library card, the reachability probe and the save note each
+    // used to add their own, so a screen reader announced three (G-26).
+    expect((html.match(/role="status"/g) ?? []).length).toBe(1);
+    const switches = seen.filter((element) => element.props["data-switch"] === "enabled");
+    expect(switches.length).toBe(1);
+    // The status card comes first, and the switch is inside it (the card's own wrapper precedes the
+    // connection card in the tree).
+    expect(note(seen, "enabled")).toBeDefined();
+  });
+
+  it("names the settings the page saved instead of claiming it saved nothing", () => {
+    // A per-field save leaves the file in charge of everything else, so the old "this page has not
+    // saved anything" line would be false (G-11). The status card says both halves.
+    const mixed = page(cardState({ ownedFields: ["injectTimeoutMs"] })).html;
+    expect(mixed).toContain("effectiveMixed");
+    expect(mixed).not.toContain("effectiveFromFile");
+    // A page that has saved nothing still says the file is in charge…
+    expect(page(cardState()).html).toContain("effectiveFromFile");
+    // …and a document an older build adopted as a whole says so.
+    expect(page(cardState({ effective: { ...IN_FORCE, source: "page" } })).html).toContain("effectiveFromPage");
+  });
+
+  it("stays quiet while the effective read is in flight", () => {
+    const { html } = page(cardState({ effective: undefined, effectiveRead: "loading" }));
+    expect(html).toContain("statusLoading");
+    expect(html).toContain('aria-busy="true"');
+    expect(html).not.toContain("statusReadFailed");
+  });
+
+  it("words an older host half differently from a failed read", () => {
+    const older = page(cardState({ effective: undefined, effectiveRead: "older-host" })).html;
+    const failed = page(cardState({ effective: undefined, effectiveRead: "unreadable" })).html;
+    expect(older).toContain("statusOlderHost");
+    expect(older).not.toContain("statusReadFailed");
+    expect(failed).toContain("statusReadFailed");
+    // The failed read offers a retry; the missing route does not (there is nothing to retry).
+    expect(failed).toContain("statusRetry");
+    expect(older).not.toContain("statusRetry");
+  });
+
+  it("confirms a save where the user pressed Save", () => {
+    const saved = page(cardState({ savedAt: 1, saveNote: "saved" }));
+    const feedback = saved.html.indexOf("data-save-feedback");
+    expect(feedback).toBeGreaterThan(saved.html.indexOf("diagnostics"));
+    expect(saved.html).toContain("savedNote");
+    // No save, no confirmation: an untouched page says nothing at all.
+    expect(page(cardState()).html).not.toContain("data-save-note");
+  });
+
+  it("says when the page became the authoritative layer, instead of pinning fields silently", () => {
+    // Adoption is a real consequence: changes in the shared file stop affecting the fields this page
+    // saved. Saying so is the alternative to not adopting on a first save at all (G-11).
+    expect(page(cardState({ adoptedNow: true })).html).toContain("adoptedNote");
+    expect(page(cardState()).html).not.toContain("adoptedNote");
+  });
+
+  it("says a save wrote nothing, and why a save is blocked", () => {
+    expect(page(cardState({ saveNote: "no-change" })).html).toContain("noChanges");
+    expect(page(cardState({ saveBlocked: "pending" })).html).toContain("saveBlockedPending");
+    expect(page(cardState({ saveBlocked: "invalid" })).html).toContain("saveBlockedInvalid");
+  });
+
+  it("every switch and select is described by its hint", () => {
+    const { seen } = page(cardState());
+    const described = seen.filter(
+      (element) =>
+        (element.props["data-switch"] !== undefined && typeof element.type === "string") ||
+        element.type === "select"
+    );
+    expect(described.length).toBeGreaterThan(10);
+    for (const element of described) {
+      const ids = String(element.props["aria-describedby"] ?? "");
+      expect({ element: String(element.props["data-switch"] ?? element.props.id), ids }).toMatchObject({});
+      expect(ids).toMatch(/-hint/);
+      expect(ids).toMatch(/-note/);
+    }
+  });
+
+  it("marks an out-of-bounds field invalid and names the reason", () => {
+    const { html, seen } = page(
+      cardState({ serverMode: "daemon", invalidFields: ["apiPort"], apiPort: { text: "70000", overridden: true, invalid: false } })
+    );
+    const field = seen.find((element) => element.props["data-field"] === "apiPort");
+    expect(field?.props["aria-invalid"]).toBe("true");
+    expect(html).toContain("invalid.apiPort");
+  });
+
+  it("the move confirmation takes focus and closes on Escape", () => {
+    // The focus/Escape wiring is an effect, and this runner has no DOM — so the structural contract
+    // (a modal dialog with an affirmative first control) and the Escape handler are what can be
+    // observed here. The dialog's real focus trap belongs to the host's primitives.
+    const listeners: Record<string, (event: { key?: string; preventDefault?: () => void }) => void> = {};
+    vi.stubGlobal("document", {
+      activeElement: { focus: vi.fn() },
+      addEventListener: (type: string, listener: (event: { key?: string }) => void) => {
+        listeners[type] = listener;
+      },
+      removeEventListener: () => {},
+    });
+    try {
+      const { props, seen } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other" } }));
+      const dialog = seen.find((element) => element.props["data-confirm"] === "bankId");
+      expect(dialog?.props.role).toBe("alertdialog");
+      expect(dialog?.props["aria-modal"]).toBe("true");
+      const apply = seen.find((element) => textOf(element.props.children) === "confirmApply");
+      expect(apply).toBeDefined();
+      listeners.keydown?.({ key: "Escape", preventDefault: () => {} });
+      expect(props.cancelPending).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ships the narrow-layout rules it claims", () => {
+    // DESIGN promises 375px. These are the rules; the screenshot check is a later, installed-host
+    // step (not observed in this node).
+    const { html } = page(cardState());
+    expect(html).toContain("@media (max-width:640px)");
+  });
+});

@@ -21,7 +21,9 @@ import {
   DEFAULT_SETTINGS,
   type DshSettings,
   LOG_LEVELS,
+  parseOwnedFields,
   REHYDRATE_MODES,
+  type RuntimeKey,
   SERVER_MODES,
 } from "./fields";
 
@@ -36,7 +38,14 @@ const Config = z.object({
     .default(DEFAULT_SETTINGS.adopted)
     .volatile()
     .description(
-      "Whether the user has ever saved this page. Until then the shared config file stays the single source of truth: the page's defaults must not override it."
+      "Written by builds that saved the whole page at once. A document that carries it true is read as a layer over every field it holds; the page no longer sets it."
+    ),
+  ownedFields: z
+    .string()
+    .default(DEFAULT_SETTINGS.ownedFields)
+    .volatile()
+    .description(
+      "The setting keys this page has saved, as JSON. The page is authoritative for exactly these fields; every other field stays the shared config file's. Written by the page, not a user preference."
     ),
   enabled: z
     .boolean()
@@ -177,14 +186,21 @@ export { Config };
 /**
  * Project the page's values onto the shared runtime's config.
  *
- * GATED BY `adopted`. The overrides layer outranks the shared config file, and a volatile field
- * reads as its DEFAULT until the user saves — indistinguishable, from here, from a deliberate
- * choice of that same default. So before the first save the page projects NOTHING: a user who
- * configured `~/.hindsight/coding-agent.json` by hand and never opened this page keeps exactly
- * what their file says. The first save sets `adopted: true` and the page becomes authoritative
- * for the fields it renders.
+ * GATED PER FIELD, by `ownedFields`. The overrides layer outranks the shared config file, and a
+ * volatile field reads as its DEFAULT until the user saves — indistinguishable, from here, from a
+ * deliberate choice of that same default. So the page names the fields it supplies in a manifest,
+ * and only those are projected: a user who configured `~/.hindsight/coding-agent.json` by hand and
+ * saved one switch on this page keeps the file's values for every field they did not touch, both
+ * now and after a later edit of the file.
  *
- * Within the adopted layer, only a field the settings object actually carries is projected, and a
+ * Two ways a key counts as the page's:
+ *   - it is named in `ownedFields` (the per-field save, written by this build's page);
+ *   - `adopted` is true — a document an OLDER build saved as a whole page. That is read as a layer
+ *     over every key it carries, which is exactly what the old gate did, so existing profiles keep
+ *     working.
+ * Nothing else is projected, so an untouched field's schema default never outranks the file.
+ *
+ * Within the page's layer, only a field the settings object actually carries is projected, and a
  * text field left empty is omitted rather than sent as `""`, because `mergeRaw` overwrites with
  * whatever the layer holds: writing an empty `apiUrl` would erase a URL from the user's own
  * config file, and writing an empty `bankId` would have to mean "dynamic" twice over.
@@ -200,32 +216,42 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   // does not carry therefore stays the file's (or the environment's).
   const value: Partial<DshSettings> = settings ?? {};
   const raw: RawConfig = {};
-  if (value.adopted !== true) return raw;
+  const adopted = value.adopted === true;
+  const owned = parseOwnedFields(value.ownedFields);
+  /** Whether this document supplies `key` — the whole page for a legacy adopt, else the manifest. */
+  const supplies = (key: RuntimeKey): boolean => adopted || owned.has(key);
   // Presence, not truthiness: `false` and `0` are real choices, and `enabled: false` has to be able
   // to turn memory off.
-  if (value.enabled !== undefined) raw.disabled = value.enabled === false;
-  if (value.serverMode !== undefined) raw.serverMode = value.serverMode;
-  if (value.apiPort !== undefined) raw.apiPort = value.apiPort;
-  if (value.bankIdTemplate !== undefined) raw.bankIdTemplate = value.bankIdTemplate;
-  if (value.autoInject !== undefined) raw.autoInject = value.autoInject;
-  if (value.autoInjectEveryTurn !== undefined) raw.autoInjectEveryTurn = value.autoInjectEveryTurn === true;
+  if (supplies("enabled") && value.enabled !== undefined) raw.disabled = value.enabled === false;
+  if (supplies("serverMode") && value.serverMode !== undefined) raw.serverMode = value.serverMode;
+  if (supplies("apiPort") && value.apiPort !== undefined) raw.apiPort = value.apiPort;
+  if (supplies("bankIdTemplate") && value.bankIdTemplate !== undefined) raw.bankIdTemplate = value.bankIdTemplate;
+  if (supplies("autoInject") && value.autoInject !== undefined) raw.autoInject = value.autoInject;
+  if (supplies("autoInjectEveryTurn") && value.autoInjectEveryTurn !== undefined) {
+    raw.autoInjectEveryTurn = value.autoInjectEveryTurn === true;
+  }
   // A nonsense deadline is not a choice to forward: a zero/negative/NaN budget would time every
   // retrieval out, so it is omitted and the file's (or the runtime's) value stays in force.
-  if (typeof value.injectTimeoutMs === "number" && Number.isFinite(value.injectTimeoutMs) && value.injectTimeoutMs > 0) {
+  if (
+    supplies("injectTimeoutMs") &&
+    typeof value.injectTimeoutMs === "number" &&
+    Number.isFinite(value.injectTimeoutMs) &&
+    value.injectTimeoutMs > 0
+  ) {
     raw.injectTimeoutMs = value.injectTimeoutMs;
   }
-  if (value.retainSessions !== undefined) raw.retainSessions = value.retainSessions;
-  if (value.compactionAware !== undefined) raw.compactionAware = value.compactionAware;
-  if (value.rehydrateMode !== undefined) raw.rehydrateMode = value.rehydrateMode;
-  if (value.codeFactEnabled !== undefined) raw.codeFactEnabled = value.codeFactEnabled;
-  if (value.autoSeed !== undefined) raw.autoSeed = value.autoSeed;
-  if (value.optInOnly !== undefined) raw.optInOnly = value.optInOnly;
-  if (value.logLevel !== undefined) raw.logLevel = value.logLevel;
-  const url = value.apiUrl?.trim();
+  if (supplies("retainSessions") && value.retainSessions !== undefined) raw.retainSessions = value.retainSessions;
+  if (supplies("compactionAware") && value.compactionAware !== undefined) raw.compactionAware = value.compactionAware;
+  if (supplies("rehydrateMode") && value.rehydrateMode !== undefined) raw.rehydrateMode = value.rehydrateMode;
+  if (supplies("codeFactEnabled") && value.codeFactEnabled !== undefined) raw.codeFactEnabled = value.codeFactEnabled;
+  if (supplies("autoSeed") && value.autoSeed !== undefined) raw.autoSeed = value.autoSeed;
+  if (supplies("optInOnly") && value.optInOnly !== undefined) raw.optInOnly = value.optInOnly;
+  if (supplies("logLevel") && value.logLevel !== undefined) raw.logLevel = value.logLevel;
+  const url = supplies("apiUrl") ? value.apiUrl?.trim() : "";
   if (url) raw.apiUrl = url;
-  const token = value.apiToken?.trim();
+  const token = supplies("apiToken") ? value.apiToken?.trim() : "";
   if (token) raw.apiToken = token;
-  const bank = value.bankId?.trim();
+  const bank = supplies("bankId") ? value.bankId?.trim() : "";
   if (bank) raw.bankId = bank;
   return raw;
 }

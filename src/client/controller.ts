@@ -19,7 +19,17 @@ import {
   type SettingsScope,
   type SnapshotStore,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { DEFAULT_SETTINGS, NAMESPACE, SECRET_FIELD, llmChoiceKey, parseLlmChoice } from "../fields";
+import {
+  DEFAULT_SETTINGS,
+  FIELD_LIMITS,
+  NAMESPACE,
+  parseOwnedFields,
+  SECRET_FIELD,
+  isRuntimeKey,
+  llmChoiceKey,
+  parseLlmChoice,
+  serializeOwnedFields,
+} from "../fields";
 import {
   CONFIG_CLIENT_ROUTE,
   parseEffectiveConfig,
@@ -32,6 +42,7 @@ import {
   type LibraryRow,
 } from "../library-contract";
 import { parseSetupStatus, type SetupStatus } from "../setup-types";
+import { clearDraft, DRAFT_TTL_MS, loadDraft, storeDraft, type DraftScalar } from "./draft-store";
 
 /** How long the page waits before asking for the effective config again. */
 export const EFFECTIVE_RETRY_MS = 1_500;
@@ -102,6 +113,16 @@ export interface CardState extends FormShell {
    * the page then falls back to the settings document, which is what it showed before.
    */
   effective: EffectiveConfigPayload | undefined;
+  /**
+   * The plugin's own schema defaults, as a value the page can name separately from {@link effective}.
+   *
+   * The same object `settings.ts` takes every `.default()` from. It is NOT the user's bank, URL or
+   * recall budget: those are the effective values above, and conflating the two is what made a
+   * Reset link copy the current configuration back into the field.
+   */
+  factoryDefaults: Readonly<Record<string, unknown>>;
+  /** Form fields this page has explicitly reset to their factory default and not saved/discarded. */
+  factoryResets: string[];
   rehydrateMode: string;
   logLevel: string;
   enabled: boolean;
@@ -153,6 +174,47 @@ export interface CardState extends FormShell {
   pending: PendingSwitch | undefined;
   /** When the last save landed, so the page can say "Saved" instead of staying silent. */
   savedAt: number | undefined;
+  /**
+   * What the last Save actually did.
+   *
+   * `no-change` is its own value because a Save that planned no write must never borrow the word
+   * "Saved": the old page set `savedAt` unconditionally, so pressing Save on an untouched form
+   * reported a save that never happened (G-04).
+   */
+  saveNote: "saved" | "no-change" | undefined;
+  /** Why Save is refusing right now: an unanswered move, or a field outside its bounds. */
+  saveBlocked: "pending" | "invalid" | "readonly" | "endpoint" | undefined;
+  /** Fields whose text is outside its schema bounds; named so the control can mark itself. */
+  invalidFields: string[];
+  /**
+   * How far the read of the configuration in force has got.
+   *
+   * `loading` is the first frame, `older-host` is the 404 of a build without the route,
+   * `unreadable` is a host that failed the read, and `unknown` is an answer that was not this
+   * route's payload. The page words each one differently instead of opening on "could not read".
+   */
+  effectiveRead: "loading" | "ready" | "older-host" | "unreadable" | "unknown";
+  /** Keys the effective payload did not carry, so the page says "unknown" rather than "0"/"off". */
+  unknownEffective: string[];
+  /**
+   * The settings this page supplies, as the explicit manifest.
+   *
+   * Empty for a page that has saved nothing, and for a document an OLDER build adopted as a whole
+   * (there the effective `source` is `page`). The status card uses it to say where the values come
+   * from instead of claiming "nothing was saved" after a one-field save.
+   */
+  ownedFields: string[];
+  /** True when this controller restored unsaved edits from an earlier page load. */
+  draftRestored: boolean;
+  /**
+   * True when the last save made this page supply fields it did not supply before.
+   *
+   * The note it drives names exactly that consequence. It is NOT the consent for a save: a save
+   * writes only the fields the user changed, and this says so after the fact (G-11).
+   */
+  adoptedNow: boolean;
+  /** True while the user asked to remove the stored token and the unset has not landed. */
+  tokenRemovalPending: boolean;
 }
 
 /** The reachability probe's state. Never a live poll: a settings page asks when asked. */
@@ -164,7 +226,7 @@ export interface EndpointCheck {
 
 /** A change that is staged but not applied until the user confirms it. */
 export interface PendingSwitch {
-  field: "serverMode" | "bankId" | "apiUrl";
+  field: "serverMode" | "bankId" | "apiUrl" | "bankIdTemplate" | "optInOnly";
   from: string;
   to: string;
 }
@@ -194,6 +256,23 @@ const FORM_FIELDS = [
   "bankIdTemplate",
   "injectTimeoutMs",
 ] as const;
+
+/**
+ * What a tab may restore after a reload.
+ *
+ * `serverMode` is deliberately absent from the staged set: picking a mode is a MOVE, and the mode
+ * control has no save-time value check of its own — it relies on the confirmation raised when the
+ * pick happens. That confirmation is not a draft (restoring it would restore consent nobody gave in
+ * this page), so restoring the pick alone would let Save move memory without asking. Bank and
+ * endpoint edits ARE restored, because Save re-checks their value against the confirmation.
+ */
+const DRAFT_POLICY = {
+  formFields: new Set<string>(FORM_FIELDS),
+  stagedFields: new Set<string>(STAGED_FIELDS.filter((field) => field !== "serverMode")),
+} as const;
+
+/** A confirmed move: consent is bound to the exact value it named. */
+type ConfirmationField = "bankId" | "apiUrl" | "bankIdTemplate";
 
 export class HindsightCardController {
   private readonly form: SettingsFormModel;
@@ -252,6 +331,20 @@ export class HindsightCardController {
   private pending: PendingSwitch | undefined;
   /** When the last save landed. Cleared by the next edit, so "Saved" cannot outlive its save. */
   private savedAt: number | undefined;
+  /** What that save did — see `CardState.saveNote`. */
+  private saveNote: "saved" | "no-change" | undefined;
+  /** Why Save refuses right now — see `CardState.saveBlocked`. */
+  private saveBlocked: "pending" | "invalid" | "readonly" | "endpoint" | undefined;
+  /** Fields outside their bounds, as of the last validation. */
+  private invalidFields: string[] = [];
+  /** How far the effective read has got; starts loading so the first frame is not an error. */
+  private effectiveRead: "loading" | "ready" | "older-host" | "unreadable" | "unknown" = "loading";
+  /** Whether unsaved edits were restored from an earlier page load. */
+  private draftRestored = false;
+  /** Whether the last save made this page the authoritative layer. */
+  private adoptedNow = false;
+  /** A token removal is in flight. */
+  private tokenRemovalPending = false;
   /**
    * Form fields the user has actually edited on this page.
    *
@@ -260,6 +353,20 @@ export class HindsightCardController {
    * file supplies. Only an edit is a move.
    */
   private readonly edited = new Set<string>();
+  /**
+   * Confirmed bank/endpoint values, each bound to the exact value it approved.
+   *
+   * A boolean flag here was the bug: one confirmation then authorized every later edit. Keeping the
+   * VALUE means a different edit is a different move and asks again, while a retry of the same
+   * confirmed move (after a refused write) does not. Cleared on save success, cancel and discard.
+   */
+  private readonly confirmed = new Map<string, string>();
+  /** One-shot confirmations for choices that are not strings (the opt-in switch). */
+  private readonly confirmedFlags = new Set<string>();
+  /** Form-field edits as typed, so a reload can restore exactly what the user wrote. */
+  private readonly draftEdits = new Map<string, string>();
+  /** Form fields explicitly reset to their factory default; suppresses the effective placeholder. */
+  private readonly factoryResets = new Set<string>();
   private readonly disposers: Array<() => void> = [];
 
   constructor(
@@ -287,6 +394,10 @@ export class HindsightCardController {
       [{ field: SECRET_FIELD, write: (text) => this.scope.set(SECRET_FIELD, text) }]
     );
     this.store = this.form.bind(() => this.projection());
+    // A reload keeps the tab's unsaved edits. Restoring AFTER the store exists means each restored
+    // edit publishes through the same projection as a human edit — and a restored bank/endpoint move
+    // still has no confirmation attached (see DraftPolicy).
+    this.restoreDraft();
     // The values memory is actually using, read once. Fire-and-forget: the page renders the
     // settings document until this lands, and a host without the route (an older build) simply
     // keeps that rendering. NOT a write — see loadEffective.
@@ -324,11 +435,24 @@ export class HindsightCardController {
    * schema's defaults over a hand-configured shared server.
    *
    * A 404 means a host half from before this feature — the page keeps rendering the settings
-   * document, which is what it did before, and nothing is retried on a render.
+   * document, which is what it did before, and a missing route is not retried. A FAILURE THAT COULD
+   * CLEAR (the host half is still starting, or the request raced a reload) is retried a bounded
+   * number of times: otherwise the page silently keeps showing the settings document for the whole
+   * session even after the route comes up.
    */
   async loadEffective(): Promise<void> {
     if (this.effectiveRequested) return;
     this.effectiveRequested = true;
+    if (typeof fetch !== "function") {
+      this.effectiveRead = "unknown";
+      return;
+    }
+    // Only the FIRST frame is a loading frame: a refresh after a save keeps the values on screen
+    // rather than blanking the page the user just wrote.
+    if (this.effectiveConfig === undefined) {
+      this.effectiveRead = "loading";
+      this.publish();
+    }
     await this.attemptEffective();
   }
 
@@ -341,7 +465,14 @@ export class HindsightCardController {
    * the page is gone.
    */
   private scheduleEffectiveRetry(): void {
-    if (this.disposed || this.effectiveFailures >= EFFECTIVE_RETRY_LIMIT) return;
+    if (this.disposed) return;
+    if (this.effectiveFailures >= EFFECTIVE_RETRY_LIMIT) {
+      // Budget spent: say the configuration could not be read rather than rendering the settings
+      // document as if it were the value in force. The page's Retry can still ask again (G-14).
+      this.effectiveRead = "unreadable";
+      this.publish();
+      return;
+    }
     this.effectiveFailures += 1;
     this.effectiveTimer = setTimeout(() => {
       this.effectiveTimer = undefined;
@@ -357,7 +488,11 @@ export class HindsightCardController {
       const response = await fetch(CONFIG_CLIENT_ROUTE, { method: "GET" });
       // A 404 means a host half from before this feature: it will not grow the route while the
       // page is open, so this is the one failure that is not retried.
-      if (response.status === 404) return;
+      if (response.status === 404) {
+        this.effectiveRead = "older-host";
+        this.publish();
+        return;
+      }
       if (!response.ok) {
         this.scheduleEffectiveRetry();
         return;
@@ -368,8 +503,63 @@ export class HindsightCardController {
       return;
     }
     const parsed = parseEffectiveConfig(body);
-    if (parsed === undefined) return;
+    if (parsed === undefined) {
+      this.effectiveRead = "unknown";
+      this.publish();
+      return;
+    }
+    this.effectiveFailures = 0;
     this.effectiveConfig = parsed;
+    this.effectiveRead = "ready";
+    this.publish();
+  }
+
+  /**
+   * Ask again after the read failed. The page offers this instead of the old "restart dsh": a
+   * transient failure is retryable, and a state the user cannot act on is a dead end.
+   */
+  retryEffective(): void {
+    if (this.effectiveTimer !== undefined) {
+      clearTimeout(this.effectiveTimer);
+      this.effectiveTimer = undefined;
+    }
+    this.effectiveFailures = 0;
+    this.effectiveRequested = false;
+    this.effectiveRead = "loading";
+    this.publish();
+    void this.loadEffective();
+  }
+  /**
+   * Put ONE form field on its FACTORY default.
+   *
+   * The host form's own `resetField` is deliberately not used: it stages the form's BASE value,
+   * which is the resolved inherited configuration — the shared file's bank/URL, `recall`, 40000 ms.
+   * That is how a user asking for defaults got their own effective configuration back instead.
+   * Here the value comes from `DEFAULT_SETTINGS`, the same object the Config schema takes every
+   * `.default()` from, so it cannot drift from the schema.
+   *
+   * A blank default is staged as an explicit clear, and a reset bank/endpoint is marked edited so
+   * Save still raises the move confirmation. Nothing is written here.
+   */
+  resetField(field: string): void {
+    if (!(FORM_FIELDS as readonly string[]).includes(field)) return;
+    const factory = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field];
+    const text = typeof factory === "number" ? String(factory) : typeof factory === "string" ? factory : "";
+    this.factoryResets.add(field);
+    this.draftEdits.delete(field);
+    this.savedAt = undefined;
+    this.saveNote = undefined;
+    this.saveBlocked = undefined;
+    this.failed = false;
+    // A bank or endpoint reset is still a MOVE: Save must compare it against the value in force.
+    if (field === "bankId" || field === "apiUrl") this.edited.add(field);
+    else this.edited.delete(field);
+    // `edit`, never `resetField`: the staged text is the factory value. For a blank default this
+    // parses as a clear, which is the correct write ("no value from this page"), but the field NOW
+    // reads blank instead of re-showing the effective value through the placeholder.
+    this.form.actions().edit(field, text);
+    this.draftEdits.set(field, text);
+    this.persistDraft();
     this.publish();
   }
 
@@ -382,9 +572,64 @@ export class HindsightCardController {
   stage(field: string, value: unknown): void {
     if (!(STAGED_FIELDS as readonly string[]).includes(field)) return;
     this.staged.set(field, value);
+    this.factoryResets.delete(field);
     this.failed = false;
     this.savedAt = undefined;
+    this.saveNote = undefined;
+    this.saveBlocked = undefined;
+    this.persistDraft();
     this.publish();
+  }
+
+  /**
+   * Put one switch or select back on its FACTORY default.
+   *
+   * The same rule as `resetField`, for the controls the host has no field descriptor for: the
+   * value staged is the plugin's schema default, never the value in force.
+   */
+  resetStagedField(field: string): void {
+    if (!(STAGED_FIELDS as readonly string[]).includes(field)) return;
+    const factory = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field];
+    this.staged.set(field, factory);
+    this.factoryResets.add(field);
+    this.failed = false;
+    this.savedAt = undefined;
+    this.saveNote = undefined;
+    this.persistDraft();
+    this.publish();
+  }
+
+  /**
+   * Remove the stored token.
+   *
+   * An explicit action rather than an inference from a blank field: a blank secret field has always
+   * meant "leave the stored one alone", and reading it as "delete" would let a stray Save wipe a
+   * credential. This unsets the key in one mutation, and the presence marker is re-read from the
+   * host instead of being assumed.
+   */
+  async removeToken(): Promise<void> {
+    this.tokenRemovalPending = true;
+    this.publish();
+    try {
+      // The value and its manifest entry go together: a page that no longer supplies a token must
+      // not keep claiming it does, and the projection then lets the file's token (if any) back in.
+      const ops: SettingsOp[] = [{ op: "unset", path: [SECRET_FIELD] }];
+      const ownership = this.ownershipOp(ops);
+      if (ownership.op !== undefined) ops.push(ownership.op);
+      const landed = await this.scope.mutate(ops);
+      if (landed) {
+        this.secretConfigured.set(SECRET_FIELD, false);
+        this.savedAt = Date.now();
+        this.saveNote = "saved";
+      } else {
+        this.failed = true;
+      }
+    } catch {
+      this.failed = true;
+    } finally {
+      this.tokenRemovalPending = false;
+      this.publish();
+    }
   }
 
   /**
@@ -402,12 +647,23 @@ export class HindsightCardController {
     const from = String(this.effective(field) ?? "");
     this.pending = { field, from, to: value };
     this.savedAt = undefined;
+    this.saveNote = undefined;
+    this.saveBlocked = "pending";
+    this.persistDraft();
     this.publish();
   }
 
   /** Apply the staged change the confirmation is about. */
   confirmPending(): void {
+    const pending = this.pending;
     this.pending = undefined;
+    // Consent is bound to the exact TO value. Storing the pair (not a boolean) is what makes a
+    // later edit to a DIFFERENT value ask again.
+    if (pending !== undefined) {
+      if (pending.field === "optInOnly") this.confirmedFlags.add("optInOnly");
+      else this.confirmed.set(pending.field, pending.to);
+    }
+    this.saveBlocked = undefined;
     this.publish();
   }
 
@@ -417,13 +673,23 @@ export class HindsightCardController {
     this.pending = undefined;
     if (pending?.field === "serverMode") this.staged.delete("serverMode");
     if (pending?.field === "bankId") {
-      this.edited.delete("bankId");
-      this.form.actions().resetField("bankId");
+      this.restoreFormField("bankId");
+      this.confirmed.delete("bankId");
     }
     if (pending?.field === "apiUrl") {
-      this.edited.delete("apiUrl");
-      this.form.actions().resetField("apiUrl");
+      this.restoreFormField("apiUrl");
+      this.confirmed.delete("apiUrl");
     }
+    if (pending?.field === "bankIdTemplate") {
+      this.restoreFormField("bankIdTemplate");
+      this.confirmed.delete("bankIdTemplate");
+    }
+    if (pending?.field === "optInOnly") {
+      this.staged.delete("optInOnly");
+      this.confirmedFlags.delete("optInOnly");
+    }
+    this.saveBlocked = undefined;
+    this.persistDraft();
     this.publish();
   }
 
@@ -457,8 +723,9 @@ export class HindsightCardController {
    * "prepare the service" is a vote for memory against a SAVED off state, not against a staging
    * that is newer than the click: a user who toggled `enabled` off and then picked a model had
    * that staging silently reverted by the old unconditional write, turning the plugin back on
-   * behind their back. `adopted` rides the same mutation: this click is a deliberate act of
-   * configuration, which is exactly what that marker means.
+   * behind their back. The same rule rules out a whole-page adoption here: the click says "prepare
+   * the local service", so it records the mode and the switch it writes in the page's manifest and
+   * leaves every other field the shared config file's.
    */
   async runSetup(switchToLocal = false): Promise<void> {
     // A click that did not ask for a local service must not move to one. Switching the mode is the
@@ -469,10 +736,11 @@ export class HindsightCardController {
     this.setupRequestedAt = Date.now();
     this.setupWriteFailed = false;
     this.armSetupAnswerTimer();
+    // WHAT IT WRITES: the mode (when the click moves it), the master switch (unless the user just
+    // staged it off) and the request nonce — and it records those two settings in the page's
+    // manifest, so they take effect. It does NOT write a whole-page adoption: the fields this click
+    // never named stay the shared config file's (G-08, G-11).
     const ops: SettingsOp[] = [];
-    if (this.scope.getSnapshot().value?.adopted !== true) {
-      ops.push({ op: "set", path: ["adopted"], value: true });
-    }
     // The mode is written only when it actually changes: an unchanged write would still count as a
     // new revision and re-drop every cached workspace.
     if (this.effective("serverMode") !== "daemon") {
@@ -487,6 +755,8 @@ export class HindsightCardController {
       ops.push({ op: "set", path: ["enabled"], value: true });
     }
     ops.push({ op: "set", path: ["setupRequest"], value: nonce });
+    const ownership = this.ownershipOp(ops);
+    if (ownership.op !== undefined) ops.push(ownership.op);
     // The staged switches would win over the values written here, so drop the ones this writes.
     this.staged.delete("serverMode");
     if (mayEnable) this.staged.delete("enabled");
@@ -498,6 +768,9 @@ export class HindsightCardController {
       if (!landed) {
         this.setupWriteFailed = true;
         this.setupRequestedAt = undefined;
+      } else if (ownership.added.length > 0) {
+        // The click made this page supply a field the file used to: say so, once.
+        this.adoptedNow = true;
       }
     } catch {
       this.setupWriteFailed = true;
@@ -530,11 +803,22 @@ export class HindsightCardController {
       hooks: { hindsightCard: this.store },
       edit: (field: string, text: string) => {
         this.edited.add(field);
+        // Typing replaces a factory reset: the field is the user's value again, not the default.
+        this.factoryResets.delete(field);
+        // Only the page's own form fields are a restorable draft; the token never enters it.
+        if ((FORM_FIELDS as readonly string[]).includes(field)) this.draftEdits.set(field, text);
         actions.edit(field, text);
+        this.persistDraft();
       },
       resetField: (field: string) => {
-        this.edited.delete(field);
-        actions.resetField(field);
+        this.resetField(field);
+      },
+      resetStagedField: (field: string) => {
+        this.resetStagedField(field);
+      },
+      removeToken: (): Promise<void> => this.removeToken(),
+      retryEffective: () => {
+        this.retryEffective();
       },
       // The returned promise is what a test awaits; the slot's `onSave` ignores a value.
       save: (): Promise<void> => this.save(),
@@ -549,8 +833,6 @@ export class HindsightCardController {
         this.requestStage(field, value);
       },
       confirmPending: () => {
-        if (this.pending?.field === "bankId") this.staged.set("bankIdConfirmed", true);
-        if (this.pending?.field === "apiUrl") this.staged.set("apiUrlConfirmed", true);
         this.confirmPending();
       },
       cancelPending: () => {
@@ -724,96 +1006,112 @@ export class HindsightCardController {
   }
 
   /**
-   * Commit every staged control, then the host form's own staged edits.
+   * Commit everything the page holds in ONE mutation.
    *
-   * The staged switches go FIRST, as one atomic mutation: they include the connection mode, and a
-   * save that wrote the token after failing to switch modes would leave a credential aimed at an
-   * endpoint the user just moved away from.
+   * One mutation, not two: the old save wrote the staged switches and the adoption baseline, then
+   * asked the host form to save its own fields with a revision captured before the first write. The
+   * second call conflicted, applied half the page, and repeated the same conflict on every retry
+   * (G-06). This controller builds the complete op list itself — the form's staged text is readable
+   * through `field()` — writes it with a single `mutate`, and only then clears the form's staging.
+   *
+   * The list is what the user changed plus the manifest naming those keys (see `ownershipOp`). It is
+   * never a whole-page adoption: the fields this Save did not write keep coming from the shared
+   * config file, including after a later edit of that file (G-07, G-11).
    */
   private async save(): Promise<void> {
     const snapshot = this.scope.getSnapshot();
-    if (this.saving || snapshot.status !== "ready" || !snapshot.writable) return;
+    if (this.saving || snapshot.status !== "ready") return;
+    if (!snapshot.writable) {
+      this.saveBlocked = "readonly";
+      return;
+    }
     // An unanswered "move memory elsewhere?" blocks the write: the confirmation is the consent.
-    if (this.pending !== undefined) return;
-    // A bank that changed in the form field is a move too, and gets the same confirmation before it
-    // is written — the field's own dirty state is what the form model would otherwise commit.
-    const bankDraft = this.form.field("bankId").text.trim();
-    const bankInForce = String(this.effective("bankId") ?? "").trim();
-    if (
-      this.edited.has("bankId") &&
-      bankInForce !== "" &&
-      bankDraft !== bankInForce &&
-      this.staged.get("bankIdConfirmed") !== true
-    ) {
-      this.pending = { field: "bankId", from: bankInForce, to: bankDraft };
+    // Saying so is part of the state — a Save that silently did nothing was its own bug (G-10).
+    if (this.pending !== undefined) {
+      this.saveBlocked = "pending";
       this.publish();
       return;
     }
-    this.staged.delete("bankIdConfirmed");
-    // The endpoint is the other half of "where memory lives": pointing it at another server is the
-    // same kind of move, so it takes the same confirmation.
-    const urlDraft = this.form.field("apiUrl").text.trim();
-    const urlInForce = String(this.effective("apiUrl") ?? "").trim();
-    if (
-      this.edited.has("apiUrl") &&
-      urlInForce !== "" &&
-      urlDraft !== urlInForce &&
-      this.staged.get("apiUrlConfirmed") !== true
-    ) {
-      this.pending = { field: "apiUrl", from: urlInForce, to: urlDraft };
+    this.saveBlocked = undefined;
+
+    // Bounds are checked BEFORE the mutation: a port outside 1..65535 or a sub-500 ms budget is
+    // refused and named, instead of being written and breaking the next profile load (G-09).
+    this.invalidFields = this.outOfBoundsFields();
+    if (this.invalidFields.length) {
+      this.failed = true;
+      this.saveBlocked = "invalid";
       this.publish();
       return;
     }
-    this.staged.delete("apiUrlConfirmed");
+
+    // Self-hosted with no URL would silently fall through to Cloud, which is a different server and
+    // a different account. Refuse instead of saving a configuration nobody meant (G-19).
+    const mode = String(this.effective("serverMode") ?? "");
+    const endpoint = this.form.field("apiUrl").text.trim() || String(this.inForce("apiUrl") ?? "").trim();
+    if (mode === "self-hosted" && endpoint === "") {
+      this.saveBlocked = "endpoint";
+      this.publish();
+      return;
+    }
+
+    const move = this.moveNeedingConfirmation();
+    if (move !== undefined) {
+      this.pending = move;
+      this.saveBlocked = "pending";
+      this.publish();
+      return;
+    }
+
+    const plan = this.planOps();
+    if (plan.ops.length === 0) {
+      // Nothing planned is not a save. The old code set `savedAt` here, so an untouched form (or a
+      // reset of a blank default that writes nothing) claimed "Saved" (G-04, G-05).
+      this.saveNote = "no-change";
+      this.savedAt = undefined;
+      this.publish();
+      return;
+    }
+
     this.saving = true;
     this.failed = false;
+    this.saveNote = undefined;
     this.publish();
     // The pick is the one control that does not take effect on save: the daemon reads its model
     // from the environment at startup, so only a setup run (which stops and starts it) can apply
-    // one. A save that leaves it as "written but not applied" is the report behind the card showing
-    // a model the service is not using. Everything else saves as an ordinary field.
+    // one.
     const modelPicked =
       this.staged.has("llmChoice") &&
       this.effective("serverMode") === "daemon" &&
       String(this.staged.get("llmChoice") ?? "").trim() !== "";
+    const adopting = plan.added.length > 0;
     try {
-      // A Save with nothing changed writes nothing at all — including the adoption marker. Adoption
-      // is an edit the user made, not a side effect of pressing Save.
-      const changed = this.staged.size > 0 || this.form.shell().dirty;
-      const ops: SettingsOp[] = changed
-        ? [
-            ...this.adoptionBaseline(new Set(this.staged.keys())),
-            ...[...this.staged]
-              // `bankIdConfirmed` is this controller's own flag that the user answered the bank
-              // confirmation; it is never a settings key.
-              .filter(([field]) => field !== "bankIdConfirmed" && field !== "apiUrlConfirmed")
-              .map(([field, value]) => ({
-                op: "set" as const,
-                path: [field],
-                value,
-              })),
-          ]
-        : [];
-      if (ops.length) {
-        // No explicit revision: the scope fences with the latest it holds, and this page holds no
-        // read it needs to defend — a conflict here is a lost race, not a stale editor.
-        const landed = await this.scope.mutate(ops);
-        if (!landed) {
-          this.failed = true;
-          return;
-        }
-        this.staged.clear();
+      const landed = await this.scope.mutate(plan.ops);
+      if (!landed) {
+        this.failed = true;
+        return;
       }
-      await this.form.save();
-      this.failed = this.form.shell().failed;
-      if (!this.failed) {
-        this.savedAt = Date.now();
-        // The saved layer is now the one in force, so the "where these values come from" line is
-        // stale until it is read again — and it would keep claiming the file for a page that just
-        // adopted it.
-        this.effectiveRequested = false;
-        void this.loadEffective();
+      // The value is in the document, so the form's staging is now just a copy of it. Clearing it
+      // through the form's own discard is what makes Save inert again WITHOUT a second write.
+      this.form.actions().discard();
+      this.staged.clear();
+      this.savedAt = Date.now();
+      this.saveNote = "saved";
+      this.adoptedNow = adopting;
+      this.confirmed.clear();
+      this.confirmedFlags.clear();
+      this.draftEdits.clear();
+      this.factoryResets.clear();
+      clearDraft();
+      // The saved layer is now the one in force, so the "where these values come from" line is
+      // stale until it is read again; a save is also a fresh reason to ask.
+      this.effectiveRequested = false;
+      this.effectiveFailures = 0;
+      // A pending retry would otherwise fire a second GET next to this fresh read.
+      if (this.effectiveTimer !== undefined) {
+        clearTimeout(this.effectiveTimer);
+        this.effectiveTimer = undefined;
       }
+      void this.loadEffective();
     } catch {
       this.failed = true;
     } finally {
@@ -828,51 +1126,300 @@ export class HindsightCardController {
     }
   }
 
+  /** The complete op list for one Save, in the order the page reads it. */
+  private planOps(): { ops: SettingsOp[]; added: string[] } {
+    const user: SettingsOp[] = [];
+    for (const [field, value] of this.staged) {
+      // The confirmation itself is controller state (`confirmed`), never a settings key; these
+      // names are filtered defensively in case an older draft carried one.
+      if (field === "bankIdConfirmed" || field === "apiUrlConfirmed") continue;
+      // A control put back on the value in force plans no write (G-15).
+      if (value === this.inForce(field)) continue;
+      user.push({ op: "set", path: [field], value });
+    }
+    user.push(...this.formFieldOps());
+    // The token rides the same mutation as everything else, so one Save is one write. A blank secret
+    // field plans nothing: blank has always meant "leave the stored token alone", and deletion is
+    // its own explicit action (`removeToken`).
+    const token = this.form.field(SECRET_FIELD).text.trim();
+    if (token !== "") user.push({ op: "set", path: [SECRET_FIELD], value: token });
+    // Nothing the user changed means NO ops at all — including the manifest. Pressing Save on an
+    // untouched page must not claim anything for this page; that was a silent first-save adoption,
+    // and it also made "Saved" a lie (G-04, G-11).
+    if (user.length === 0) return { ops: [], added: [] };
+    // What this save supplies is exactly what it wrote (and what it cleared stops being supplied),
+    // named in one manifest op inside the SAME mutation. The fields it did not name are untouched:
+    // no value of theirs is written, and the shared config file keeps supplying them (G-07, G-11).
+    const ownership = this.ownershipOp(user);
+    return { ops: ownership.op === undefined ? user : [...user, ownership.op], added: ownership.added };
+  }
+
   /**
-   * The ops that adopt this page without rewriting what it never showed.
+   * The manifest op for one write: `ownedFields` names exactly the settings this page supplies.
    *
-   * The overrides layer outranks the shared config file, so every field this page projects is
-   * replaced by whatever the page holds — its defaults included. Writing the RESOLVED values at
-   * adoption keeps the effective configuration exactly as it was a second earlier (`autoInject:
-   * "recall"`, `autoInjectEveryTurn: true`, `injectTimeoutMs: 40000`, `retainSessions` and the rest
-   * all survive the click), while the user's own edit rides on top of them. Fields the user staged
-   * are skipped here and written by the caller, so one value never lands twice.
+   * The Loader resolves every schema default into the document the host half reads, so the page's
+   * layer cannot be inferred from which keys the document carries. This manifest is the explicit,
+   * per-field record: a key is added when the page writes a value for it, and dropped when the page
+   * clears it (so the file's value is in force again, and a schema default is not mistaken for the
+   * page's choice).
    *
-   * Without a resolved read (an older host half, or a failed GET) the baseline is `adopted` alone:
-   * `toRuntimeConfig` projects only the keys the document carries, so every untouched field stays
-   * the file's.
+   * A document an OLDER build adopted as a whole has no manifest need: `adopted: true` already
+   * means "every field this document carries", and rewriting it here would change its meaning, so
+   * the legacy document is left alone.
+   *
+   * @param ops - the value ops of this one write.
+   * @returns the manifest op (absent when the manifest does not change) and the keys it adds.
    */
-  private adoptionBaseline(staged: ReadonlySet<string>): SettingsOp[] {
-    if (this.scope.getSnapshot().value?.adopted === true) return [];
-    const ops: SettingsOp[] = [{ op: "set", path: ["adopted"], value: true }];
-    const eff = this.effectiveConfig;
-    if (!eff) return ops;
-    const keep: Array<[string, unknown]> = [
-      ["enabled", eff.enabled],
-      ["serverMode", eff.serverMode],
-      ["autoInject", eff.autoInject],
-      ["autoInjectEveryTurn", eff.autoInjectEveryTurn],
-      ["injectTimeoutMs", eff.injectTimeoutMs > 0 ? eff.injectTimeoutMs : undefined],
-      ["retainSessions", eff.retainSessions],
-      ["compactionAware", eff.compactionAware],
-      ["rehydrateMode", eff.rehydrateMode],
-      ["codeFactEnabled", eff.codeFactEnabled],
-      ["autoSeed", eff.autoSeed],
-      ["optInOnly", eff.optInOnly],
-      ["logLevel", eff.logLevel],
-    ];
-    for (const [field, value] of keep) {
-      if (staged.has(field) || value === undefined) continue;
-      ops.push({ op: "set", path: [field], value });
+  private ownershipOp(ops: readonly SettingsOp[]): { op?: SettingsOp; added: string[] } {
+    const value = this.scope.getSnapshot().value;
+    if (value?.adopted === true) return { added: [] };
+    const current: Set<string> = parseOwnedFields(value?.ownedFields);
+    const next = new Set<string>(current);
+    for (const op of ops) {
+      const key = op.path[0];
+      if (typeof key !== "string" || !isRuntimeKey(key)) continue;
+      if (op.op === "set") next.add(key);
+      else next.delete(key);
+    }
+    const added = [...next].filter((key) => !current.has(key));
+    if (added.length === 0 && next.size === current.size) return { added };
+    return { op: { op: "set", path: ["ownedFields"], value: serializeOwnedFields(next) }, added };
+  }
+
+  /**
+   * The form fields as ops, computed here instead of by `form.save()`.
+   *
+   * The host form model stages text and would write it in a SECOND mutation; this page needs the
+   * same decision inside its one write. A field whose text is unchanged plans nothing, so the
+   * "dirty" flag and the plan can never disagree. Numbers are parsed the same way the form's own
+   * `settingsNumberField` parses them.
+   */
+  private formFieldOps(): SettingsOp[] {
+    const ops: SettingsOp[] = [];
+    const value = this.scope.getSnapshot().value ?? {};
+    for (const field of FORM_FIELDS) {
+      const text = this.form.field(field).text.trim();
+      const current = value[field];
+      if (field === "apiPort" || field === "injectTimeoutMs") {
+        if (text === "") {
+          if (current !== undefined) ops.push({ op: "unset", path: [field] });
+          continue;
+        }
+        const parsed = Number(text);
+        if (!Number.isFinite(parsed)) continue; // out of bounds; `save` refused before this ran
+        if (parsed !== current) ops.push({ op: "set", path: [field], value: parsed });
+        continue;
+      }
+      if (text === "") {
+        if (typeof current === "string" && current !== "") ops.push({ op: "unset", path: [field] });
+        continue;
+      }
+      if (text !== String(current ?? "")) ops.push({ op: "set", path: [field], value: text });
     }
     return ops;
   }
 
+  /** Form fields whose text is outside the schema's bounds, named in render order. */
+  private outOfBoundsFields(): string[] {
+    const bad: string[] = [];
+    for (const field of FORM_FIELDS) {
+      const text = this.form.field(field).text.trim();
+      if (text === "") continue;
+      if (field === "apiPort") {
+        const value = Number(text);
+        if (!Number.isInteger(value) || value < FIELD_LIMITS.apiPort.min || value > FIELD_LIMITS.apiPort.max) {
+          bad.push(field);
+        }
+      }
+      if (field === "injectTimeoutMs") {
+        const value = Number(text);
+        if (!Number.isFinite(value) || value < FIELD_LIMITS.injectTimeoutMs.min) bad.push(field);
+      }
+    }
+    return bad;
+  }
+
+  /**
+   * The one staged change that still needs its confirmation.
+   *
+   * A move is a move only when it changes the value MEMORY USES. Clearing a page value the page
+   * never supplied writes nothing and moves nothing, so it raises no dialog — the old code asked,
+   * spent the click, and then wrote an empty plan (G-05, G-17).
+   */
+  private moveNeedingConfirmation(): PendingSwitch | undefined {
+    const value = this.scope.getSnapshot().value ?? {};
+    const bankInForce = String(this.effective("bankId") ?? "").trim();
+    const bankDraft = this.form.field("bankId").text.trim();
+    const storedBank = typeof value.bankId === "string" ? value.bankId.trim() : "";
+    if (this.edited.has("bankId") && this.confirmed.get("bankId") !== bankDraft) {
+      if (bankDraft !== "" && bankInForce !== "" && bankDraft !== bankInForce) {
+        return { field: "bankId", from: bankInForce, to: bankDraft };
+      }
+      // Clearing moves memory only when THIS PAGE is the layer supplying the bank.
+      if (bankDraft === "" && storedBank !== "" && bankInForce !== "") {
+        return { field: "bankId", from: bankInForce, to: "" };
+      }
+    }
+    const urlInForce = String(this.effective("apiUrl") ?? "").trim();
+    const urlDraft = this.form.field("apiUrl").text.trim();
+    const storedUrl = typeof value.apiUrl === "string" ? value.apiUrl.trim() : "";
+    if (this.edited.has("apiUrl") && this.confirmed.get("apiUrl") !== urlDraft) {
+      if (urlDraft !== "" && urlInForce !== "" && urlDraft !== urlInForce) {
+        return { field: "apiUrl", from: urlInForce, to: urlDraft };
+      }
+      if (urlDraft === "" && storedUrl !== "" && urlInForce !== "") {
+        return { field: "apiUrl", from: urlInForce, to: "" };
+      }
+    }
+    // The template decides the bank only while no shared bank is set; renaming it then moves every
+    // session's memory, so it takes the same confirmation the bank id does (G-12).
+    const templateInForce = String(this.effective("bankIdTemplate") ?? "").trim();
+    const templateDraft = this.form.field("bankIdTemplate").text.trim();
+    if (
+      this.edited.has("bankIdTemplate") &&
+      bankInForce === "" &&
+      templateDraft !== "" &&
+      templateDraft !== templateInForce &&
+      this.confirmed.get("bankIdTemplate") !== templateDraft
+    ) {
+      return { field: "bankIdTemplate", from: templateInForce, to: templateDraft };
+    }
+    // Turning opt-in OFF widens what memory keeps, which is the one direction that needs a yes.
+    if (this.staged.get("optInOnly") === false && this.inForce("optInOnly") === true && !this.confirmedFlags.has("optInOnly")) {
+      return { field: "optInOnly", from: "on", to: "off" };
+    }
+    return undefined;
+  }
+
   private discard(): void {
     this.staged.clear();
+    this.confirmed.clear();
+    this.draftEdits.clear();
+    this.factoryResets.clear();
     this.failed = false;
     this.form.actions().discard();
+    clearDraft();
     this.publish();
+  }
+
+  /**
+   * Put one form field back on the value the DOCUMENT already holds, staging no write.
+   *
+   * The host form's `resetField` stages the base value and, when the user's own layer has the key,
+   * plans an `unset` — so cancelling a confirmation and pressing Save would delete the saved bank
+   * even though the user only dismissed the prompt. Editing to the current stored text makes the
+   * form's own unchanged-value check skip the field entirely.
+   */
+  private restoreFormField(field: string): void {
+    this.edited.delete(field);
+    this.factoryResets.delete(field);
+    this.draftEdits.delete(field);
+    this.form.actions().edit(field, this.formText(field, this.scope.getSnapshot().value?.[field]));
+  }
+
+  /** One form field's value as the text control shows it. */
+  private formText(field: string, value: unknown): string {
+    if (field === "apiPort" || field === "injectTimeoutMs") {
+      return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+    }
+    return typeof value === "string" ? value : "";
+  }
+
+  /**
+   * Mirror the current unsaved edits into this tab's `sessionStorage`.
+   *
+   * Called after every mutation that can change the draft (edit/stage/reset/cancel). Cheap: a
+   * handful of strings, and a storage-less environment is a no-op. The token and any confirmation
+   * stay out by construction (see DRAFT_POLICY and `confirmed`).
+   */
+  private persistDraft(): void {
+    const staged: Array<[string, DraftScalar]> = [];
+    for (const [field, value] of this.staged) {
+      if (!DRAFT_POLICY.stagedFields.has(field)) continue;
+      if (typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) {
+        staged.push([field, value]);
+      }
+    }
+    storeDraft(
+      {
+        edits: [...this.draftEdits],
+        // The resets are what keep a factory value's chip and preview alive across a reload; losing
+        // them turned "reset to the default" back into "inherited from the file" (G-01).
+        resets: [...this.factoryResets],
+        staged,
+        savedAt: Date.now(),
+        fingerprint: this.configFingerprint(),
+      },
+      DRAFT_POLICY
+    );
+  }
+
+  /**
+   * What a draft is only valid for: the settings revision, whether the page is a legacy whole-page
+   * layer, and the manifest of fields it supplies.
+   *
+   * A draft from another revision belongs to a document someone else has since written, and the
+   * switches it restores are exactly the ones the old page used to apply to a stranger's profile
+   * (G-13). The revision is what `SettingsScopeSnapshot` already gives the page.
+   */
+  private configFingerprint(): string {
+    const snapshot = this.scope.getSnapshot();
+    const stage = snapshot.value?.adopted === true ? "page" : "file";
+    // The manifest is part of the identity too: a draft written before this page supplied a field
+    // is not a draft of the same page state (the revision already moves on a save, so this is the
+    // second lock on the same door).
+    return `${snapshot.revision ?? 0}|${stage}|${String(snapshot.value?.ownedFields ?? "")}`;
+  }
+
+  /**
+   * Re-apply a draft left by an earlier controller in THIS tab (a page reload, or the plugin being
+   * re-applied). Bank/endpoint edits come back as edits, not as consent: Save raises the same
+   * confirmation a human edit would, because `confirmed` starts empty.
+   */
+  private restoreDraft(): void {
+    const draft = loadDraft(DRAFT_POLICY);
+    if (!draft) return;
+    // A draft is a convenience, never a source of truth: one from a document that has moved on (a
+    // newer revision) or one older than the TTL is dropped rather than replayed onto it (G-13).
+    if (Date.now() - draft.savedAt > DRAFT_TTL_MS) {
+      clearDraft();
+      return;
+    }
+    if (draft.fingerprint !== this.configFingerprint()) {
+      clearDraft();
+      return;
+    }
+    for (const [field, value] of draft.staged) this.staged.set(field, value);
+    const actions = this.form.actions();
+    for (const [field, text] of draft.edits) {
+      actions.edit(field, text);
+      this.draftEdits.set(field, text);
+      if (field === "bankId" || field === "apiUrl") this.edited.add(field);
+    }
+    for (const field of draft.resets) this.factoryResets.add(field);
+    if (draft.staged.length || draft.edits.length) {
+      this.draftRestored = true;
+      this.publish();
+    }
+  }
+
+  /**
+   * Subscribe to this page's dirty flag.
+   *
+   * The settings dialog is the host's and can close without a hook, so the leave guard cannot be a
+   * React effect inside the section: it dies with the unmounted section while the draft lives on.
+   * The plugin's `ctx.effect` owns the subscription for the page's whole lifetime instead, and this
+   * is the one method that lets it see the controller's state without React.
+   */
+  watchDirty(listener: (dirty: boolean) => void): () => void {
+    let last = this.store.getSnapshot().dirty;
+    listener(last);
+    return this.store.subscribe(() => {
+      const dirty = this.store.getSnapshot().dirty;
+      if (dirty === last) return;
+      last = dirty;
+      listener(dirty);
+    });
   }
 
   /**
@@ -905,15 +1452,36 @@ export class HindsightCardController {
   }
 
   private effective(field: string): unknown {
-    if (this.staged.has(field)) return this.staged.get(field);
+    return this.staged.has(field) ? this.staged.get(field) : this.inForce(field);
+  }
+
+  /**
+   * Whether THIS PAGE supplies one setting.
+   *
+   * Two ways, mirroring the projection: the manifest names it, or the document was saved by an
+   * older build that adopted the whole page (`adopted: true`).
+   */
+  private pageOwns(field: string): boolean {
+    const value = this.scope.getSnapshot().value;
+    return value?.adopted === true || (isRuntimeKey(field) && parseOwnedFields(value?.ownedFields).has(field));
+  }
+
+  /**
+   * The value memory would use for one key RIGHT NOW, ignoring anything staged on this page.
+   *
+   * Separate from {@link effective} because the page has to compare a staged value with the value in
+   * force: a select returned to the value in force is not a change, and staging it as one made Save
+   * light up for nothing (G-15).
+   */
+  private inForce(field: string): unknown {
     const snapshot = this.scope.getSnapshot().value;
     const value = snapshot?.[field];
     const inForce = this.effectiveConfig as unknown as Record<string, unknown> | undefined;
-    // The document only owns this field once it has been SAVED. Before that its value is the
-    // host's schema default (a local daemon on 9077, no bank), and rendering that over a working
-    // self-hosted server is the mistake this page used to make — so the value in force wins until
-    // adoption sets the document's own.
-    if (snapshot?.adopted === true && value !== undefined) return value;
+    // The document only supplies this field once the user has SAVED it (or an older build adopted
+    // the whole page). Before that its value is the host's schema default (a local daemon on 9077,
+    // no bank), and rendering that over a working self-hosted server is the mistake this page used
+    // to make — so the value in force wins for every field the page does not supply.
+    if (this.pageOwns(field) && value !== undefined) return value;
     if (inForce?.[field] !== undefined) return inForce[field];
     if (value !== undefined) return value;
     return (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field];
@@ -934,9 +1502,9 @@ export class HindsightCardController {
     // lie the user cannot act on, so the page stops claiming it.
     const stalled = asking && Date.now() - (this.setupRequestedAt ?? 0) > SETUP_ANSWER_TIMEOUT_MS;
     const boolean = (field: string): boolean => this.effective(field) === true;
-    const stagedDirty = [...this.staged].some(
-      ([field, value]) => value !== this.scope.getSnapshot().value?.[field]
-    );
+    // Compared with the value IN FORCE, not with the document: a select moved back to what memory
+    // already uses is not a pending change (G-15).
+    const stagedDirty = [...this.staged].some(([field, value]) => value !== this.inForce(field));
     return {
       available: shell.available,
       writable: shell.writable,
@@ -949,6 +1517,8 @@ export class HindsightCardController {
       autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
       injectTimeoutMs: this.form.field("injectTimeoutMs"),
       effective: this.effectiveConfig,
+      factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,
+      factoryResets: [...this.factoryResets],
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
       enabled: boolean("enabled"),
@@ -984,6 +1554,15 @@ export class HindsightCardController {
       check: { ...this.check },
       pending: this.pending,
       savedAt: this.savedAt,
+      saveNote: this.saveNote,
+      saveBlocked: this.saveBlocked,
+      invalidFields: [...this.invalidFields],
+      effectiveRead: this.effectiveRead,
+      unknownEffective: this.effectiveConfig?.missing ?? [],
+      ownedFields: [...parseOwnedFields(this.scope.getSnapshot().value?.ownedFields)],
+      draftRestored: this.draftRestored,
+      adoptedNow: this.adoptedNow,
+      tokenRemovalPending: this.tokenRemovalPending,
     };
   }
 }

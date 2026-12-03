@@ -251,13 +251,37 @@ export function settingsTextField(field: string): FieldSpec {
  */
 export const SettingsForm = (props: { children?: ReactNode }) => createElement(Fragment, null, props.children);
 
-export const SettingsValueField = (props: { label: string; hint?: string }) =>
-  createElement("div", { "data-field": props.label }, props.hint ?? null);
+export const SettingsValueField = (props: {
+  label: string;
+  hint?: string;
+  placeholder?: string;
+  resetLabel?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
+}) =>
+  createElement(
+    "div",
+    {
+      "data-field": props.label,
+      "data-placeholder": props.placeholder ?? "",
+      "data-reset-label": props.resetLabel ?? "",
+      // The a11y wiring is part of what the page BUILDS: the test reads the attributes the control
+      // asked for, not what a browser computed.
+      "aria-describedby": props["aria-describedby"],
+      "aria-invalid": props["aria-invalid"] === true ? "true" : undefined,
+    },
+    props.hint ?? null,
+  );
 
 export const SettingsSecretField = (props: { label: string }) => createElement("div", { "data-field": props.label });
 
-export const Switch = (props: { checked: boolean; label: string; disabled?: boolean }) =>
-  createElement("button", { "data-switch": props.label, "aria-checked": props.checked, disabled: props.disabled });
+export const Switch = (props: { checked: boolean; label: string; disabled?: boolean; "aria-describedby"?: string }) =>
+  createElement("button", {
+    "data-switch": props.label,
+    "aria-checked": props.checked,
+    "aria-describedby": props["aria-describedby"],
+    disabled: props.disabled,
+  });
 
 export const Button = (props: {
   icon?: ReactNode;

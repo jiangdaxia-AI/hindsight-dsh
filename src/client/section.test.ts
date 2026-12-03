@@ -18,6 +18,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import { HindsightSection, type SectionProps } from "./HindsightSection";
 import type { CardState, LibrariesState } from "./controller";
+import { DEFAULT_SETTINGS } from "../fields";
+import type { EffectiveConfigPayload } from "../config-contract";
 
 /**
  * The hooks runtime the page's components read instead of React's.
@@ -154,6 +156,8 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     autoInjectEveryTurn: false,
     injectTimeoutMs: field(),
     effective: undefined,
+    factoryDefaults: { ...DEFAULT_SETTINGS },
+    factoryResets: [],
     rehydrateMode: "handle",
     logLevel: "info",
     enabled: true,
@@ -174,6 +178,15 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     check: { status: "idle", at: undefined, error: undefined },
     pending: undefined,
     savedAt: undefined,
+    saveNote: undefined,
+    saveBlocked: undefined,
+    invalidFields: [],
+    effectiveRead: "ready",
+    unknownEffective: [],
+    ownedFields: [],
+    draftRestored: false,
+    adoptedNow: false,
+    tokenRemovalPending: false,
     setup: { at: Date.now(), phase: "ok", code: "ok", steps: [] },
     setupPending: false,
     setupUnanswered: false,
@@ -396,6 +409,52 @@ describe("the settings page, rendered", () => {
     // user to set something nothing reads.
     expect(page(cardState()).html).toContain("daemonLlm");
     expect(page({ ...cardState(), serverMode: "self-hosted" }).html).not.toContain("daemonLlm");
+  });
+
+  // was: "shows the value in force as a placeholder until a field is reset to its factory default"
+  // now: the placeholder is never the value in force; the helper line carries it.
+  // why: the placeholder doubled as "inherited", so an empty field looked filled and a reset field
+  // looked inherited again (G-02; plan §6.1.1). The contract is now: placeholder empty for every
+  // state, and the in-force line states where the value comes from.
+  it("a reset field shows no inherited placeholder, and the in-force line carries the inherited value", () => {
+    const effective: EffectiveConfigPayload = {
+      ok: true,
+      source: "file",
+      serverMode: "self-hosted",
+      enabled: true,
+      apiUrl: "http://127.0.0.1:8888",
+      bankId: "hermes-personal",
+      bankIdTemplate: "coding-agent::{gitProject}",
+      autoInject: "recall",
+      autoInjectEveryTurn: true,
+      injectTimeoutMs: 40000,
+      retainSessions: true,
+      compactionAware: true,
+      autoSeed: false,
+      optInOnly: false,
+      codeFactEnabled: false,
+      rehydrateMode: "handle",
+      logLevel: "info",
+      apiPort: 9077,
+    };
+    const bankField = (htmlState: CardState) => {
+      const rendered = page(htmlState);
+      return {
+        placeholder: rendered.seen.find((element) => element.props["data-field"] === "bankId")?.props["data-placeholder"],
+        note: rendered.seen.find((element) => element.props["data-field-note"] === "bankId")?.props,
+        html: rendered.html,
+      };
+    };
+    // Opening: the page document is empty, and the value in force is NOT the placeholder — it is
+    // named on the in-force line, with where it comes from.
+    const inherited = bankField({ ...cardState(), effective });
+    expect(inherited.placeholder).toBe("");
+    expect(inherited.note?.["data-origin"]).toBe("inherited");
+    expect(inherited.html).toContain("hermes-personal");
+    // Reset: the field now carries the FACTORY value and its chip says so; still no placeholder.
+    const reset = bankField({ ...cardState(), effective, factoryResets: ["bankId"] });
+    expect(reset.placeholder).toBe("");
+    expect(reset.note?.["data-origin"]).toBe("page-default");
   });
 
   it("survives a profile whose settings have not loaded yet", () => {

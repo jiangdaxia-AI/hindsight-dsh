@@ -7,7 +7,8 @@
  * the schema defaults of a settings document that was never saved.
  *
  * The values come from `loadConfig`, i.e. the same resolution a session uses — file, environment,
- * and the page's overrides when it has adopted them. Nothing here mutates state.
+ * and the page's own layer for the fields the page supplies (a per-field manifest; `source` is
+ * `page` only for a document an older build adopted as a whole). Nothing here mutates state.
  */
 import type { Config } from "../vendor/coding-agents/src/core/config";
 import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload } from "./config-contract";

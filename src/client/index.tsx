@@ -49,6 +49,32 @@ export function apply(ctx: ClientContext): void {
   // reading it before the Host serves it is a supported "unavailable" state, not an error.
   const card = new HindsightCardController(ctx.configForms.get(NAMESPACE), ctx as never);
   ctx.effect(() => () => card.dispose(), "hindsight: form subscription");
+  // The leave guard lives on the PAGE, not the section: the host's Settings dialog unmounts only
+  // the active section on close (header button, mask click, Escape) and offers no before-close
+  // hook, so a component-owned listener dies with the panel while the controller keeps the draft.
+  // This stays armed for the whole page, and the draft itself is mirrored to sessionStorage by the
+  // controller, so a reload neither loses the edit nor skips the browser's warning.
+  ctx.effect(() => {
+    let armed = false;
+    const warn = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+      // The legacy field is what actually triggers the prompt in current browsers.
+      event.returnValue = "";
+    };
+    const arm = (dirty: boolean): void => {
+      if (dirty === armed) return;
+      armed = dirty;
+      if (typeof window === "undefined") return;
+      if (dirty) window.addEventListener("beforeunload", warn);
+      else window.removeEventListener("beforeunload", warn);
+    };
+    const unwatch = card.watchDirty(arm);
+    return () => {
+      unwatch();
+      if (armed && typeof window !== "undefined") window.removeEventListener("beforeunload", warn);
+      armed = false;
+    };
+  }, "hindsight: unsaved draft guard");
   ctx.effect(
     () =>
       ctx.configForms.whileServed([NAMESPACE], () =>

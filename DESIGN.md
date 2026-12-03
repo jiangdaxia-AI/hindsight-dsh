@@ -122,11 +122,12 @@ height 1.6 and `overflow-wrap: anywhere` on ids and URLs.
 
 ## Layout
 
-Base unit 4px. One column, full width of the settings pane, sections stacked
-with 12px gaps. Inside a section: rows of 12px vertical padding, label left,
-control right, hint under the label at 12px. The section owns no fixed width;
-at 375px the label/control rows stack (control under its label) because the
-host's own form rows do the same; at 768 and 1440 the rows stay two-column.
+Base unit 4px. One column, capped at 720px, sections stacked with 12px gaps.
+Inside a section: rows of 12px vertical padding, label left, control right, hint
+under the label at 12px. One breakpoint, 640px (`@media (max-width:640px)`),
+stacking the switch/select rows (control under its label) and giving the switch
+a 44px touch target; at 768 and 1440 the rows stay two-column. 375px therefore
+uses the same stacking rule the host's own form rows do.
 The settings dialog owns scroll; this section never creates its own scroll
 area.
 
@@ -146,30 +147,74 @@ Host radius scale: `--dsw-radius-sm` 8px (controls), `--dsw-radius-md` 12px,
 `--dsw-radius-lg` 16px (sections), panel 28px (the dialog, not ours). One knob:
 the host's radius variable; this section defines none of its own.
 
+## Field states
+
+Every field is in exactly one state, and the page renders that state — a chip, a
+`Default:`/`In force:` line, and (for a value field) a reset control whose label
+names the value it will write:
+
+| State | Chip | Helper |
+|---|---|---|
+| `factory` — no layer supplies it | `Default` | `Default: 7000 ms` |
+| `inherited` — the shared file supplies it | `From shared config` | `In force: 40000 ms — shared config` |
+| `page` — this page supplies it | `Set here` | `In force: <value> — this page` |
+| `page-default` — reset, not yet saved | `Set here (default)` | `In force: 7000 ms — this page` |
+| `unknown` — the key is absent / unreadable | `Unknown` | `In force: unknown` |
+
+The placeholder is never the value in force: it is empty in every state, so an
+empty field cannot read as filled and a reset field cannot read as inherited.
+A Reset that would change the value in force is previewed unconditionally
+(`Will change: 40000 ms → 7000 ms`); clearing a blank factory value says the
+shared config stays in force instead of asking for a confirmation that would
+write nothing.
+
+### Provenance and per-field ownership
+
+"Set here" is per field, not per page. A Save writes the values the user
+changed and a manifest (`ownedFields`) naming exactly those keys; the projection
+onto the runtime carries only the manifest's keys. Every field the page did not
+save stays the shared config file's — now, and after a later edit of that file.
+One reset or one switched control therefore claims one setting: opening the page
+is not consent, and neither is a single save. The status card says which half is
+in charge ("Read from the shared config file, plus the settings saved on this
+page"), and the note after a save names the same consequence for the fields it
+saved instead of claiming the whole page. A document written by an older build
+(`adopted: true`, whole page) still reads as a whole-page layer.
+
 ## Components
 
-- **StatusSummary** — one status dot + one line of truth, then a two/three
-  column `dl` of label/value pairs: mode, endpoint, bank, recall source,
-  every-message, budget, write-back. States: `loading` (skeleton line,
-  `aria-busy`), `ready`, `error` (danger dot + reason + retry), `stale` (a
-  saved value not yet confirmed).
+- **StatusSummary** — the page's ONLY `role="status"`: one status dot, one line
+  of truth, then a two/three column `dl` of label/value pairs (recall source,
+  every-message, budget, write-back) and the `Memory enabled` master switch.
+  States: `loading` (skeleton, `aria-busy`), `ready`, `older-host` (neutral:
+  this build has no config route), `unreadable` (danger dot + reason + Retry),
+  `unknown` (an answer that is not this route's payload).
 - **Section** — the host `Card`: title, optional trailing action, rows.
 - **Row** — label + hint left, control right. Hover: none (rows are not
   clickable). Focus: the control's own ring.
-- **SwitchRow** — host `Switch` with a visible label; the label is the
-  accessible name, the hint is `aria-describedby`.
+- **SwitchRow / SelectRow** — host `Switch` (and a select built to the value
+  field's metrics) with a visible label; the label is the accessible name, the
+  hint and the field note are `aria-describedby`, and a reset control puts the
+  control back on its factory default.
 - **ValueField** — host `SettingsValueField`; label tied by `id`, invalid state
-  after commit (`aria-invalid` + message), reset link per field.
+  after commit (`aria-invalid` + message), reset link labelled with the target
+  value, and the chip/helper line under it.
 - **SecretField** — host `SettingsSecretField`; never shows the stored value,
   only "configured / not configured".
 - **Buttons** — host `Button`: primary for Save, outline for Cancel/Retry,
   ghost for refresh. One primary action visible at a time.
-- **ConfirmDialog** — host `RiskConfirmation` for switching the connection away
-  from the configured server and for deleting a bank. Both name the action.
-- **Saved/Cancel bar** — appears only when the draft is dirty; Save is
-  `aria-disabled` while saving and reads "Saving…"; Cancel restores the draft.
-- **StatusLine** — inline result of a save: success (short, auto-fades by being
-  replaced on the next change), failure (persistent, with the reason).
+- **ConfirmDialog** — the inline move confirmation (`role="alertdialog"`,
+  `aria-modal`, Apply focused, Escape cancels, focus returns to the field) for a
+  bank/endpoint/mode change, a template rename while no bank is set, and turning
+  opt-in off; the host `RiskConfirmation` for deleting a bank. All name the
+  action and show `from → to`.
+- **Saved/Cancel bar** — the host's; Save is `aria-disabled` while saving and
+  reads "Saving…"; Cancel restores the draft.
+- **SaveFeedback** — at the bottom of the page, next to the host's Save: the
+  blocked reason (`pending` / `invalid` / read-only), `No changes to save` when
+  the plan is empty (never "Saved"), `Saved` when a write landed, and the note
+  naming the settings the page now supplies (a save never adopts the fields it
+  did not write).
 - **Diagnostics** — read-only: endpoint reachability (checked on demand), bank
   list with fact/session counts, last write time, and the destructive bank
   removal, separated and confirmed.
@@ -209,10 +254,15 @@ buttons), 44 for the primary action on touch widths.
 Accepted debt: the endpoint reachability probe is a manual "Check" action, so a
 dead server is reported as "last checked" rather than live (reason: no polling
 loop from a settings page); the diagnostics table is a list, not sortable
-(reason: tens of rows at most); closing the HOST's Settings dialog with a dirty
-draft cannot be intercepted by a section (the dialog is the host's component),
-so the guard is `beforeunload` for the page plus the always-visible dirty bar
-(reason: the alternative is remounting the host dialog).
+(reason: tens of rows at most); the HOST's Settings dialog still cannot be
+intercepted before it closes — it renders only the active section and offers no
+before-close hook (`SettingsSectionOwnerProps` carries `close` only). The guard
+therefore lives on the page controller (`watchDirty` + `beforeunload`), not on
+the section, so closing the dialog no longer disarms it; the unsaved draft is
+mirrored to `sessionStorage` (never the token or a confirmation) and restored by
+the next controller, so a reload keeps the work and still asks before a bank or
+endpoint move lands. Reason: the alternative is patching or remounting the
+host's dialog.
 
 ## Research Log
 

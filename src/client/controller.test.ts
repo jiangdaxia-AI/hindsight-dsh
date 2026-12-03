@@ -75,6 +75,13 @@ function controllerFor(scope: FakeScope, description = mirror([{ path: [SECRET_F
 
 afterEach(() => {
   vi.useRealTimers();
+  // Node exposes a real `sessionStorage`; the controller now mirrors unsaved drafts there, so one
+  // test's edit must not be restored by the next test's controller.
+  try {
+    globalThis.sessionStorage?.clear();
+  } catch {
+    // Storage disabled: nothing was persisted.
+  }
 });
 
 describe("settings page controller", () => {
@@ -96,27 +103,39 @@ describe("settings page controller", () => {
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(true);
   });
 
-  it("writes staged switches first, as one mutation, then the form's own fields", async () => {
+  // was: "writes staged switches first, as one mutation, then the form's own fields"
+  // now: one Save is ONE mutation, carrying the staged switch, the form edit and the manifest of
+  // the fields the page now supplies.
+  // why: two mutations meant the second carried a revision captured before the first — a conflict
+  // that applied half the page and repeated forever (G-06; plan §5.2 variant A). The old single
+  // write also carried `adopted: true`, which pinned every field the user had not touched (G-11).
+  it("writes every staged control and form field in one mutation", async () => {
     const scope = new FakeScope();
     const { card, face } = controllerFor(scope);
     card.stage("serverMode", "self-hosted");
     face.edit("apiUrl", "http://localhost:9999");
     await face.save();
-    // The first save adopts the page (see toRuntimeConfig) inside the same mutation as the switches.
+    // One mutation: the two values the user changed, and the manifest naming exactly those.
+    expect(scope.writes.length).toBe(1);
     expect(scope.writes[0]).toEqual([
-      { op: "set", path: ["adopted"], value: true },
       { op: "set", path: ["serverMode"], value: "self-hosted" },
+      { op: "set", path: ["apiUrl"], value: "http://localhost:9999" },
+      { op: "set", path: ["ownedFields"], value: JSON.stringify(["apiUrl", "serverMode"]) },
     ]);
-    expect(scope.writes[1]).toEqual([{ op: "set", path: ["apiUrl"], value: "http://localhost:9999" }]);
+    expect(scope.writes[0]!.some((op) => op.path[0] === "adopted")).toBe(false);
     // Both halves clear on success, so Save goes inert again.
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(false);
     expect(scope.value.serverMode).toBe("self-hosted");
     expect(scope.value.apiUrl).toBe("http://localhost:9999");
-    // Adoption is once: a later save writes no marker again.
+    // A later save adds its field to the manifest, writes no marker again, and still one mutation.
     const writesBefore = scope.writes.length;
     card.stage("logLevel", "debug");
     await face.save();
-    expect(scope.writes[writesBefore]).toEqual([{ op: "set", path: ["logLevel"], value: "debug" }]);
+    expect(scope.writes.length).toBe(writesBefore + 1);
+    expect(scope.writes[writesBefore]).toEqual([
+      { op: "set", path: ["logLevel"], value: "debug" },
+      { op: "set", path: ["ownedFields"], value: JSON.stringify(["apiUrl", "logLevel", "serverMode"]) },
+    ]);
   });
 
   it("never writes a blank token, leaving the stored one in place", async () => {
