@@ -162,6 +162,9 @@ const en = {
   autoInjectEveryTurn: "Recall on every message",
   autoInjectEveryTurnHint:
     "Ask the configured source on every message instead of only a session's first prompt. Retrieval only: no model call and nothing cached, so a slow bank costs that one turn and is retried by the next.",
+  backgroundRecall: "Background recall",
+  backgroundRecallHint:
+    "With raw recall selected, ask the bank without holding the first step and deliver the answer on a later step of the same turn. A one-step answer may get no memory, and nothing carries into the next turn; off keeps the synchronous wait.",
   injectTimeoutMs: "Memory wait budget (ms)",
   injectTimeoutMsHint:
     "How long one step waits for memory before continuing without it. Leave blank to keep the value in force above — raise it when a large bank answers slower than that and the block arrives empty.",
@@ -363,6 +366,9 @@ const zh: typeof en = {
   autoInjectEveryTurn: "每条消息都召回",
   autoInjectEveryTurnHint:
     "每条消息都向已选的来源召回一次，而不只在会话第一次提问时。只做检索：不调用模型、不缓存，慢一次只影响那一轮，下一轮会用自己的问题重试。",
+  backgroundRecall: "后台召回",
+  backgroundRecallHint:
+    "选择原始召回时，先不阻塞第一步就向记忆库发请求，并在同一轮后续步骤中投递结果。只有一步的回答可能拿不到记忆，结果也不会带入下一轮；关闭即保持同步等待。",
   injectTimeoutMs: "等待记忆的预算（毫秒）",
   injectTimeoutMsHint:
     "每一步最多等记忆多久，超时就先继续。留空表示沿用上面「生效配置」里的值；记忆库较大、回答更慢时把它调高。",

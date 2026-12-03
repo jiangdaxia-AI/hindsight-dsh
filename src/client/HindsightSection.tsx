@@ -1099,6 +1099,15 @@ export function HindsightSection(props: SectionProps) {
             props.stage("autoInjectEveryTurn", next);
           }}
         />
+        <SwitchRow
+          label={t("backgroundRecall")}
+          hint={t("backgroundRecallHint")}
+          checked={state.backgroundRecall}
+          disabled={disabled || state.autoInject !== "recall"}
+          onChange={(next) => {
+            props.stage("backgroundRecall", next);
+          }}
+        />
         {valueField("inject-timeout", "injectTimeoutMs", state.injectTimeoutMs, true)}
         <SwitchRow
           label={t("retainSessions")}

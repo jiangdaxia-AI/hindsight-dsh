@@ -152,6 +152,7 @@ every session of that profile.
 | uv directory | — | Where `uv`/`uvx` live, when dsh cannot find them. Blank searches the usual install locations. |
 | Provider / Base URL / Model / API key | — | The model the **local** server extracts facts with, when you would rather name it than let the one-click setup resolve it. |
 | First prompt receives | A reflect synthesis | `reflect`, `pages`, `recall` or `nothing`. |
+| Recall in the background | off | With `recall`, ask the bank without holding the first step and deliver the answer on a later step of the same turn. A one-step answer may get no memory; nothing carries into the next turn. |
 | Write sessions back | on | Store each completed exchange. |
 | Survive context compaction | on | Keep what compaction removes recoverable. |
 | Retain code changes | off | One code-grounded fact per turn that changed files. |

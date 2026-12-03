@@ -22,6 +22,7 @@ export type ConfigView = Pick<
   | "bankIdTemplate"
   | "autoInject"
   | "autoInjectEveryTurn"
+  | "backgroundRecall"
   | "injectTimeoutMs"
   | "retainSessions"
   | "compactionAware"
@@ -56,6 +57,7 @@ export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): Effect
     bankIdTemplate: cfg.bankIdTemplate ?? "",
     autoInject: cfg.autoInject,
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
+    backgroundRecall: cfg.backgroundRecall === true,
     injectTimeoutMs: cfg.injectTimeoutMs,
     retainSessions: cfg.retainSessions,
     compactionAware: cfg.compactionAware,

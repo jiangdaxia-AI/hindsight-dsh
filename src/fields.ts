@@ -86,6 +86,11 @@ export interface DshSettings {
    */
   autoInjectEveryTurn: boolean;
   /**
+   * Ask the bank for the turn's raw recall WITHOUT holding the first step, and deliver the answer
+   * on a later step of the same turn. Off by default; only active with `autoInject: "recall"`.
+   */
+  backgroundRecall: boolean;
+  /**
    * How long one step may wait for retrieval, in milliseconds.
    *
    * The same budget the runtime holds pages+recall to. A populated bank can take tens of seconds to
@@ -126,6 +131,7 @@ export const DEFAULT_SETTINGS: DshSettings = {
   setupStatus: "",
   autoInject: "reflect",
   autoInjectEveryTurn: false,
+  backgroundRecall: false,
   injectTimeoutMs: 7000,
   retainSessions: true,
   compactionAware: true,
@@ -151,6 +157,7 @@ export const SELECT_FIELDS = {
 export const SWITCH_FIELDS = [
   "enabled",
   "autoInjectEveryTurn",
+  "backgroundRecall",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",

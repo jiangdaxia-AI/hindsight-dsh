@@ -77,6 +77,7 @@ const IN_FORCE: EffectiveConfigPayload = {
   bankIdTemplate: "coding-agent::{gitProject}",
   autoInject: "recall",
   autoInjectEveryTurn: true,
+  backgroundRecall: true,
   injectTimeoutMs: 40000,
   retainSessions: true,
   compactionAware: true,
@@ -141,6 +142,7 @@ describe("settings page safety", () => {
     expect(state.serverMode).toBe("self-hosted");
     expect(state.autoInject).toBe("recall");
     expect(state.autoInjectEveryTurn).toBe(true);
+    expect(state.backgroundRecall).toBe(true);
     expect(state.effective?.apiUrl).toBe("http://127.0.0.1:8888");
     expect(state.effective?.bankId).toBe("hermes-personal");
     expect(state.effective?.injectTimeoutMs).toBe(40000);
@@ -169,6 +171,7 @@ describe("settings page safety", () => {
     expect(valueOf("serverMode")).toBe("self-hosted");
     expect(valueOf("autoInject")).toBe("recall");
     expect(valueOf("autoInjectEveryTurn")).toBe(true);
+    expect(valueOf("backgroundRecall")).toBe(true);
     expect(valueOf("injectTimeoutMs")).toBe(40000);
     expect(valueOf("autoSeed")).toBe(false);
     expect(valueOf("logLevel")).toBe("info");

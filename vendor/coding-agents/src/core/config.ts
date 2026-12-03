@@ -211,6 +211,20 @@ export interface RawConfig {
    *  Pays off only on a bank that answers within that budget: a source that always times out turns
    *  "one empty block per session" into one per turn. Deliberately NOT content-truncating to fit. */
   autoInjectEveryTurn?: boolean;
+  /**
+   * Ask the bank for the turn's raw recall WITHOUT holding the first step, and inject the answer on
+   * a later step of the SAME turn (default false).
+   *
+   * Opt-in and DSH-only, because it needs a lifecycle a one-shot hook harness does not have: a
+   * current-turn coordinate and a cancellable step signal. Active only with `autoInject: "recall"`
+   * — the raw source — and only when the host supplies `{turn, step, signal}`; otherwise the
+   * synchronous path runs exactly as before.
+   *
+   * The honest cost: an answer that never gets a continuation (a one-step turn) is simply not
+   * delivered. Nothing is carried into the next turn, and the status reports `skipped`/`pending`
+   * rather than pretending memory arrived.
+   */
+  backgroundRecall?: boolean;
   /** @deprecated Use `autoInject`. Still honoured: false = `autoInject: "none"`, true = "reflect";
    *  ignored when `autoInject` is set. Setting it logs a deprecation warning. */
   autoReflect?: boolean;
@@ -441,6 +455,8 @@ export interface Config {
   autoInject: AutoInject;
   /** Re-ask the configured retrieval source on every user turn — see RawConfig.autoInjectEveryTurn. */
   autoInjectEveryTurn: boolean;
+  /** Opt-in background raw recall — see RawConfig.backgroundRecall. */
+  backgroundRecall: boolean;
   pageSearchLimit: number;
   recallOptions: Record<string, unknown>;
   toolGuideExtra?: string;
@@ -846,6 +862,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     reflectBudget: resolveReflectBudget(raw),
     autoInject: resolveAutoInject(raw),
     autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
+    backgroundRecall: raw.backgroundRecall === true,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
     // Same shape as retainMetadata: an object, or nothing. An array would spread into numeric
     // keys and reach the API as garbage, so it is rejected like any other non-object.
@@ -1009,6 +1026,7 @@ const ENV_KEYS = {
   injectTimeoutMs: "HINDSIGHT_INJECT_TIMEOUT_MS",
   reflectBudget: "HINDSIGHT_REFLECT_BUDGET",
   autoInject: "HINDSIGHT_AUTO_INJECT",
+  backgroundRecall: "HINDSIGHT_BACKGROUND_RECALL",
   pageSearchLimit: "HINDSIGHT_PAGE_SEARCH_LIMIT",
   toolGuideExtra: "HINDSIGHT_TOOL_GUIDE_EXTRA",
   autoReflect: "HINDSIGHT_AUTO_REFLECT",
@@ -1046,6 +1064,7 @@ const ENV_BOOLEANS = new Set<keyof RawConfig>([
   "compactionRetain",
   "codeFactEnabled",
   "autoReflect",
+  "backgroundRecall",
   "autoSeed",
   "codebaseSurvey",
   "autoUpdate",

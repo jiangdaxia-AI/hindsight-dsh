@@ -152,6 +152,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     serverMode: "daemon",
     autoInject: "reflect",
     autoInjectEveryTurn: false,
+    backgroundRecall: false,
     injectTimeoutMs: field(),
     effective: undefined,
     rehydrateMode: "handle",
