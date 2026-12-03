@@ -19,6 +19,7 @@
  */
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { CONFIG_PATH, type Config } from "../vendor/coding-agents/src/core/config";
+import { DEFAULT_RECALL_OPTIONS } from "../vendor/coding-agents/src/core/hindsight";
 import { diagFilePath } from "../vendor/coding-agents/src/core/diag";
 import { logFilePath, logsDir } from "../vendor/coding-agents/src/core/log";
 import { syncStatus, type StatusClient, type SyncStatus } from "../vendor/coding-agents/src/core/status";
@@ -46,6 +47,10 @@ export const CONVERSATION_PREFIX = "conversation:";
 const DEFAULT_DOCUMENT_LIMIT = 20;
 /** Ceiling on `--limit`: a report nobody can read is not a report, and the server caps nothing. */
 const MAX_DOCUMENT_LIMIT = 500;
+/** The fact classes the recall API accepts in `types` — the same enum the tools offer. */
+const CANONICAL_FACT_TYPES = new Set(["observation", "world", "experience"]);
+/** The recall API's budgets. Anything else in a stored override is unreadable, not "mid". */
+const RECALL_BUDGETS = new Set(["low", "mid", "high"]);
 
 const HELP_TEXT = `hindsight — this project's memory
 
@@ -53,6 +58,7 @@ const HELP_TEXT = `hindsight — this project's memory
   /hindsight banks                    the bank(s) this profile manages (its own, plus manageBanks)
   /hindsight bank <bank_id>           one managed bank in detail: documents, pages, running extractions
   /hindsight documents <bank_id>      that bank's documents, newest write first
+  /hindsight status                   readiness: resolved memory policy, this bank's records, honestly partial
   /hindsight doctor                   plugin self-check: bind line, daemon, config, logs
   /hindsight help                     this text
 
@@ -112,6 +118,20 @@ export interface DocumentsResponse {
   items: DocumentRow[];
 }
 
+/** The RFC 3339 instant the bank last accepted a memory write, when the server reports one. */
+export type BankStats = {
+  /** `nodes_by_fact_type` restricted to the three canonical classes; a class the server did not
+   *  report (or reported as a non-integer) is `null` — never 0, which is a real count. */
+  nodes: { observation: number | null; world: number | null; experience: number | null };
+  totalDocuments: number | null;
+  pendingOperations: number | null;
+  lastMemoryWriteAt: string | null;
+};
+
+/** Why a stats read produced no report. `not-found` is deliberately NOT "empty bank": an older
+ *  server, a different deployment and a bank that has never been written to all answer 404. */
+export type BankStatsUnavailable = "not-found" | "rate-limited" | "unreadable";
+
 /** The read-only slice of the server this module needs. */
 export interface InspectApi {
   banks(): Promise<BanksResponse>;
@@ -121,6 +141,8 @@ export interface InspectApi {
   pages(bankId: string): Promise<string[]>;
   activeOperations(bankId: string): Promise<number | null>;
   health(): Promise<boolean>;
+  /** The bank's own counters, for `status`. Exactly one GET, no widening. */
+  stats(bankId: string): Promise<BankStats | BankStatsUnavailable>;
 }
 
 /**
@@ -250,6 +272,54 @@ export function createInspectApi(transport: InspectTransport): InspectApi {
         return false;
       }
     },
+
+    async stats(bankId: string): Promise<BankStats | BankStatsUnavailable> {
+      // The one request this report makes. `req` normally sleeps and retries a 429, which for a
+      // report the user is staring at would turn "the server is rate limiting me" into a silent
+      // pause; 429 and 404 are therefore TOLERATED and classified here. A single 401 refresh still
+      // happens inside `req`, under this same deadline.
+      let response: Response;
+      try {
+        response = await transport.req(
+          "GET",
+          bankUrl(bankId, "/stats"),
+          undefined,
+          [404, 429],
+          REQUEST_TIMEOUT_MS
+        );
+      } catch {
+        return "unreadable";
+      }
+      if (response.status === 404) return "not-found";
+      if (response.status === 429) return "rate-limited";
+      if (!response.ok) return "unreadable";
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        return "unreadable";
+      }
+      if (!isRecord(body)) return "unreadable";
+      // EVERY field is allowlisted and read independently: a counter the server left out stays
+      // unknown, and only a JSON integer is a count. `true` and "3" are not numbers here — a
+      // report that coerces them invents data the server never claimed.
+      const count = (value: unknown): number | null =>
+        typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+      const byType = isRecord(body.nodes_by_fact_type) ? body.nodes_by_fact_type : {};
+      return {
+        nodes: {
+          observation: count(byType.observation),
+          world: count(byType.world),
+          experience: count(byType.experience),
+        },
+        totalDocuments: count(body.total_documents),
+        pendingOperations: count(body.pending_operations),
+        lastMemoryWriteAt:
+          typeof body.last_memory_write_at === "string" && body.last_memory_write_at !== ""
+            ? body.last_memory_write_at
+            : null,
+      };
+    },
   };
 }
 
@@ -275,6 +345,7 @@ export type InspectRequest =
   | { kind: "banks" }
   | { kind: "bank"; bankId: string }
   | { kind: "documents"; bankId: string; limit: number; tags: string[]; q?: string }
+  | { kind: "status" }
   | { kind: "doctor" }
   | { kind: "help" }
   | { kind: "invalid"; word: string };
@@ -370,6 +441,12 @@ export function parseInspectInput(raw: string): InspectRequest {
     return { kind: "documents", bankId: second, limit, tags, ...(q === undefined ? {} : { q }) };
   }
   if (head === "doctor") return { kind: "doctor" };
+  if (head === "status") {
+    // Advertised by the CLI help since it was written, and always fell through to `invalid`. A
+    // word after it is refused like every other trailing word — no bank selector, no flag surface.
+    if (second === undefined) return { kind: "status" };
+    return { kind: "invalid", word: words.slice(1).join(" ") };
+  }
   return { kind: "invalid", word: words.join(" ") };
 }
 
@@ -385,6 +462,33 @@ export interface Overview {
   projects: { total: number; mine: number } | null;
   configFile: string;
   logsDir: string;
+}
+
+/** The resolved automatic-retrieval policy, typed to an allowlist. `"unknown"` means the shared
+ *  config carries something this build cannot read — reported as such, never coerced to a default. */
+export interface StatusPolicy {
+  autoInject: Config["autoInject"];
+  everyTurn: boolean;
+  /** `null` = every fact type (the API's `types: null`), an array = exactly those classes. */
+  types: string[] | null | "unknown";
+  budget: "low" | "mid" | "high" | "unknown";
+  maxTokens: number | null | "unknown";
+}
+
+/** `status`: what this directory's memory is configured to do, and what the current bank reports.
+ *
+ *  `state` is the server half only. `disabled`/`no-bank` describe a context that never asked (no
+ *  request is made); `unavailable` is an answer that could not be read, and carries the reason.
+ *  `bank` is `null` in all three of those cases — a report with no read must not fabricate one. */
+export interface MemoryStatusReport {
+  state: "available" | "unavailable" | "disabled" | "no-bank";
+  reason?: BankStatsUnavailable | "off" | "opt-out";
+  directory: string;
+  bankId: string;
+  endpoint: string;
+  serverMode: Config["serverMode"];
+  policy: StatusPolicy;
+  bank: BankStats | null;
 }
 
 export interface BanksReport {
@@ -551,6 +655,99 @@ export async function collectOverview(deps: InspectDeps): Promise<Overview> {
     configFile: configFileOf(deps),
     logsDir: logsDir(),
   };
+}
+
+/** One `status` report. See {@link MemoryStatusReport}. */
+export async function collectStatus(deps: InspectDeps): Promise<MemoryStatusReport> {
+  const policy = statusPolicyOf(deps.cfg);
+  const base = {
+    directory: deps.directory,
+    bankId: deps.bankId,
+    endpoint: deps.cfg.apiUrl,
+    serverMode: deps.cfg.serverMode,
+    policy,
+    bank: null,
+  } as const;
+  // BEFORE any request: the two contexts where nothing may be asked at all. `bankId` is empty for
+  // both an opt-out directory and a disabled bank, which is exactly the condition under which every
+  // other report already stays silent — this one says so instead of looking broken.
+  if (deps.cfg.disabled) return { ...base, state: "disabled", reason: "off" };
+  if (deps.bankId === "") return { ...base, state: "no-bank", reason: "opt-out" };
+  const stats = await deps.api.stats(deps.bankId);
+  if (typeof stats === "string") return { ...base, state: "unavailable", reason: stats };
+  return { ...base, state: "available", bank: stats };
+}
+
+/** Read the automatic recall policy out of the resolved config, without inventing values. */
+export function statusPolicyOf(cfg: Config): StatusPolicy {
+  const raw = cfg.recallOptions ?? {};
+  const fallback = DEFAULT_RECALL_OPTIONS;
+  const typesRaw = raw.types === undefined ? fallback.types : raw.types;
+  let types: StatusPolicy["types"];
+  if (typesRaw === null) types = null;
+  else if (
+    Array.isArray(typesRaw) &&
+    typesRaw.length > 0 &&
+    typesRaw.every((value) => typeof value === "string" && CANONICAL_FACT_TYPES.has(value))
+  ) {
+    types = [...(typesRaw as string[])];
+  } else types = "unknown";
+
+  const budgetRaw = raw.budget === undefined ? fallback.budget : raw.budget;
+  const budget =
+    typeof budgetRaw === "string" && RECALL_BUDGETS.has(budgetRaw)
+      ? (budgetRaw as StatusPolicy["budget"])
+      : "unknown";
+
+  const capRaw = raw.max_tokens === undefined ? fallback.max_tokens : raw.max_tokens;
+  const maxTokens =
+    typeof capRaw === "number" && Number.isInteger(capRaw) && capRaw > 0 ? capRaw : capRaw === null ? null : "unknown";
+
+  return {
+    autoInject: cfg.autoInject,
+    everyTurn: cfg.autoInjectEveryTurn === true,
+    types,
+    budget,
+    maxTokens,
+  };
+}
+
+export function formatStatus(report: MemoryStatusReport): string {
+  const target = report.bankId === "" ? "(no bank — disabled or opted out here)" : report.bankId;
+  const state =
+    report.state === "available"
+      ? "available"
+      : report.state === "unavailable"
+        ? `unavailable (${report.reason ?? "unknown"})`
+        : report.state === "disabled"
+          ? "disabled (memory is off for this directory)"
+          : "no-bank (not opted in here)";
+  const policy = report.policy;
+  const types =
+    policy.types === "unknown"
+      ? "types unknown"
+      : policy.types === null
+        ? "types all"
+        : `types ${policy.types.join("+")}`;
+  const cap = policy.maxTokens === "unknown" ? "cap unknown" : policy.maxTokens === null ? "cap none" : `cap ${policy.maxTokens} tokens`;
+  const lines = [
+    `hindsight status · ${report.directory}`,
+    `  repo      ${target}`,
+    `  memory    ${state}`,
+    `  policy    ${policy.autoInject}${policy.everyTurn ? " · every message" : " · first prompt"} · ${types} · budget ${policy.budget} · ${cap}`,
+  ];
+  if (report.bank) {
+    const count = (value: number | null) => (value === null ? "—" : String(value));
+    lines.push(
+      `  facts     observations ${count(report.bank.nodes.observation)} · world ${count(report.bank.nodes.world)} · experience ${count(report.bank.nodes.experience)}`,
+    );
+    lines.push(
+      `  records   documents ${count(report.bank.totalDocuments)} · pending ${count(report.bank.pendingOperations)} · last write ${stamp(report.bank.lastMemoryWriteAt ?? undefined)}`,
+    );
+  } else {
+    lines.push(`  facts     — (nothing was read; this is not an empty bank)`);
+  }
+  return lines.join("\n");
 }
 
 export async function collectBanks(deps: InspectDeps): Promise<BanksReport> {
@@ -779,6 +976,7 @@ export type InspectData =
   | { kind: "banks"; banks: BanksReport }
   | { kind: "bank"; bank: BankDetail }
   | { kind: "documents"; documents: DocumentsReport }
+  | { kind: "status"; status: MemoryStatusReport }
   | { kind: "doctor"; doctor: DoctorReport };
 
 /**
@@ -795,6 +993,8 @@ export async function collectInspect(deps: InspectDeps, request: InspectRequest)
       return { kind: "bank", bank: await collectBank(deps, request.bankId) };
     case "documents":
       return { kind: "documents", documents: await collectDocuments(deps, request) };
+    case "status":
+      return { kind: "status", status: await collectStatus(deps) };
     case "doctor":
       return { kind: "doctor", doctor: await collectDoctor(deps) };
     default:
@@ -813,6 +1013,8 @@ export function formatInspect(data: InspectData): string {
       return formatBank(data.bank);
     case "documents":
       return formatDocuments(data.documents);
+    case "status":
+      return formatStatus(data.status);
     case "doctor":
       return formatDoctor(data.doctor);
   }

@@ -183,6 +183,7 @@ dsh 压缩上下文 ── session/event ─▶ 被丢弃的片段保留为 comp
 /hindsight banks                  本配置档管理的记忆库，按最近写入排序
 /hindsight bank <bank_id>         单个记忆库：文档、知识页、进行中的抽取
 /hindsight documents <bank_id>    文档本身：id、最后写入、来源标签
+/hindsight status                 就绪状态：生效的检索策略、当前记忆库的计数（缺什么就说什么）
 /hindsight doctor                 插件自检：绑定行、守护进程、配置、日志
 ```
 
@@ -197,6 +198,8 @@ hindsight · dsh memory
   config    ~/.hindsight/coding-agent.json
   logs      ~/.hindsight/coding-agents-logs
 ```
+
+`status` 回答的是“这个目录的记忆现在能不能用”，而不是“记忆库里有什么”：先打印生效的自动检索策略（来源、节奏、事实类型、检索深度与 token 上限），再对当前记忆库做一次有界的 `GET` 读取计数。它不列其他记忆库、不接受选择记忆库的参数；服务器没有报告的计数显示为 `—`，报告为 0 的仍然是 `0`。未选择加入的目录、被禁用的记忆库、从未写入过的记忆库是三种不同的输出，而不是同一张空记分板。`hindsight-dsh status --json` 输出同一份数据。
 
 同样的列表也在设置页——**设置 → Hindsight 记忆 → 记忆库与诊断**——并额外提供报告刻意不做的唯一破坏性操作：删除记忆库。两个入口都只覆盖**本配置档配置的那个记忆库**，加上你在 `manageBanks` 里显式点名的库：没有参数、查询串或“显示全部”能放宽它。服务器答不出的计数显示为 `—`，不会显示成 `0`。
 

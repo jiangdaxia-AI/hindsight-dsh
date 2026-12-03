@@ -46,7 +46,7 @@ export interface CommandDeps {
 /** The command's name and discovery copy, shared with the README and the tests. */
 export const COMMAND_NAME = "hindsight";
 export const COMMAND_DESCRIPTION = "This project's Hindsight memory: banks, records, logs";
-export const COMMAND_HINT = "[banks|bank <bank_id>|documents <bank_id>|doctor|help]";
+export const COMMAND_HINT = "[status|banks|bank <bank_id>|documents <bank_id>|doctor|help]";
 
 /**
  * Register `/hindsight` on a command scope.
