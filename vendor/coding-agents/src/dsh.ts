@@ -793,34 +793,101 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
  * that pnpm would have to resolve inside the profile, at the cost of one small projection.
  *
  * Our specs state their input as a Zod raw shape (the MCP dialect every harness shares) and are
- * deliberately flat: required or optional strings. Optionality and the description are the only two
- * facts to carry across; a parameter that is ever anything but a string fails loudly here rather
- * than registering a mis-typed tool.
+ * deliberately FLAT. This used to support strings only, which made the explicit recall tool's
+ * canonical `types` array impossible to publish; the projection therefore carries the four flat
+ * shapes the specs actually use — string, closed enum, array of closed enum (with its bounds), and
+ * a bounded integer — and still throws loudly on anything else, rather than registering a tool
+ * whose schema lies about its input. Optionality and the description are carried across; required
+ * keys are those not marked optional.
  */
 export function toDshParameters(spec: ToolSpec): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
   for (const [key, schema] of Object.entries(spec.inputSchema)) {
-    const zod = schema as {
-      def?: { type?: string; innerType?: { def?: { type?: string } } };
-      description?: string;
-      isOptional?: () => boolean;
-    };
-    // `.optional()` wraps the real type, so unwrap before checking it — otherwise every optional
-    // parameter would pass the guard below whatever it actually holds.
-    const inner = zod.def?.type === "optional" ? zod.def.innerType?.def?.type : zod.def?.type;
-    if (inner !== undefined && inner !== "string") {
-      throw new Error(
-        `hindsight tool ${spec.name}: dsh projection supports string parameters only`
-      );
-    }
-    properties[key] = {
-      type: "string",
-      ...(zod.description ? { description: zod.description } : {}),
-    };
-    if (typeof zod.isOptional !== "function" || !zod.isOptional()) required.push(key);
+    const zod = schema as ZodProjectable;
+    const description = zod.description;
+    const optional = typeof zod.isOptional === "function" && zod.isOptional();
+    // `.optional()` wraps the real type, so unwrap before inspecting it — otherwise every optional
+    // parameter would look like "optional" and pass whatever guard came next.
+    const def = zod.def?.type === "optional" ? zod.def.innerType?.def : zod.def;
+    const published = projectType(spec.name, key, def);
+    properties[key] = { ...published, ...(description ? { description } : {}) };
+    if (!optional) required.push(key);
   }
   return { type: "object", properties, ...(required.length ? { required } : {}) };
+}
+
+/** The slice of Zod v4's schema a flat parameter can be projected from. */
+interface ZodProjectable {
+  def?: {
+    type?: string;
+    innerType?: { def?: ZodProjectable["def"] };
+    element?: { def?: ZodProjectable["def"] };
+    entries?: Record<string, string>;
+    checks?: Array<{ _zod?: { def?: ZodCheckDef } } & ZodCheckDef>;
+  };
+  description?: string;
+  isOptional?: () => boolean;
+}
+
+/** One Zod v4 check, as its `_zod.def` carries it. */
+interface ZodCheckDef {
+  check?: string;
+  minimum?: number;
+  maximum?: number;
+  value?: number;
+  inclusive?: boolean;
+  format?: string;
+}
+
+/** Zod v4 wraps each bound check in a schema object whose `_zod.def` is the check itself. */
+function checksOf(def: ZodProjectable["def"]): ZodCheckDef[] {
+  return (def?.checks ?? []).map((check) => check._zod?.def ?? check);
+}
+
+function projectType(
+  tool: string,
+  key: string,
+  def: ZodProjectable["def"]
+): Record<string, unknown> {
+  const unsupported = (): never => {
+    throw new Error(
+      `hindsight tool ${tool}: dsh projection does not support parameter "${key}" (${def?.type ?? "unknown"})`
+    );
+  };
+  if (def?.type === "string") return { type: "string" };
+  if (def?.type === "enum") {
+    const members = Object.keys(def.entries ?? {});
+    if (members.length === 0) unsupported();
+    return { type: "string", enum: members };
+  }
+  if (def?.type === "number") {
+    const bounds: Record<string, unknown> = {};
+    for (const check of checksOf(def)) {
+      if (check.check === "greater_than" && typeof check.value === "number") {
+        bounds[check.inclusive === false ? "exclusiveMinimum" : "minimum"] = check.value;
+      }
+      if (check.check === "less_than" && typeof check.value === "number") {
+        bounds[check.inclusive === false ? "exclusiveMaximum" : "maximum"] = check.value;
+      }
+    }
+    // `safeint` is Zod's `.int()`; every other numeric shape is published as a plain number.
+    const integer = checksOf(def).some((check) => check.format === "safeint");
+    return { type: integer ? "integer" : "number", ...bounds };
+  }
+  if (def?.type === "array") {
+    const element = def.element?.def;
+    if (element?.type !== "enum") unsupported();
+    const members = Object.keys(element?.entries ?? {});
+    if (members.length === 0) unsupported();
+    const bounds: Record<string, unknown> = {};
+    for (const check of checksOf(def)) {
+      if (check.check === "min_length" && typeof check.minimum === "number") bounds.minItems = check.minimum;
+      if (check.check === "max_length" && typeof check.maximum === "number") bounds.maxItems = check.maximum;
+    }
+    return { type: "array", items: { type: "string", enum: members }, ...bounds };
+  }
+  return unsupported();
 }
 
 /** The tool bodies return MCP-shaped results and never throw; dsh wants a value or a throw. */

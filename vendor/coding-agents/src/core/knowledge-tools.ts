@@ -136,6 +136,43 @@ const FACT_KIND_FILTERS: Record<string, Record<string, unknown>> = {
   preference: { types: ["observation"] },
 };
 
+/**
+ * The three canonical fact classes, as `/memories/recall` spells them in `types`.
+ *
+ * This is the API's own enum — the same three values `FACT_KIND_FILTERS` maps its presets onto —
+ * exposed so a caller can name classes directly instead of choosing a preset. It is NOT a privacy
+ * or access filter: every class is already in this bank.
+ */
+export const RECALL_FACT_TYPES = ["observation", "world", "experience"] as const;
+
+/** One selector list: non-empty, at most one of each class, no invented members. */
+const recallTypesSchema = z
+  .array(z.enum(RECALL_FACT_TYPES))
+  .min(1)
+  .max(RECALL_FACT_TYPES.length)
+  .refine((types) => new Set(types).size === types.length, {
+    message: "types must not repeat a fact class",
+  });
+
+/**
+ * The explicit recall tool's arguments, used for BOTH the published shape and the handler's own
+ * parse. dsh's native registry does not run the MCP SDK's Zod validation, so a shape that only the
+ * SDK checks would let a native call reach the HTTP layer with `types: "world"` — the parse here is
+ * the one boundary every host shares.
+ */
+const RECALL_ARGS = z.object({
+  query: z.string().describe("what to look for, in natural language"),
+  kind: z
+    .string()
+    .optional()
+    .describe('one of "all" (default), "code", "preference", "experience"'),
+  types: recallTypesSchema
+    .optional()
+    .describe(
+      "canonical fact classes to search, 1–3 of observation|world|experience. Alternative to kind, not a combination with it"
+    ),
+});
+
 /** Build the knowledge-page + recall MCP tool specs, bound to one client/bank. */
 export function buildKnowledgeTools(
   client: HindsightClient,
@@ -305,27 +342,37 @@ export function buildKnowledgeTools(
     {
       name: "hindsight_recall_facts",
       description:
-        'Search this repository\'s memory for FACTS, narrowed to one class: "code" (what the code ' +
-        'actually implements, grounded in code-grounded facts), "preference" (settled beliefs ' +
-        'about how this project should be built — conventions, rules, corrections), "experience" ' +
-        '(what was done in past sessions), or "all". Use it when you already know WHICH kind of ' +
-        "answer you need: hindsight_reflect reasons across everything and is far slower, while this " +
-        "returns the matching facts directly. Note that preferences and code facts share one " +
-        'underlying fact type in the memory model — "preference" returns consolidated beliefs, and ' +
-        '"code" is the one that filters by provenance tag, so it returns nothing until code-fact ' +
-        "ingestion has been enabled.",
-      inputSchema: {
-        query: z.string().describe("what to look for, in natural language"),
-        kind: z
-          .string()
-          .optional()
-          .describe('one of "all" (default), "code", "preference", "experience"'),
-      },
+        'Search this repository\'s memory for FACTS, narrowed either to one PRESET or to canonical ' +
+        'fact classes. Presets: "code" (what the code actually implements, grounded in code-grounded ' +
+        'facts), "preference" (settled beliefs about how this project should be built — conventions, ' +
+        'rules, corrections), "experience" (what was done in past sessions), or "all". Or name the ' +
+        'classes yourself with `types`: any 1–3 of "observation" (consolidated beliefs), "world" ' +
+        '(objective facts) and "experience" (what was done). `types` and `kind` are alternatives; ' +
+        'send one. Use it when you already know WHICH kind of answer you need: hindsight_reflect ' +
+        "reasons across everything and is far slower, while this returns the matching facts " +
+        "directly. Note that preferences and code facts share one underlying fact type in the " +
+        'memory model — "preference" returns consolidated beliefs, and "code" is the one that ' +
+        "filters by provenance tag, so it returns nothing until code-fact ingestion has been enabled.",
+      inputSchema: RECALL_ARGS.shape,
       annotations: READ_ONLY_ANNOTATIONS,
-      handler: guarded(async ({ query, kind }: { query: string; kind?: string }) => {
-        // An unrecognised kind widens to `all` rather than erroring: the caller asked a question,
-        // and answering it from the whole bank beats returning nothing over a typo.
-        const filter = FACT_KIND_FILTERS[kind ?? "all"] ?? FACT_KIND_FILTERS.all;
+      handler: guarded(async (raw: unknown) => {
+        // The parse is the shared boundary: MCP validated this shape already, dsh's native registry
+        // did not. It also owns "types XOR kind", which is a relationship a field-by-field schema
+        // cannot state.
+        const { query, kind, types } = RECALL_ARGS.parse(raw ?? {});
+        if (types !== undefined && kind !== undefined) {
+          throw new Error(
+            "hindsight_recall_facts: send either `types` (canonical classes) or `kind` (a preset), not both"
+          );
+        }
+        // An unrecognised LEGACY kind widens to `all` rather than erroring: the caller asked a
+        // question, and answering it from the whole bank beats returning nothing over a typo. The
+        // new `types` field has no such fallback — it is validated above, so it can never silently
+        // broaden.
+        const filter =
+          types !== undefined
+            ? { types: [...types] }
+            : (FACT_KIND_FILTERS[kind ?? "all"] ?? FACT_KIND_FILTERS.all);
         return client.recallRaw(
           query,
           { ...filter, budget: "mid" },

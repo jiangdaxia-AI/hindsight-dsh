@@ -185,6 +185,22 @@ model route, not preferences. Both live in `~/.hindsight/coding-agent.json` (or 
 |---|---|---|
 | `recallTimeoutMs` | 120000 | How long `hindsight_recall_facts` waits for the server. Keep it below `reflectToolTimeoutMs`: a recall that needs a synthesis-sized budget is a symptom, not a setting. |
 
+**Choosing which facts a recall returns.** There are two independent surfaces, and they do not share
+a request body:
+
+- **Automatic recall** (`autoInject: "recall"`, and the reflect fallback) sends the configured
+  `recallOptions` — `types` (`["observation"]` by default, a mixed list, or `null` for every class),
+  `budget` (`low`) and `max_tokens` (`2000`), merged over the runtime defaults. It is meant to fit a
+  hook window, so its default is the narrow, cheap one; a bank with consolidation off never grows
+  observations, and those set `{"types": ["world", "experience"]}` or `{"types": null}`.
+- **Explicit recall** (`hindsight_recall_facts`, called by the model on purpose) takes a `kind`
+  preset — `code`, `preference`, `experience`, `all` — or the canonical classes directly:
+  `types: ["world", "experience"]` (1–3 of `observation`, `world`, `experience`). `types` and `kind`
+  are alternatives: sending both is refused before any request, because each one would silently
+  narrow or discard the other. `code` remains the only selector that filters by provenance tag, so
+  it keeps returning nothing until code-fact ingestion is enabled; `types` never adds a tag filter,
+  never changes the bank, and never changes the result shape.
+
 **Which banks the reports may touch** (`manageBanks`, or `HINDSIGHT_MANAGE_BANKS` as a
 comma-separated list) defaults to empty, meaning exactly the bank this profile resolves to. Name
 extra ids there only if several projects deliberately share banks; the deletion guard still accepts

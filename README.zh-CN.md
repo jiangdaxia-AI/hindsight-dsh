@@ -141,6 +141,11 @@ dsh plugin --profile <profile> add "$PWD"
 | `reflectPatienceMs` | 5000 | 单个步骤最多等这次归纳多久。超时后该步骤改用知识页搜索作答，归纳继续在后台跑。`0` 表示从不等。 |
 | `reflectTimeoutMs` | 20000 | 归纳允许花多长时间*成功*。模型线路慢时需要调到分钟级。 |
 
+**召回返回哪些事实。** 有两个彼此独立的入口，它们不共用请求体：
+
+- **自动召回**（`autoInject: "recall"`，以及 reflect 的兜底）发送配置里的 `recallOptions`——`types`（默认 `["observation"]`，也可以混选，或 `null` 表示全部类型）、`budget`（`low`）和 `max_tokens`（`2000`），在运行时默认值之上合并。它要适配钩子窗口，所以默认窄而便宜；关闭整合的记忆库不会产生 observation，这类库应设置 `{"types": ["world", "experience"]}` 或 `{"types": null}`。
+- **显式召回**（`hindsight_recall_facts`，由模型主动调用）既接受 `kind` 预设——`code`、`preference`、`experience`、`all`——也可以直接指定规范类型：`types: ["world", "experience"]`（`observation`、`world`、`experience` 中的 1–3 个）。`types` 与 `kind` 是二选一：同时发送会在发请求前被拒绝，因为任意一个都会静默收窄或丢弃另一个。只有 `code` 会按来源标签过滤，所以在开启代码事实写入之前它仍然返回空；`types` 不添加标签过滤、不改变记忆库、也不改变返回结构。
+
 ## 工作原理
 
 ```
