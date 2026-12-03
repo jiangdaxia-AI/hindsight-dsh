@@ -390,7 +390,8 @@ export class HindsightCardController {
         : answer.ok
           ? { status: "ok", at: Date.now(), error: undefined }
           : { status: "error", at: Date.now(), error: answer.error };
-    if (answer?.ok === true) this.applyLibraries(answer);
+    // Deliberately NOT `applyLibraries`: reachability is about the card's own probe, and letting it
+    // write the library list made "Check now" silently re-render (and re-order) the rows (G-30).
     this.publish();
   }
 
