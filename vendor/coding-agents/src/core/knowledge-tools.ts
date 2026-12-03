@@ -25,9 +25,11 @@ import type { HindsightClient } from "./hindsight";
 import { syncStatus } from "./status";
 import {
   applyBankConfig,
+  DEFAULT_RECALL_TOOL_BUDGET,
   DEFAULT_RECALL_TOOL_TIMEOUT_MS,
   DEFAULT_REFLECT_TOOL_TIMEOUT_MS,
   loadConfig,
+  MAX_RECALL_TOOL_TOKENS,
 } from "./config";
 import { diagFilePath } from "./diag";
 import { describeError } from "./log";
@@ -171,6 +173,19 @@ const RECALL_ARGS = z.object({
     .describe(
       "canonical fact classes to search, 1–3 of observation|world|experience. Alternative to kind, not a combination with it"
     ),
+  budget: z
+    .enum(["low", "mid", "high"])
+    .optional()
+    .describe("search depth for THIS call; defaults to the configured recallToolBudget (mid)"),
+  max_tokens: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .optional()
+    .describe(
+      "cap on the fact text returned by THIS call; defaults to recallToolMaxTokens, or the server default when unset"
+    ),
 });
 
 /** Build the knowledge-page + recall MCP tool specs, bound to one client/bank. */
@@ -193,6 +208,10 @@ export function buildKnowledgeTools(
     recallTimeoutMs?: number;
     /** Reflect budget for `hindsight_reflect` (cfg.reflectBudget, default "high"). */
     reflectBudget?: "low" | "mid" | "high";
+    /** Depth for the explicit `hindsight_recall_facts` (cfg.recallToolBudget, default "mid"). */
+    recallBudget?: "low" | "mid" | "high";
+    /** Token cap for that call's facts (cfg.recallToolMaxTokens). Undefined sends NO max_tokens. */
+    recallMaxTokens?: number;
     /** cfg.toolGuideExtra, added after the crediting note so it lands with the results too. */
     toolGuideExtra?: string;
   } = {}
@@ -359,7 +378,7 @@ export function buildKnowledgeTools(
         // The parse is the shared boundary: MCP validated this shape already, dsh's native registry
         // did not. It also owns "types XOR kind", which is a relationship a field-by-field schema
         // cannot state.
-        const { query, kind, types } = RECALL_ARGS.parse(raw ?? {});
+        const { query, kind, types, budget, max_tokens } = RECALL_ARGS.parse(raw ?? {});
         if (types !== undefined && kind !== undefined) {
           throw new Error(
             "hindsight_recall_facts: send either `types` (canonical classes) or `kind` (a preset), not both"
@@ -373,9 +392,17 @@ export function buildKnowledgeTools(
           types !== undefined
             ? { types: [...types] }
             : (FACT_KIND_FILTERS[kind ?? "all"] ?? FACT_KIND_FILTERS.all);
+        // Precedence, in one place: this call's argument, then the configured explicit policy, then
+        // the invariant wire default. `max_tokens` is OMITTED — never filled with a made-up number —
+        // when neither layer sets one, so the server's own default applies.
+        const cap = max_tokens ?? opts.recallMaxTokens;
         return client.recallRaw(
           query,
-          { ...filter, budget: "mid" },
+          {
+            ...filter,
+            budget: budget ?? opts.recallBudget ?? DEFAULT_RECALL_TOOL_BUDGET,
+            ...(cap !== undefined ? { max_tokens: cap } : {}),
+          },
           { timeoutMs: opts.recallTimeoutMs ?? DEFAULT_RECALL_TOOL_TIMEOUT_MS }
         );
       }),

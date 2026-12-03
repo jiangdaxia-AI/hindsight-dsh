@@ -17,6 +17,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import { HindsightSection, type SectionProps } from "./HindsightSection";
+import { RECALL_TYPE_COMBOS } from "../fields";
 import type { CardState, LibrariesState } from "./controller";
 
 /**
@@ -153,6 +154,11 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     autoInject: "reflect",
     autoInjectEveryTurn: false,
     injectTimeoutMs: field(),
+    autoRecallTypes: "observation",
+    autoRecallBudget: "low",
+    autoRecallMaxTokens: field(),
+    recallToolBudget: "mid",
+    recallToolMaxTokens: field(),
     effective: undefined,
     rehydrateMode: "handle",
     logLevel: "info",
@@ -404,5 +410,90 @@ describe("the settings page, rendered", () => {
     const empty = { ...cardState(), writable: false, available: false };
     expect(() => page(empty)).not.toThrow();
     expect(page(empty).html).toContain("libraries");
+  });
+});
+/**
+ * The recall controls, as the page actually builds them.
+ *
+ * The state machine is pinned in `controller.test.ts`; this file answers the other half of the
+ * question: are the controls the user asked for (memory types, depth, cap — automatic AND explicit)
+ * actually ON the page, wired to the staging verb, and fed by the values in force?
+ */
+describe("recall controls, rendered", () => {
+  it("draws the automatic selection controls and the explicit tool card", () => {
+    const { html } = page(cardState());
+    expect(html).toContain("autoRecallTypes");
+    expect(html).toContain("autoRecallBudget");
+    expect(html).toContain("autoRecallMaxTokens");
+    expect(html).toContain("explicitRecall");
+    expect(html).toContain("recallToolBudget");
+    expect(html).toContain("recallToolMaxTokens");
+  });
+
+  it("offers every non-empty class combination, 'all' included", () => {
+    const state = cardState();
+    state.autoRecallTypes = "world+experience";
+    const { seen } = page(state);
+    const select = seen.find((element) => element.props?.id === "hindsight-auto-recall-types");
+    // The control shows what is in force, not the schema default.
+    expect(select?.props.value).toBe("world+experience");
+    // Every combination is offered, and `all` is one of them: narrowing a bank that asked for every
+    // class must be a visible choice, not a silent consequence of opening the page.
+    const offered = seen
+      .filter((element) => element.type === "option")
+      .map((element) => String(element.props?.value ?? ""))
+      .filter((value) => (RECALL_TYPE_COMBOS as readonly string[]).includes(value));
+    expect(offered).toEqual([...RECALL_TYPE_COMBOS]);
+  });
+
+  it("stages a types or depth pick through the same verb as every other select", () => {
+    const { seen, props } = page(cardState());
+    // A `<select>` handler receives the DOM event, exactly what the browser delivers.
+    const choose = (id: string, value: string) => {
+      const select = seen.find((element) => element.props?.id === id);
+      (select?.props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
+    };
+    choose("hindsight-auto-recall-types", "all");
+    expect(props.stage).toHaveBeenCalledWith("autoRecallTypes", "all");
+    choose("hindsight-auto-recall-budget", "high");
+    expect(props.stage).toHaveBeenCalledWith("autoRecallBudget", "high");
+    choose("hindsight-recall-tool-budget", "low");
+    expect(props.stage).toHaveBeenCalledWith("recallToolBudget", "low");
+  });
+
+  it("shows the values the host resolved, including an 'all classes' policy", () => {
+    const state = cardState();
+    state.effective = {
+      ok: true,
+      source: "file",
+      serverMode: "self-hosted",
+      enabled: true,
+      apiUrl: "http://127.0.0.1:8888",
+      bankId: "demo",
+      bankIdTemplate: "",
+      autoInject: "recall",
+      autoInjectEveryTurn: false,
+      injectTimeoutMs: 7000,
+      autoRecallTypes: "all",
+      autoRecallBudget: "mid",
+      autoRecallMaxTokens: 4096,
+      recallOptions: { types: null, budget: "mid", max_tokens: 4096 },
+      recallToolBudget: "high",
+      recallToolMaxTokens: 9000,
+      retainSessions: true,
+      compactionAware: true,
+      autoSeed: true,
+      optInOnly: false,
+      codeFactEnabled: false,
+      rehydrateMode: "handle",
+      logLevel: "info",
+      apiPort: 9077,
+    };
+    const { html } = page(state);
+    expect(html).toContain("recallTypes.all");
+    expect(html).toContain("recallBudget.mid");
+    expect(html).toContain("recallBudget.high");
+    expect(html).toContain("4096");
+    expect(html).toContain("9000");
   });
 });

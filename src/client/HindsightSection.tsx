@@ -50,12 +50,26 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 
-import { SECRET_FIELD, appliedChoice, llmChoiceKey } from "../fields";
+import {
+  RECALL_BUDGETS,
+  RECALL_TYPE_COMBOS,
+  SECRET_FIELD,
+  appliedChoice,
+  llmChoiceKey,
+} from "../fields";
 import type { LibraryRow } from "../library-contract";
 import type { CardState, LibrariesState } from "./controller";
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
-type ValueFieldName = "apiUrl" | "apiPort" | "uvDir" | "bankId" | "bankIdTemplate" | "injectTimeoutMs";
+type ValueFieldName =
+  | "apiUrl"
+  | "apiPort"
+  | "uvDir"
+  | "bankId"
+  | "bankIdTemplate"
+  | "injectTimeoutMs"
+  | "autoRecallMaxTokens"
+  | "recallToolMaxTokens";
 
 /** The page's copy reader, which substitutes `{name}` placeholders. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -920,7 +934,12 @@ function StatusCard({ t, state }: { t: Translate; state: CardState }) {
               label={t("autoInjectEveryTurn")}
               value={eff.autoInjectEveryTurn ? t("switchOn") : t("switchOff")}
             />
+            <EffectiveRow label={t("autoRecallTypes")} value={t(`recallTypes.${eff.autoRecallTypes}`)} />
+            <EffectiveRow label={t("autoRecallBudget")} value={t(`recallBudget.${eff.autoRecallBudget}`)} />
+            <EffectiveRow label={t("autoRecallMaxTokens")} value={`${eff.autoRecallMaxTokens}`} />
             <EffectiveRow label={t("injectTimeoutMs")} value={`${eff.injectTimeoutMs} ms`} />
+            <EffectiveRow label={t("recallToolBudget")} value={t(`recallBudget.${eff.recallToolBudget}`)} />
+            <EffectiveRow label={t("recallToolMaxTokens")} value={`${eff.recallToolMaxTokens}`} />
             <EffectiveRow label={t("retainSessions")} value={eff.retainSessions ? t("switchOn") : t("switchOff")} />
           </div>
         </>
@@ -1099,6 +1118,31 @@ export function HindsightSection(props: SectionProps) {
             props.stage("autoInjectEveryTurn", next);
           }}
         />
+        <SelectRow
+          id="hindsight-auto-recall-types"
+          label={t("autoRecallTypes")}
+          hint={t("autoRecallTypesHint")}
+          value={state.autoRecallTypes}
+          options={RECALL_TYPE_COMBOS}
+          optionLabel={(option) => t(`recallTypes.${option}`)}
+          disabled={disabled}
+          onChange={(next) => {
+            props.stage("autoRecallTypes", next);
+          }}
+        />
+        <SelectRow
+          id="hindsight-auto-recall-budget"
+          label={t("autoRecallBudget")}
+          hint={t("autoRecallBudgetHint")}
+          value={state.autoRecallBudget}
+          options={RECALL_BUDGETS}
+          optionLabel={(option) => t(`recallBudget.${option}`)}
+          disabled={disabled}
+          onChange={(next) => {
+            props.stage("autoRecallBudget", next);
+          }}
+        />
+        {valueField("auto-recall-cap", "autoRecallMaxTokens", state.autoRecallMaxTokens, true)}
         {valueField("inject-timeout", "injectTimeoutMs", state.injectTimeoutMs, true)}
         <SwitchRow
           label={t("retainSessions")}
@@ -1109,6 +1153,23 @@ export function HindsightSection(props: SectionProps) {
             props.stage("retainSessions", next);
           }}
         />
+      </Card>
+
+      <Card title={t("explicitRecall")}>
+        <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("explicitRecallHint")}</p>
+        <SelectRow
+          id="hindsight-recall-tool-budget"
+          label={t("recallToolBudget")}
+          hint={t("recallToolBudgetHint")}
+          value={state.recallToolBudget}
+          options={RECALL_BUDGETS}
+          optionLabel={(option) => t(`recallBudget.${option}`)}
+          disabled={disabled}
+          onChange={(next) => {
+            props.stage("recallToolBudget", next);
+          }}
+        />
+        {valueField("recall-tool-cap", "recallToolMaxTokens", state.recallToolMaxTokens, true)}
       </Card>
 
       {daemon ? (

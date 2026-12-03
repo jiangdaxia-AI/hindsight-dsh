@@ -26,6 +26,103 @@ export type RehydrateMode = (typeof REHYDRATE_MODES)[number];
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
+/**
+ * The canonical fact classes a recall may select, in the API's own spelling.
+ *
+ * Shared with the runtime (`RECALL_FACT_TYPES`) through the value, not through an import: the
+ * browser bundle must not pull the memory engine in.
+ */
+export const RECALL_FACT_TYPES = ["observation", "world", "experience"] as const;
+export type RecallFactType = (typeof RECALL_FACT_TYPES)[number];
+
+/**
+ * The seven non-empty combinations, spelled as one value so a Select can carry them.
+ *
+ * A multi-select is not part of the settings library, and three independent switches would need
+ * cross-field validation the page has no seam for. One closed list keeps the write atomic and
+ * impossible to leave empty.
+ */
+export const RECALL_TYPE_COMBOS = [
+  // `null` on the wire: every fact type, including ones this build does not name.
+  "all",
+  "observation",
+  "world",
+  "experience",
+  "observation+world",
+  "observation+experience",
+  "world+experience",
+  "observation+world+experience",
+] as const;
+export type RecallTypeCombo = (typeof RECALL_TYPE_COMBOS)[number];
+
+/** Parse a combo into the request's `types`: an array, or `null` for every class. Unknown members
+ *  are dropped, never guessed; an empty or unreadable value falls back to the default class. */
+export function recallTypesOf(combo: string | undefined): RecallFactType[] | null {
+  if ((combo ?? "").trim() === "all") return null;
+  const parts = (combo ?? "").split("+").map((part) => part.trim());
+  const types = parts.filter((part): part is RecallFactType =>
+    (RECALL_FACT_TYPES as readonly string[]).includes(part)
+  );
+  return types.length ? [...new Set(types)] : ["observation"];
+}
+
+/** Spell a `types` value the way the page's Select needs it; anything unreadable → the default. */
+export function recallComboOf(types: unknown): RecallTypeCombo {
+  if (types === null) return "all";
+  const list = Array.isArray(types)
+    ? types.filter((value): value is RecallFactType => (RECALL_FACT_TYPES as readonly string[]).includes(value))
+    : [];
+  const unique = [...new Set(list)];
+  if (unique.length === 0) return "observation";
+  const combo = RECALL_FACT_TYPES.filter((type) => unique.includes(type)).join("+");
+  return (RECALL_TYPE_COMBOS as readonly string[]).includes(combo)
+    ? (combo as RecallTypeCombo)
+    : "observation";
+}
+
+/** Depth of a recall search. Both the automatic and the explicit policy use this enum. */
+export const RECALL_BUDGETS = ["low", "mid", "high"] as const;
+export type RecallBudget = (typeof RECALL_BUDGETS)[number];
+
+/** Engineering ceiling on the explicit cap — mirrors `MAX_RECALL_TOOL_TOKENS` in the runtime. */
+export const MAX_RECALL_TOOL_TOKENS = 1_000_000;
+/** The automatic recall defaults, mirroring `DEFAULT_RECALL_OPTIONS` in the runtime. */
+export const DEFAULT_AUTO_RECALL = {
+  types: "observation" as RecallTypeCombo,
+  budget: "low" as RecallBudget,
+  maxTokens: 2000,
+};
+
+/** The recall keys this page renders. The rest of a file's `recallOptions` is carried verbatim. */
+const RENDERED_RECALL_KEYS = ["types", "budget", "max_tokens"] as const;
+
+/**
+ * The non-rendered half of a resolved `recallOptions`, as the JSON the settings document carries.
+ *
+ * Round-trips through the page so a save cannot drop a key it does not show (`include`, a parameter
+ * a newer server added). An unreadable object yields `""`, which projects nothing.
+ */
+export function recallOptionsBaseOf(options: Record<string, unknown> | undefined): string {
+  if (!options || typeof options !== "object" || Array.isArray(options)) return "";
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (!(RENDERED_RECALL_KEYS as readonly string[]).includes(key)) rest[key] = value;
+  }
+  return Object.keys(rest).length ? JSON.stringify(rest) : "";
+}
+
+/** Parse {@link recallOptionsBaseOf}'s JSON back into an object; anything unusable is empty. */
+export function parseRecallOptionsBase(text: unknown): Record<string, unknown> {
+  if (typeof text !== "string" || text.trim() === "") return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    return { ...(parsed as Record<string, unknown>) };
+  } catch {
+    return {};
+  }
+}
+
 /** Every value the settings page can write, as the page and the host schema both see it. */
 export interface DshSettings {
   /**
@@ -93,6 +190,42 @@ export interface DshSettings {
    * and, like the two above, a page that does not carry it would replace the file's value.
    */
   injectTimeoutMs: number;
+  /**
+   * Automatic recall: which fact classes `recallOptions.types` selects.
+   *
+   * Stored as the one closed combo value the Select offers; projected onto `recallOptions.types` as
+   * an array. `null` (every class) is a legitimate FILE override the page does not offer, and a
+   * report of it reads as "all" rather than being rewritten by merely opening the page.
+   */
+  autoRecallTypes: RecallTypeCombo;
+  /** Automatic recall depth — `recallOptions.budget`. */
+  autoRecallBudget: RecallBudget;
+  /**
+   * Automatic recall cap in fact-text tokens — `recallOptions.max_tokens`.
+   *
+   * `0` means "send no max_tokens" (the server's own default). The runtime's default is 2000.
+   */
+  autoRecallMaxTokens: number;
+  /**
+   * The rest of the file's `recallOptions`, as JSON, written by the page at adoption.
+   *
+   * `recallOptions` is a raw passthrough object: keys this page does not render (`include`,
+   * future parameters) must survive a save instead of being replaced by the three knobs above.
+   * Host/page-written, not a preference — the same pattern as `modelChoices`.
+   */
+  recallOptionsBase: string;
+  /**
+   * Marks that THIS page owns automatic recall selection.
+   *
+   * A document written by a build before these fields carries schema defaults, and projecting those
+   * would silently reset a hand-configured `recallOptions`. The marker is written at adoption (with
+   * the values in force at that moment), so an upgrade cannot change behavior on its own.
+   */
+  recallPolicyOwned: boolean;
+  /** Explicit `hindsight_recall_facts` depth — the runtime's `recallToolBudget`. */
+  recallToolBudget: RecallBudget;
+  /** Explicit cap in tokens — the runtime's `recallToolMaxTokens`. `0` = send none. */
+  recallToolMaxTokens: number;
   retainSessions: boolean;
   compactionAware: boolean;
   rehydrateMode: RehydrateMode;
@@ -127,6 +260,13 @@ export const DEFAULT_SETTINGS: DshSettings = {
   autoInject: "reflect",
   autoInjectEveryTurn: false,
   injectTimeoutMs: 7000,
+  autoRecallTypes: DEFAULT_AUTO_RECALL.types,
+  autoRecallBudget: DEFAULT_AUTO_RECALL.budget,
+  autoRecallMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
+  recallOptionsBase: "",
+  recallPolicyOwned: false,
+  recallToolBudget: "mid",
+  recallToolMaxTokens: 0,
   retainSessions: true,
   compactionAware: true,
   rehydrateMode: "handle",
@@ -139,13 +279,21 @@ export const DEFAULT_SETTINGS: DshSettings = {
 /** Fields the page reads and writes as free text. */
 export const TEXT_FIELDS = ["apiUrl", "uvDir", "bankId", "bankIdTemplate"] as const;
 /** Fields the page reads and writes as numbers. */
-export const NUMBER_FIELDS = ["apiPort", "injectTimeoutMs"] as const;
+export const NUMBER_FIELDS = [
+  "apiPort",
+  "injectTimeoutMs",
+  "autoRecallMaxTokens",
+  "recallToolMaxTokens",
+] as const;
 /** Fields written through a select control, with the members they offer. */
 export const SELECT_FIELDS = {
   serverMode: SERVER_MODES,
   autoInject: AUTO_INJECT_MODES,
   rehydrateMode: REHYDRATE_MODES,
   logLevel: LOG_LEVELS,
+  autoRecallTypes: RECALL_TYPE_COMBOS,
+  autoRecallBudget: RECALL_BUDGETS,
+  recallToolBudget: RECALL_BUDGETS,
 } as const;
 /** Fields written through a switch. */
 export const SWITCH_FIELDS = [

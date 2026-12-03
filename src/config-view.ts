@@ -10,6 +10,13 @@
  * and the page's overrides when it has adopted them. Nothing here mutates state.
  */
 import type { Config } from "../vendor/coding-agents/src/core/config";
+import {
+  DEFAULT_AUTO_RECALL,
+  RECALL_BUDGETS,
+  recallComboOf,
+  type RecallBudget,
+  type RecallTypeCombo,
+} from "./fields";
 import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload } from "./config-contract";
 
 /** The resolved values, as the page reads them. */
@@ -23,6 +30,9 @@ export type ConfigView = Pick<
   | "autoInject"
   | "autoInjectEveryTurn"
   | "injectTimeoutMs"
+  | "recallOptions"
+  | "recallToolBudget"
+  | "recallToolMaxTokens"
   | "retainSessions"
   | "compactionAware"
   | "autoSeed"
@@ -47,6 +57,7 @@ function safeConfigError(error: unknown): string {
  * @param source - `page` when this plugin's saved settings are in force, `file` when they are not.
  */
 export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): EffectiveConfig {
+  const recall = recallViewOf(cfg.recallOptions ?? {});
   return {
     source,
     serverMode: cfg.serverMode,
@@ -57,6 +68,12 @@ export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): Effect
     autoInject: cfg.autoInject,
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
     injectTimeoutMs: cfg.injectTimeoutMs,
+    autoRecallTypes: recall.types,
+    autoRecallBudget: recall.budget,
+    autoRecallMaxTokens: recall.maxTokens,
+    recallOptions: recall.options,
+    recallToolBudget: cfg.recallToolBudget,
+    recallToolMaxTokens: cfg.recallToolMaxTokens ?? 0,
     retainSessions: cfg.retainSessions,
     compactionAware: cfg.compactionAware,
     autoSeed: cfg.autoSeed,
@@ -65,6 +82,38 @@ export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): Effect
     rehydrateMode: cfg.rehydrateMode,
     logLevel: cfg.logLevel,
     apiPort: cfg.apiPort,
+  };
+}
+
+/**
+ * The automatic recall body as the page renders it, WITHOUT inventing values the config does not
+ * carry.
+ *
+ * The page needs all three knobs to seed its controls, so an absent key falls back to the runtime's
+ * documented default — the same object the client merges over. `types: null` is preserved as the
+ * "all" combo, so opening the page cannot narrow a bank that deliberately asks for every class.
+ * `recallOptions` itself is passed through for the page to round-trip the keys it does not render;
+ * it holds no credential (the token lives at the top level and never travels this route).
+ */
+function recallViewOf(raw: Record<string, unknown>): {
+  types: RecallTypeCombo;
+  budget: RecallBudget;
+  maxTokens: number;
+  options: Record<string, unknown>;
+} {
+  const budget =
+    typeof raw.budget === "string" && (RECALL_BUDGETS as readonly string[]).includes(raw.budget)
+      ? (raw.budget as RecallBudget)
+      : DEFAULT_AUTO_RECALL.budget;
+  const maxTokens =
+    typeof raw.max_tokens === "number" && Number.isInteger(raw.max_tokens) && raw.max_tokens >= 0
+      ? raw.max_tokens
+      : DEFAULT_AUTO_RECALL.maxTokens;
+  return {
+    types: recallComboOf(raw.types === undefined ? DEFAULT_AUTO_RECALL.types : raw.types),
+    budget,
+    maxTokens,
+    options: { ...raw },
   };
 }
 

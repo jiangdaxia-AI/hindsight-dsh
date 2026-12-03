@@ -21,6 +21,11 @@ import {
   DEFAULT_SETTINGS,
   type DshSettings,
   LOG_LEVELS,
+  MAX_RECALL_TOOL_TOKENS,
+  parseRecallOptionsBase,
+  RECALL_BUDGETS,
+  RECALL_TYPE_COMBOS,
+  recallTypesOf,
   REHYDRATE_MODES,
   SERVER_MODES,
 } from "./fields";
@@ -137,6 +142,60 @@ const Config = z.object({
     .description(
       "How long one step waits for memory, in milliseconds. Raise it when a large bank answers slower than the default and the block would otherwise arrive empty."
     ),
+  autoRecallTypes: enumOf(RECALL_TYPE_COMBOS)
+    .default(DEFAULT_SETTINGS.autoRecallTypes)
+    .volatile()
+    .description(
+      "Which fact classes automatic recall asks for: observation (consolidated beliefs), world (objective facts), experience (what was done) — one, a combination, or all three."
+    ),
+  autoRecallBudget: enumOf(RECALL_BUDGETS)
+    .default(DEFAULT_SETTINGS.autoRecallBudget)
+    .volatile()
+    .description(
+      "Automatic recall depth. low is the hook-safe default; raise it on a large bank that returns too little."
+    ),
+  autoRecallMaxTokens: z
+    .number()
+    // `.step(1)` over a 0 floor is Schemastery's integer check (a fractional cap is a typo, not a
+    // preference). `.int()` does not exist on this schema type.
+    .step(1)
+    .min(0)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .default(DEFAULT_SETTINGS.autoRecallMaxTokens)
+    .volatile()
+    .description(
+      "Cap on the fact text automatic recall injects, in tokens (2000 by default; 0 sends no cap and lets the server decide)."
+    ),
+  recallOptionsBase: z
+    .string()
+    .default(DEFAULT_SETTINGS.recallOptionsBase)
+    .volatile()
+    .description(
+      "The rest of the file's recall options, as JSON. Written by this page at adoption so a save keeps keys it does not render. Not a user preference."
+    ),
+  recallPolicyOwned: z
+    .boolean()
+    .default(DEFAULT_SETTINGS.recallPolicyOwned)
+    .volatile()
+    .description(
+      "Whether this page owns automatic recall selection. Written at adoption together with the values then in force; until then the file stays authoritative."
+    ),
+  recallToolBudget: enumOf(RECALL_BUDGETS)
+    .default(DEFAULT_SETTINGS.recallToolBudget)
+    .volatile()
+    .description(
+      "Depth of an explicit hindsight_recall_facts call (mid by default). Independent of automatic recall: a deliberate search may go deeper than a hook can afford."
+    ),
+  recallToolMaxTokens: z
+    .number()
+    .step(1)
+    .min(0)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .default(DEFAULT_SETTINGS.recallToolMaxTokens)
+    .volatile()
+    .description(
+      "Cap on the fact text an explicit recall returns (0 = no max_tokens sent, the server default). Per-call arguments still win."
+    ),
   retainSessions: z
     .boolean()
     .default(DEFAULT_SETTINGS.retainSessions)
@@ -227,5 +286,49 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   if (token) raw.apiToken = token;
   const bank = value.bankId?.trim();
   if (bank) raw.bankId = bank;
+
+  // ── recall selection ───────────────────────────────────────────────────────────
+  // Gated on the OWNERSHIP marker, not merely on adoption. A document written before these fields
+  // existed carries their schema defaults; projecting those would silently reset a hand-configured
+  // `recallOptions` the moment that older page saves anything. The marker is written together with
+  // the values in force at adoption (see the controller), so an upgrade alone changes nothing.
+  if (value.recallPolicyOwned === true) {
+    // Only when the document actually carries an automatic-recall value: projecting an empty object
+    // would REPLACE the file's `recallOptions` with nothing, which is the failure this whole gate
+    // exists to prevent.
+    const carriesAuto =
+      value.autoRecallTypes !== undefined ||
+      value.autoRecallBudget !== undefined ||
+      typeof value.autoRecallMaxTokens === "number";
+    const options: Record<string, unknown> = parseRecallOptionsBase(value.recallOptionsBase);
+    // The three rendered keys are the page's; everything else came from the file verbatim.
+    if (carriesAuto) {
+      delete options.types;
+      delete options.budget;
+      delete options.max_tokens;
+      if (value.autoRecallTypes !== undefined) options.types = recallTypesOf(value.autoRecallTypes);
+      if (value.autoRecallBudget !== undefined) options.budget = value.autoRecallBudget;
+      // 0 is this page's explicit "send no max_tokens" — the server's own default then applies.
+      if (typeof value.autoRecallMaxTokens === "number" && Number.isInteger(value.autoRecallMaxTokens) && value.autoRecallMaxTokens > 0) {
+        options.max_tokens = value.autoRecallMaxTokens;
+      }
+      raw.recallOptions = options;
+    }
+
+    // The explicit tool's policy rides the SAME ownership marker: an older document carries these
+    // fields' schema defaults too, and projecting those would overwrite a file's explicit policy on
+    // the first unrelated save.
+    if (value.recallToolBudget !== undefined) raw.recallToolBudget = value.recallToolBudget;
+    // A nonsense cap is omitted rather than forwarded, exactly like `injectTimeoutMs`: 0/negative
+    // are the page's "not set", and a fraction or an oversized number is not a choice to send.
+    if (
+      typeof value.recallToolMaxTokens === "number" &&
+      Number.isInteger(value.recallToolMaxTokens) &&
+      value.recallToolMaxTokens > 0 &&
+      value.recallToolMaxTokens <= MAX_RECALL_TOOL_TOKENS
+    ) {
+      raw.recallToolMaxTokens = value.recallToolMaxTokens;
+    }
+  }
   return raw;
 }

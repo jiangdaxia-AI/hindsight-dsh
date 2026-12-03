@@ -144,3 +144,89 @@ describe("toRuntimeConfig", () => {
     expect(toRuntimeConfig(undefined)).toEqual({});
   });
 });
+
+/**
+ * Automatic and explicit recall policy, projected through the settings document.
+ *
+ * Two properties matter more than the mapping itself:
+ *  - an UNOWNED document projects nothing, so a page written before these fields existed cannot
+ *    reset a hand-configured `recallOptions` by saving some unrelated switch;
+ *  - the keys the page does not render survive, because `recallOptions` is a raw passthrough object.
+ */
+describe("recall policy in toRuntimeConfig", () => {
+  it("projects nothing before the page owns the policy", () => {
+    expect(toRuntimeConfig({ adopted: true, autoRecallBudget: "high" })).toEqual({});
+    expect(
+      toRuntimeConfig({ adopted: true, autoRecallTypes: "world", recallToolBudget: "high" })
+    ).toEqual({});
+  });
+
+  it("projects types, depth and cap once owned, keeping the keys the page does not render", () => {
+    const raw = toRuntimeConfig({
+      adopted: true,
+      recallPolicyOwned: true,
+      autoRecallTypes: "world+experience",
+      autoRecallBudget: "mid",
+      autoRecallMaxTokens: 4096,
+      recallOptionsBase: JSON.stringify({ include: { entities: null }, prefer_observations: true }),
+    });
+    expect(raw.recallOptions).toEqual({
+      include: { entities: null },
+      prefer_observations: true,
+      types: ["world", "experience"],
+      budget: "mid",
+      max_tokens: 4096,
+    });
+  });
+
+  it("sends `types: null` for the 'all classes' pick", () => {
+    const raw = toRuntimeConfig({
+      adopted: true,
+      recallPolicyOwned: true,
+      autoRecallTypes: "all",
+      autoRecallBudget: "low",
+      autoRecallMaxTokens: 2000,
+    });
+    expect(raw.recallOptions).toEqual({ types: null, budget: "low", max_tokens: 2000 });
+  });
+
+  it("omits max_tokens at 0 instead of sending a sentinel", () => {
+    const raw = toRuntimeConfig({
+      adopted: true,
+      recallPolicyOwned: true,
+      autoRecallTypes: "observation",
+      autoRecallBudget: "low",
+      autoRecallMaxTokens: 0,
+      recallOptionsBase: JSON.stringify({ include: { entities: null } }),
+    });
+    expect(raw.recallOptions).toEqual({ include: { entities: null }, types: ["observation"], budget: "low" });
+    expect("max_tokens" in (raw.recallOptions ?? {})).toBe(false);
+  });
+
+  it("ignores an unreadable base instead of dropping the policy with it", () => {
+    const raw = toRuntimeConfig({
+      adopted: true,
+      recallPolicyOwned: true,
+      autoRecallTypes: "observation",
+      autoRecallBudget: "low",
+      autoRecallMaxTokens: 1000,
+      recallOptionsBase: "{not json",
+    });
+    expect(raw.recallOptions).toEqual({ types: ["observation"], budget: "low", max_tokens: 1000 });
+  });
+
+  it("projects the explicit tool policy, and omits a zero or oversized cap", () => {
+    expect(
+      toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolBudget: "high", recallToolMaxTokens: 9000 })
+    ).toEqual({ recallToolBudget: "high", recallToolMaxTokens: 9000 });
+    expect(
+      toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolBudget: "low", recallToolMaxTokens: 0 })
+    ).toEqual({ recallToolBudget: "low" });
+    expect(toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolMaxTokens: 1_000_001 })).toEqual({});
+    expect(toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolMaxTokens: 1.5 })).toEqual({});
+  });
+
+  it("keeps an untouched page's exact projection — no recall keys appear by default", () => {
+    expect(toRuntimeConfig({ adopted: true, retainSessions: false })).toEqual({ retainSessions: false });
+  });
+});

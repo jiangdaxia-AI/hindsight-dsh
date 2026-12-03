@@ -5,7 +5,7 @@
     "commit": "ff9d09dd54ab8977e0901aeeae18f7db164511b0",
     "note": "Forked from hindsight-integrations/coding-agents and now first-party source of this package; the tree MAY differ from this revision by design (see scripts/pin-runtime.mjs)."
   },
-  "fileCount": 88,
-  "inventory": "39f9e59e3eb5bd3643b279e41c27971d50805f538cd253c2da0fb3acf60ab07d",
-  "recordedAt": "2026-12-03T14:39:22.871Z"
+  "fileCount": 89,
+  "inventory": "7f238babb89d72f0f0ca51570f504bedcd96bd9ba9683f3ec6648dd8c7057316",
+  "recordedAt": "2026-12-03T14:45:53.028Z"
 }

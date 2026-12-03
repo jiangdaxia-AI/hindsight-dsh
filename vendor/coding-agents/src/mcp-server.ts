@@ -47,6 +47,8 @@ export function selectTools(
         reflectTimeoutMs: cfg.reflectToolTimeoutMs,
         recallTimeoutMs: cfg.recallTimeoutMs,
         reflectBudget: cfg.reflectBudget,
+        recallBudget: cfg.recallToolBudget,
+        recallMaxTokens: cfg.recallToolMaxTokens,
         toolGuideExtra: cfg.toolGuideExtra,
         stampFor: () => buildRetainStamp(cfg, { directory: cwd, harness, bankId }),
       });

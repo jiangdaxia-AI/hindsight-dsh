@@ -613,3 +613,76 @@ describe("the settings page's library list", () => {
     expect(after.libraries.status).toBe("ready");
   });
 });
+
+/**
+ * Recall-policy ownership on a real save.
+ *
+ * The host's config route answers here, which is the only case in which the page knows the values
+ * in force. The first save must claim the recall fields WITH those values (an upgrade cannot change
+ * behavior on its own), and carry the file's non-rendered `recallOptions` keys through.
+ */
+describe("recall-policy ownership", () => {
+  const IN_FORCE = {
+    ok: true,
+    source: "file",
+    serverMode: "self-hosted",
+    enabled: true,
+    apiUrl: "http://127.0.0.1:8888",
+    bankId: "demo",
+    bankIdTemplate: "",
+    autoInject: "recall",
+    autoInjectEveryTurn: false,
+    injectTimeoutMs: 7000,
+    autoRecallTypes: "all",
+    autoRecallBudget: "high",
+    autoRecallMaxTokens: 4096,
+    recallOptions: { types: null, budget: "high", max_tokens: 4096, include: { entities: null } },
+    recallToolBudget: "low",
+    recallToolMaxTokens: 2500,
+    retainSessions: true,
+    compactionAware: true,
+    autoSeed: true,
+    optInOnly: false,
+    codeFactEnabled: false,
+    rehydrateMode: "handle",
+    logLevel: "info",
+    apiPort: 9077,
+  };
+
+  it("claims the recall fields with the values in force, and keeps the invisible keys", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
+    const scope = new FakeScope();
+    const { card, face } = controllerFor(scope);
+    // The read is fire-and-forget; two macrotasks let its fetch → json chain land.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(face.hooks.hindsightCard.getSnapshot().autoRecallTypes).toBe("all");
+    card.stage("retainSessions", false);
+    await face.save();
+    const ops = scope.writes.flat();
+    const setOf = (field: string) => ops.find((op) => op.op === "set" && op.path[0] === field);
+    expect(setOf("recallPolicyOwned")).toEqual({ op: "set", path: ["recallPolicyOwned"], value: true });
+    expect(setOf("autoRecallTypes")).toEqual({ op: "set", path: ["autoRecallTypes"], value: "all" });
+    expect(setOf("autoRecallBudget")).toEqual({ op: "set", path: ["autoRecallBudget"], value: "high" });
+    expect(setOf("autoRecallMaxTokens")).toEqual({ op: "set", path: ["autoRecallMaxTokens"], value: 4096 });
+    expect(setOf("recallToolBudget")).toEqual({ op: "set", path: ["recallToolBudget"], value: "low" });
+    expect(setOf("recallToolMaxTokens")).toEqual({ op: "set", path: ["recallToolMaxTokens"], value: 2500 });
+    // The keys the page does not render travel with it, as JSON.
+    expect(JSON.parse(String(setOf("recallOptionsBase")?.value))).toEqual({ include: { entities: null } });
+    vi.unstubAllGlobals();
+  });
+
+  it("does not claim the fields twice", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
+    const scope = new FakeScope({ recallPolicyOwned: true });
+    const { card, face } = controllerFor(scope);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    card.stage("retainSessions", false);
+    await face.save();
+    const ops = scope.writes.flat();
+    expect(ops.some((op) => op.path[0] === "recallPolicyOwned")).toBe(false);
+    expect(ops.some((op) => op.path[0] === "autoRecallBlack" as never)).toBe(false);
+    vi.unstubAllGlobals();
+  });
+});

@@ -19,7 +19,16 @@ import {
   type SettingsScope,
   type SnapshotStore,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { DEFAULT_SETTINGS, NAMESPACE, SECRET_FIELD, llmChoiceKey, parseLlmChoice } from "../fields";
+import {
+  DEFAULT_AUTO_RECALL,
+  DEFAULT_SETTINGS,
+  NAMESPACE,
+  SECRET_FIELD,
+  llmChoiceKey,
+  parseLlmChoice,
+  recallOptionsBaseOf,
+} from "../fields";
+
 import {
   CONFIG_CLIENT_ROUTE,
   parseEffectiveConfig,
@@ -95,6 +104,13 @@ export interface CardState extends FormShell {
   autoInjectEveryTurn: boolean;
   /** How long one step may wait for retrieval; the field is empty until the page writes one. */
   injectTimeoutMs: FieldState;
+  /** Automatic recall: fact classes, depth and fact-text cap (the `recallOptions` the page renders). */
+  autoRecallTypes: string;
+  autoRecallBudget: string;
+  autoRecallMaxTokens: FieldState;
+  /** Explicit `hindsight_recall_facts` policy — independent of the automatic knobs above. */
+  recallToolBudget: string;
+  recallToolMaxTokens: FieldState;
   /**
    * The configuration memory is ACTUALLY using, read from the host's resolved config.
    *
@@ -173,6 +189,9 @@ export interface PendingSwitch {
 const STAGED_FIELDS = [
   "serverMode",
   "autoInject",
+  "autoRecallTypes",
+  "autoRecallBudget",
+  "recallToolBudget",
   "rehydrateMode",
   "logLevel",
   "llmChoice",
@@ -193,6 +212,8 @@ const FORM_FIELDS = [
   "bankId",
   "bankIdTemplate",
   "injectTimeoutMs",
+  "autoRecallMaxTokens",
+  "recallToolMaxTokens",
 ] as const;
 
 export class HindsightCardController {
@@ -280,6 +301,8 @@ export class HindsightCardController {
         settingsTextField("bankId"),
         settingsTextField("bankIdTemplate"),
         settingsNumberField("injectTimeoutMs"),
+        settingsNumberField("autoRecallMaxTokens"),
+        settingsNumberField("recallToolMaxTokens"),
       ],
       // The token is never read back to a browser, so it is written through its own callback rather
       // than riding the section write. A blank draft plans no write at all (see the form model's
@@ -843,30 +866,60 @@ export class HindsightCardController {
    * the file's.
    */
   private adoptionBaseline(staged: ReadonlySet<string>): SettingsOp[] {
-    if (this.scope.getSnapshot().value?.adopted === true) return [];
-    const ops: SettingsOp[] = [{ op: "set", path: ["adopted"], value: true }];
+    const ops: SettingsOp[] = [];
+    const adopted = this.scope.getSnapshot().value?.adopted === true;
     const eff = this.effectiveConfig;
-    if (!eff) return ops;
-    const keep: Array<[string, unknown]> = [
-      ["enabled", eff.enabled],
-      ["serverMode", eff.serverMode],
-      ["autoInject", eff.autoInject],
-      ["autoInjectEveryTurn", eff.autoInjectEveryTurn],
-      ["injectTimeoutMs", eff.injectTimeoutMs > 0 ? eff.injectTimeoutMs : undefined],
-      ["retainSessions", eff.retainSessions],
-      ["compactionAware", eff.compactionAware],
-      ["rehydrateMode", eff.rehydrateMode],
-      ["codeFactEnabled", eff.codeFactEnabled],
-      ["autoSeed", eff.autoSeed],
-      ["optInOnly", eff.optInOnly],
-      ["logLevel", eff.logLevel],
-    ];
-    for (const [field, value] of keep) {
-      if (staged.has(field) || value === undefined) continue;
-      ops.push({ op: "set", path: [field], value });
+    if (!adopted) {
+      ops.push({ op: "set", path: ["adopted"], value: true });
+      if (eff) {
+        const keep: Array<[string, unknown]> = [
+          ["enabled", eff.enabled],
+          ["serverMode", eff.serverMode],
+          ["autoInject", eff.autoInject],
+          ["autoInjectEveryTurn", eff.autoInjectEveryTurn],
+          ["injectTimeoutMs", eff.injectTimeoutMs > 0 ? eff.injectTimeoutMs : undefined],
+          ["retainSessions", eff.retainSessions],
+          ["compactionAware", eff.compactionAware],
+          ["rehydrateMode", eff.rehydrateMode],
+          ["codeFactEnabled", eff.codeFactEnabled],
+          ["autoSeed", eff.autoSeed],
+          ["optInOnly", eff.optInOnly],
+          ["logLevel", eff.logLevel],
+        ];
+        for (const [field, value] of keep) {
+          if (staged.has(field) || value === undefined) continue;
+          ops.push({ op: "set", path: [field], value });
+        }
+      }
+    }
+    // RECALL SELECTION takes its own ownership marker, and for a different reason than `adopted`
+    // above: a settings document written by a build that predates these fields carries their SCHEMA
+    // DEFAULTS. Projecting those would silently reset a hand-configured `recallOptions` the first
+    // time that older page saved anything. So the page claims the fields together with the values
+    // in force right now — an upgrade on its own changes nothing, and the next save is a no-op for
+    // behavior. `recallOptionsBase` carries the keys the page does not render.
+    if (eff && this.scope.getSnapshot().value?.recallPolicyOwned !== true) {
+      ops.push({ op: "set", path: ["recallPolicyOwned"], value: true });
+      if (!staged.has("autoRecallTypes")) {
+        ops.push({ op: "set", path: ["autoRecallTypes"], value: eff.autoRecallTypes });
+      }
+      if (!staged.has("autoRecallBudget")) {
+        ops.push({ op: "set", path: ["autoRecallBudget"], value: eff.autoRecallBudget });
+      }
+      if (!staged.has("autoRecallMaxTokens")) {
+        ops.push({ op: "set", path: ["autoRecallMaxTokens"], value: eff.autoRecallMaxTokens });
+      }
+      if (!staged.has("recallToolBudget")) {
+        ops.push({ op: "set", path: ["recallToolBudget"], value: eff.recallToolBudget });
+      }
+      if (!staged.has("recallToolMaxTokens")) {
+        ops.push({ op: "set", path: ["recallToolMaxTokens"], value: eff.recallToolMaxTokens });
+      }
+      ops.push({ op: "set", path: ["recallOptionsBase"], value: recallOptionsBaseOf(eff.recallOptions) });
     }
     return ops;
   }
+
 
   private discard(): void {
     this.staged.clear();
@@ -948,6 +1001,11 @@ export class HindsightCardController {
       autoInject: String(this.effective("autoInject") ?? DEFAULT_SETTINGS.autoInject),
       autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
       injectTimeoutMs: this.form.field("injectTimeoutMs"),
+      autoRecallTypes: String(this.effective("autoRecallTypes") ?? DEFAULT_AUTO_RECALL.types),
+      autoRecallBudget: String(this.effective("autoRecallBudget") ?? DEFAULT_AUTO_RECALL.budget),
+      autoRecallMaxTokens: this.form.field("autoRecallMaxTokens"),
+      recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
+      recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
       effective: this.effectiveConfig,
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),

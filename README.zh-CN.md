@@ -128,6 +128,9 @@ dsh plugin --profile <profile> add "$PWD"
 | 记录代码改动 | 关 | 每轮对改动文件产出一条基于代码的事实。 |
 | 冷启动播种 | 开 | 仓库的第一次会话时，用 git 历史给它的记忆库播种。 |
 | 仅限已加入的仓库 | 关 | 开启后，未列入配置的目录完全不写入。 |
+| 召回事实类型 | observations | 自动召回请求哪些类型：observations、world 事实、experience——单个、组合或全部三类。 |
+| 自动召回深度 / 上限 | low / 2000 token | 即 `recallOptions.budget` 与 `recallOptions.max_tokens`。上限为 0 表示完全不发送 `max_tokens`。 |
+| 召回工具深度 / 上限 | mid / 不设 | 显式 `hindsight_recall_facts` 的策略，与自动召回彼此独立；单次调用参数仍然优先。 |
 | 共用记忆库 ID | — | 所有仓库共用一个记忆库；留空则按仓库各自建库。 |
 | 按仓库的记忆库命名 | `coding-agent::{gitProject}` | 占位符：`{gitProject} {project} {harness} {channel} {user}`。 |
 | 日志级别 | info | 详细程度，日志在 `~/.hindsight/coding-agents-logs`。 |
@@ -145,6 +148,15 @@ dsh plugin --profile <profile> add "$PWD"
 
 - **自动召回**（`autoInject: "recall"`，以及 reflect 的兜底）发送配置里的 `recallOptions`——`types`（默认 `["observation"]`，也可以混选，或 `null` 表示全部类型）、`budget`（`low`）和 `max_tokens`（`2000`），在运行时默认值之上合并。它要适配钩子窗口，所以默认窄而便宜；关闭整合的记忆库不会产生 observation，这类库应设置 `{"types": ["world", "experience"]}` 或 `{"types": null}`。
 - **显式召回**（`hindsight_recall_facts`，由模型主动调用）既接受 `kind` 预设——`code`、`preference`、`experience`、`all`——也可以直接指定规范类型：`types: ["world", "experience"]`（`observation`、`world`、`experience` 中的 1–3 个）。`types` 与 `kind` 是二选一：同时发送会在发请求前被拒绝，因为任意一个都会静默收窄或丢弃另一个。只有 `code` 会按来源标签过滤，所以在开启代码事实写入之前它仍然返回空；`types` 不添加标签过滤、不改变记忆库、也不改变返回结构。
+
+单次调用还可以指定自己的深度与上限：`budget`（`low|mid|high`）和 `max_tokens`（1–1,000,000 的整数）。优先级为：单次参数 → 配置里的显式策略 → 线上的固定默认值（`mid`，并且完全不发送 `max_tokens`，交给服务端默认值）。这两项刻意与自动召回的设置分开——自动召回要适配钩子窗口，而这一次是有人正在等结果：
+
+| 键 | 默认值 | 含义 |
+|---|---|---|
+| `recallToolBudget`（`HINDSIGHT_RECALL_TOOL_BUDGET`） | `mid` | 显式召回的搜索深度。 |
+| `recallToolMaxTokens`（`HINDSIGHT_RECALL_TOOL_MAX_TOKENS`） | 未设置 | 返回事实文本的上限，1–1,000,000。未设置表示不发送 `max_tokens`。 |
+
+设置页通过与其他标量相同的配置层写入这两项，并且**只从它声明接管的那一刻起**生效：第一次保存时把当时生效的值、以及文件里其余的 `recallOptions` 键一起记下来，因此升级到这个版本本身不会改变会话召回的内容。配置里无法解析的值会被忽略并记录警告，绝不会发到线上。
 
 ## 工作原理
 
