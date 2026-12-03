@@ -166,3 +166,24 @@ describe("page layer over the shared config file", () => {
     expect(cfg.retainSessions).toBe(true);
   });
 });
+
+describe("the config route's failure carries no path", () => {
+  it("keeps a path-free reason and replaces a path-shaped one with a code", async () => {
+    const ask = (message: string) =>
+      handleConfigRequest(new Request(`http://x${CONFIG_ROUTE}`), {
+        cfg: () => {
+          throw new Error(message);
+        },
+        adopted: () => false,
+      });
+
+    // A path-naming failure is what a file read throws; this answer is rendered and pasted into
+    // bug reports, so the user's home directory must not ride along (G-31).
+    const withPath = await ask("/home/user/.hindsight/coding-agent.json: EACCES");
+    expect(((await withPath.json()) as Record<string, unknown>).error).toBe("config-unreadable");
+
+    // A reason that already names no path is kept: the page words an unreadable route without it.
+    const plain = await ask("config unreadable");
+    expect(((await plain.json()) as Record<string, unknown>).error).toBe("config unreadable");
+  });
+});
