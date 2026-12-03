@@ -682,7 +682,10 @@ describe("recall-policy ownership", () => {
     await face.save();
     const ops = scope.writes.flat();
     expect(ops.some((op) => op.path[0] === "recallPolicyOwned")).toBe(false);
-    expect(ops.some((op) => op.path[0] === "autoRecallBlack" as never)).toBe(false);
+    // The already-owned policy is not re-claimed: none of its fields is written again.
+    for (const field of ["autoRecallTypes", "autoRecallBudget", "autoRecallMaxTokens", "recallToolBudget", "recallToolMaxTokens", "recallOptionsBase"]) {
+      expect(ops.some((op) => op.path[0] === field)).toBe(false);
+    }
     vi.unstubAllGlobals();
   });
 });
