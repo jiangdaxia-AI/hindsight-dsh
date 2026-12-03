@@ -777,6 +777,10 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     : "cloud";
   const apiPort = raw.apiPort || DEFAULT_DAEMON_PORT;
   const pageTrigger = resolvePageTrigger(raw);
+  // The same guard `recallTimeoutMs` already has: `AbortSignal.timeout()` throws on a negative or
+  // non-finite delay, so a typo must resolve to a usable default instead of a reflect that fails on
+  // every call. Resolved once because the tool deadline inherits it.
+  const reflectTimeoutMs = positiveMs(raw.reflectTimeoutMs, DEFAULT_REFLECT_TIMEOUT_MS);
   return {
     serverMode,
     // Daemon mode resolves the URL HERE rather than at each call site: every entry point already
@@ -825,15 +829,18 @@ export function resolveConfig(raw: RawConfig = {}): Config {
       : DEFAULT_RETAIN_EXTRACTION_MODE,
     defaultBankConfig: resolveDefaultBankConfig(raw.defaultBankConfig),
     maxParallelRetains: raw.maxParallelRetains || 10,
-    reflectTimeoutMs: raw.reflectTimeoutMs || DEFAULT_REFLECT_TIMEOUT_MS,
+    reflectTimeoutMs,
     // `??`, not `||`: 0 is a meaningful value here ("never make the user wait"), not an absent one.
     reflectPatienceMs: raw.reflectPatienceMs ?? DEFAULT_REFLECT_PATIENCE_MS,
     // Inherit an explicitly-raised reflectTimeoutMs (that is what users reaching for a longer
     // reflect already set), but never let it LOWER the tool below the default — a short window is
     // set to bound the automatic hook, not to cut off a call the agent is waiting on.
-    reflectToolTimeoutMs:
-      raw.reflectToolTimeoutMs ||
-      Math.max(raw.reflectTimeoutMs || 0, DEFAULT_REFLECT_TOOL_TIMEOUT_MS),
+    // Same guard on the tool's own value: an invalid one inherits the resolved hook deadline
+    // (raised or not) instead of reaching `AbortSignal.timeout`.
+    reflectToolTimeoutMs: positiveMs(
+      raw.reflectToolTimeoutMs,
+      Math.max(reflectTimeoutMs, DEFAULT_REFLECT_TOOL_TIMEOUT_MS)
+    ),
     recallTimeoutMs: positiveMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
     injectTimeoutMs: raw.injectTimeoutMs || DEFAULT_INJECT_TIMEOUT_MS,
     reflectBudget: resolveReflectBudget(raw),

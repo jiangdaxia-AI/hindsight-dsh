@@ -12,6 +12,8 @@ import { describe, expect, it } from "vitest";
 import {
   applyBankConfig,
   DEFAULT_RECALL_TOOL_TIMEOUT_MS,
+  DEFAULT_REFLECT_TIMEOUT_MS,
+  DEFAULT_REFLECT_TOOL_TIMEOUT_MS,
   loadConfig,
   readEnvConfig,
   type Config,
@@ -140,5 +142,47 @@ describe("per-turn retrieval is off unless asked for", () => {
   it("is not turned on by a non-boolean typo", () => {
     const cfg = loadConfig({ path: none, overrides: { autoInjectEveryTurn: "yes" } as never });
     expect(cfg.autoInjectEveryTurn).toBe(false);
+  });
+});
+
+
+describe("the reflect deadlines", () => {
+  const none = "/nonexistent-hs-config-test/coding-agent.json";
+
+  it("takes an explicit value for the hook and for the tool", () => {
+    expect(loadConfig({ path: none, overrides: { reflectTimeoutMs: 300_000 } }).reflectTimeoutMs).toBe(300_000);
+    expect(loadConfig({ path: none, overrides: { reflectToolTimeoutMs: 90_000 } }).reflectToolTimeoutMs).toBe(90_000);
+  });
+
+  it("falls back to the default when the hook deadline cannot be one", () => {
+    // `AbortSignal.timeout(-5)` throws, so a negative or infinite value must not reach it: a typo
+    // is a default, not a reflect that fails on every call.
+    for (const value of [-5, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        loadConfig({ path: none, overrides: { reflectTimeoutMs: value } }).reflectTimeoutMs,
+        String(value),
+      ).toBe(DEFAULT_REFLECT_TIMEOUT_MS);
+    }
+  });
+
+  it("falls back to the default when the tool deadline cannot be one", () => {
+    // An invalid tool value inherits the ordinary rule: the raised hook deadline if it is above
+    // the tool's own default, otherwise that default.
+    for (const value of [-5, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        loadConfig({ path: none, overrides: { reflectToolTimeoutMs: value, reflectTimeoutMs: 300_000 } }).reflectToolTimeoutMs,
+        String(value),
+      ).toBe(DEFAULT_REFLECT_TOOL_TIMEOUT_MS);
+      expect(
+        loadConfig({ path: none, overrides: { reflectToolTimeoutMs: value, reflectTimeoutMs: 900_000 } }).reflectToolTimeoutMs,
+        String(value),
+      ).toBe(900_000);
+    }
+  });
+
+  it("still never lowers the inherited tool deadline below its own default", () => {
+    const cfg = loadConfig({ path: none, overrides: { reflectTimeoutMs: 10_000 } });
+    expect(cfg.reflectTimeoutMs).toBe(10_000);
+    expect(cfg.reflectToolTimeoutMs).toBe(DEFAULT_REFLECT_TOOL_TIMEOUT_MS);
   });
 });
