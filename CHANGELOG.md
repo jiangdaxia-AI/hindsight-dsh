@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.7 — 2026-12-03
+
+### Fixed
+
+- **Injected recall is deduped by what the model actually receives, not by the last block.** The
+  adapter remembered only the previous injected block, so a turn sequence A → B → A appended A a
+  second time even though a live copy of A was still in the model-visible surface. It now remembers
+  up to eight distinct bodies, each with the message it was injected as, and asks
+  `session.surface.nodes` whether that message is still live; a host without the surface falls back
+  to the compaction ledger, and a host with neither keeps the previous skip rather than guessing.
+  Re-injecting after compaction removed the copy is the intended path, not a defect.
+- **A reachability probe no longer repaints the library list.** "Check now" shares the library
+  route, and applying its answer wrote the list it was not asked to change — re-rendering, and on a
+  slower server re-ordering or blanking, rows the user was reading.
+- **The config route's failure answer no longer carries a filesystem path.** A failed read used to
+  answer `<home>/.hindsight/coding-agent.json: EACCES`; the page renders that string and users paste
+  it into bug reports, so anything path-shaped becomes the code `config-unreadable`.
+- **`reflectTimeoutMs` / `reflectToolTimeoutMs` reject non-positive values.** A typo (or a negative
+  `HINDSIGHT_REFLECT_*`) reached `AbortSignal.timeout()` and made every reflect fail with a
+  `RangeError`. Both now resolve through the same guard `recallTimeoutMs` already had, without
+  changing any default: an invalid tool value still inherits a raised hook deadline and never lowers
+  the tool below its own default.
+- **The page retries a transient effective-config read once.** The read races the host half's start,
+  so a single failure used to leave the page rendering the settings document for the rest of the
+  session even after the host came up. One bounded retry (1.5 s), skipped for a 404 (an older host
+  half will not grow the route), cancelled on unmount.
+
 ## 0.2.6 — 2026-12-02
 
 ### Fixed
