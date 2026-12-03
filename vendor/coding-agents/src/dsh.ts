@@ -69,6 +69,14 @@ interface DshSession {
   readonly events?: readonly DshSessionEvent[];
   /** Public accessor on DeepSeek Harness alpha.4+ (replaces the removed `events` property). */
   snapshotEvents?(): readonly DshSessionEvent[];
+  /**
+   * The ordered surface the model is actually sent (dsh's `Session.surface`): surface-event seqs in
+   * model-visible order, with compacted ranges already removed. This is the authoritative answer to
+   * "is my injected block still in effective context" — the append-only log still contains a
+   * shadowed event, so presence in the log alone is NOT enough. Optional because older/other hosts
+   * may not expose it; the adapter falls back to the compaction ledger or to the previous dedup.
+   */
+  readonly surface?: { readonly nodes?: readonly number[] };
 }
 
 interface DshAgent {
@@ -483,17 +491,83 @@ async function retainCodeFacts(
   }
 }
 
+/** One injected block's message id, kept so the surface can be asked whether that copy is live. */
+interface InjectionRecord {
+  readonly id: string;
+}
+
+/** Does this host expose any session log we can locate our own injected message in? */
+function hasSessionLog(session: Pick<DshSession, "snapshotEvents" | "events">): boolean {
+  return typeof session.snapshotEvents === "function" || Array.isArray(session.events);
+}
+
+/** The model-visible surface seqs, when the host exposes them; `undefined` when it does not. */
+function surfaceNodes(session: DshSession): ReadonlySet<number> | undefined {
+  try {
+    const nodes = session.surface?.nodes;
+    return Array.isArray(nodes) ? new Set(nodes) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The log position of the message this plugin injected with `id`, if the host persisted it. */
+function injectionSeq(session: DshSession, id: string): number | undefined {
+  for (const event of dshSessionEvents(session)) {
+    if (event?.type !== "user/message") continue;
+    const data = event.data as { id?: unknown } | undefined;
+    if (data?.id !== id) continue;
+    return typeof event.seq === "number" ? event.seq : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Is the last injected block still in the context the model will be sent?
+ *
+ * Three answers, deliberately distinct:
+ *   - `true`  — its event is a live surface node (or, without a surface API, is not shadowed by any
+ *               ledger span): a repeat is a duplicate and is skipped;
+ *   - `false` — the host kept a log but the message is absent, or compaction shadowed it: the
+ *               memory is gone from effective context and MUST be injected again;
+ *   - `undefined` — this host exposes neither the surface nor a compaction ledger, so liveness is
+ *               unknowable. The caller keeps the historical behaviour (skip an identical block):
+ *               never invent "it is in context", and never switch to a session-long injected set,
+ *               which would turn an occasional post-compaction miss into permanent memory loss.
+ *
+ * The expensive log scan runs only when the new block's text matches a remembered block.
+ */
+function injectionLiveness(
+  session: DshSession,
+  watcher: CompactionWatcher | undefined,
+  sessionId: string,
+  record: InjectionRecord
+): boolean | undefined {
+  if (!hasSessionLog(session)) return undefined;
+  const seq = injectionSeq(session, record.id);
+  if (seq === undefined) return false;
+  const nodes = surfaceNodes(session);
+  if (nodes) return nodes.has(seq);
+  const ledger = watcher?.ledgerFor(sessionId);
+  if (!ledger) return undefined;
+  return !ledger.spans.some((span) => Array.isArray(span.seqs) && span.seqs.includes(seq));
+}
+
+/** How many distinct recall bodies one session keeps for liveness-checked dedupe. */
+const MAX_REMEMBERED_BLOCKS = 8;
+
 /**
  * The three lifecycle handlers, over an injectable workspace resolver. `apply` binds these to the
  * real Cordis events; the tests drive them with a stand-in agent and core.
  */
 export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefined) {
-  // sessionId -> the block last appended. dsh keeps every injected message in the history it sends,
-  // so re-appending an unchanged block (the per-turn roster) only stacks identical copies (#5026).
-  // For a per-turn recall this dedup is what keeps ONE copy: an unchanged block is already in the
-  // history the next step sends, so skipping it leaves the memory in effective context rather than
-  // duplicating it. A DIFFERENT block (the normal case — every turn has its own prompt) is appended.
-  const lastInjected = new Map<string, string>();
+  // sessionId -> (block text -> the message it was last injected as). Remembering MORE than the
+  // single last block is what lets A-B-A be deduped: A returns after B, and its earlier copy is
+  // still live. Memory stays bounded — the map keeps at most the most recent MAX_REMEMBERED_BLOCKS
+  // distinct bodies, and an evicted body is simply re-injected the next time it appears (a possible
+  // duplicate, never silent loss). Nothing here is a session-long "already injected" set: a skip
+  // happens only when the SURFACE (or the compaction ledger) says the copy is still there.
+  const injectedBlocks = new Map<string, Map<string, InjectionRecord>>();
   return {
     sessionStart({ agent, source }: { agent: DshAgent; source?: string }): void {
       const workspace = resolve(agent);
@@ -550,12 +624,37 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       const injection = await workspace.core.stepContext(sessionId, prompt || undefined);
       if (injection.context) {
         const block = injection.context;
-        if (block === lastInjected.get(sessionId)) {
-          diag(HARNESS, "inject_unchanged", { session: sessionId });
+        const remembered = injectedBlocks.get(sessionId);
+        const previous = remembered?.get(block);
+        // Only a repeated body pays for the surface check; every ordinary turn stays O(1).
+        const live = previous
+          ? injectionLiveness(agent.session, workspace.watcher, sessionId, previous)
+          : false;
+        if (previous && live !== false) {
+          // `true`: the copy is still model-visible. `undefined`: this host exposes no way to tell,
+          // so the historical skip stands (see `injectionLiveness` for why that is the safe fallback).
+          diag(HARNESS, "inject_unchanged", {
+            session: sessionId,
+            evidence: live === true ? "surface" : "unknown",
+          });
         } else {
-          lastInjected.set(sessionId, block);
-          diag(HARNESS, "inject_ok", { session: sessionId, chars: block.length });
-          messages.push(injectionMessage(block));
+          // Different body, or the earlier copy is absent/shadowed/evicted: this turn needs it.
+          const message = injectionMessage(block);
+          const blocks = remembered ?? new Map<string, InjectionRecord>();
+          // Refresh recency (Map keeps insertion order) and keep the remembered set bounded.
+          blocks.delete(block);
+          blocks.set(block, { id: message.id! });
+          while (blocks.size > MAX_REMEMBERED_BLOCKS) {
+            const oldest = blocks.keys().next().value;
+            if (oldest === undefined) break;
+            blocks.delete(oldest);
+          }
+          injectedBlocks.set(sessionId, blocks);
+          diag(HARNESS, previous ? "inject_repeated" : "inject_ok", {
+            session: sessionId,
+            chars: block.length,
+          });
+          messages.push(message);
         }
       } else if (prompt) {
         // Only a step that carried a prompt is a TURN with no memory; saying it on every tool
@@ -678,7 +777,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       sessionStarted.delete(sessionId);
       codeFactTurns.delete(sessionId);
       liveAgents.delete(sessionId);
-      lastInjected.delete(sessionId);
+      injectedBlocks.delete(sessionId);
     },
   };
 }
