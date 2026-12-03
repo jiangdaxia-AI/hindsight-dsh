@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SettingsOp, SettingsScope, SettingsScopeSnapshot } from "@deepseek-ai/dsh-client-ui-primitives";
-import { HindsightCardController } from "./controller";
+import { EFFECTIVE_RETRY_LIMIT, EFFECTIVE_RETRY_MS, HindsightCardController } from "./controller";
 import { CONFIG_CLIENT_ROUTE, type EffectiveConfigPayload } from "../config-contract";
 import { DEFAULT_SETTINGS, NAMESPACE } from "../fields";
 
@@ -251,5 +251,158 @@ describe("settings page safety", () => {
       { op: "set", path: ["adopted"], value: true },
       { op: "set", path: ["autoInjectEveryTurn"], value: true },
     ]);
+  });
+});
+
+describe("a transient effective-config read", () => {
+  const ok = () =>
+    new Response(JSON.stringify(IN_FORCE), { status: 200, headers: { "content-type": "application/json" } });
+
+  it("tries again once when the host half was not up yet, then shows the config in force", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          calls.push(url);
+          if (calls.length === 1) throw new Error("host half not up yet");
+          return ok();
+        })
+      );
+      const { face } = controllerFor(new SparseScope());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([CONFIG_CLIENT_ROUTE]);
+      expect(face.hooks.hindsightCard.getSnapshot().effective).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(EFFECTIVE_RETRY_MS);
+      expect(calls).toEqual([CONFIG_CLIENT_ROUTE, CONFIG_CLIENT_ROUTE]);
+      expect(face.hooks.hindsightCard.getSnapshot().effective?.bankId).toBe("hermes-personal");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a 404 — an older host half will not grow the route in a second", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          calls.push(url);
+          return new Response("not found", { status: 404 });
+        })
+      );
+      const { face } = controllerFor(new SparseScope());
+      await vi.advanceTimersByTimeAsync(EFFECTIVE_RETRY_MS * 4);
+      expect(calls.length).toBe(1);
+      expect(face.hooks.hindsightCard.getSnapshot().effective).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up after a bounded number of reads instead of polling a host that keeps failing", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          calls.push(url);
+          return new Response("boom", { status: 500 });
+        })
+      );
+      controllerFor(new SparseScope());
+      await vi.advanceTimersByTimeAsync(EFFECTIVE_RETRY_MS * 6);
+      expect(calls.length).toBe(1 + EFFECTIVE_RETRY_LIMIT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the pending retry when the page goes away", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          calls.push(url);
+          throw new Error("host half not up yet");
+        })
+      );
+      const { card } = controllerFor(new SparseScope());
+      await vi.advanceTimersByTimeAsync(0);
+      card.dispose();
+      await vi.advanceTimersByTimeAsync(EFFECTIVE_RETRY_MS * 4);
+      expect(calls.length).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * The read is fire-and-forget, so it can still be in flight when the page unmounts. A rejection
+   * that lands afterwards must not arm a timer nobody will ever clear.
+   */
+  it("does not arm a retry when an in-flight read fails after the page is gone", async () => {
+    vi.useFakeTimers();
+    try {
+      let fail!: (reason: Error) => void;
+      const calls: string[] = [];
+      const pending = new Promise<Response>((_resolve, reject) => {
+        fail = reject;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          calls.push(url);
+          return pending;
+        })
+      );
+      const { card } = controllerFor(new SparseScope());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.length).toBe(1);
+      card.dispose();
+      fail(new Error("host half not up yet"));
+      await vi.advanceTimersByTimeAsync(EFFECTIVE_RETRY_MS * 4);
+      expect(calls.length).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * Same race on the other completion path: a non-ok response that arrives after `dispose` used to
+   * schedule the retry regardless, which made the dead controller issue one more GET.
+   */
+  it("does not arm a retry when an in-flight read returns an error status after the page is gone", async () => {
+    vi.useFakeTimers();
+    try {
+      let release!: (response: Response) => void;
+      const calls: string[] = [];
+      const pending = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          calls.push(url);
+          return calls.length === 1 ? pending : Promise.resolve(new Response("boom", { status: 500 }));
+        })
+      );
+      const { card } = controllerFor(new SparseScope());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.length).toBe(1);
+      card.dispose();
+      release(new Response("boom", { status: 500 }));
+      await vi.advanceTimersByTimeAsync(EFFECTIVE_RETRY_MS * 4);
+      expect(calls.length).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
