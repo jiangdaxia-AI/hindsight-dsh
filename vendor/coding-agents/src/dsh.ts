@@ -37,6 +37,8 @@ import {
   type CompactionWatcher,
 } from "./core/compaction-watcher";
 import { diag } from "./core/diag";
+import { BackgroundRecall } from "./core/background-recall";
+import { formatRecallFallback, RECALL_INJECT_LEAD } from "./core/inject";
 import type { ToolSpec } from "./core/knowledge-tools";
 import { describeError, log } from "./core/log";
 import {
@@ -98,6 +100,9 @@ type PreStepDecision =
 interface PreStepPayload {
   agent: DshAgent;
   signal: AbortSignal;
+  /** The proposed step's coordinates. Absent on a host older than this contract: sync path then. */
+  turn?: number;
+  step?: number;
 }
 
 /** The Cordis context surface this plugin uses. */
@@ -238,6 +243,9 @@ const sessionStarted = new Set<string>();
  * its events are ignored, which is the correct outcome rather than a miss.
  */
 const sessionWatchers = new Map<string, CompactionWatcher>();
+
+/** Opt-in background recalls for this process. One per host: its transport bound is host-wide. */
+const backgroundRecall = new BackgroundRecall();
 
 /**
  * The host's OWN configuration layer, when the host owns an in-app settings surface.
@@ -568,6 +576,8 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
   // duplicate, never silent loss). Nothing here is a session-long "already injected" set: a skip
   // happens only when the SURFACE (or the compaction ledger) says the copy is still there.
   const injectedBlocks = new Map<string, Map<string, InjectionRecord>>();
+  /** sessionId -> the turn that started its background request; `turn-stopping` carries no turn. */
+  const backgroundTurns = new Map<string, number>();
   return {
     sessionStart({ agent, source }: { agent: DshAgent; source?: string }): void {
       const workspace = resolve(agent);
@@ -598,7 +608,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
     },
 
     async preStep(
-      { agent, signal }: PreStepPayload,
+      { agent, signal, turn, step }: PreStepPayload,
       next: () => Promise<PreStepDecision>
     ): Promise<PreStepDecision> {
       const decision = await next();
@@ -621,9 +631,41 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       // answer with nowhere to go, because on a continuation the block is NOT already in the history
       // being sent (see core/auto-inject.ts).
       const prompt = promptOf(decision.messages);
-      const injection = await workspace.core.stepContext(sessionId, prompt || undefined);
-      if (injection.context) {
-        const block = injection.context;
+      const coords =
+        typeof turn === "number" && typeof step === "number" ? { turn, step } : undefined;
+      // Background mode: the prompt step starts the request and does NOT wait for it; a later
+      // continuation of the same turn claims the answer. No coordinates on this host = sync path.
+      const background =
+        workspace.core.backgroundRecallEnabled && coords && prompt !== "" ? coords : undefined;
+      const injection = await workspace.core.stepContext(
+        sessionId,
+        prompt || undefined,
+        background ? { withoutMemory: true } : {}
+      );
+      let injected = injection.context;
+      if (background && !injection.deferred && !workspace.core.backgroundResolved(sessionId)) {
+        backgroundTurns.set(sessionId, background.turn);
+        backgroundRecall.start({
+          sessionId,
+          turn: background.turn,
+          step: background.step,
+          query: prompt,
+          everyTurn: workspace.core.autoInjectEveryTurn,
+          execute: (query, flightSignal) => workspace.core.recallBackground(query, flightSignal),
+        });
+      }
+      // A continuation carries the answer. A prompt step never claims: a newer prompt is genuine
+      // steering, and the start above already supersedes the older generation.
+      const claimed =
+        workspace.core.backgroundRecallEnabled && coords && prompt === ""
+          ? backgroundRecall.claim({ sessionId, ...coords, signal })
+          : undefined;
+      if (claimed) {
+        workspace.core.noteBackgroundInjected(sessionId, claimed.texts);
+        injected = formatRecallFallback(claimed.texts, RECALL_INJECT_LEAD);
+      }
+      if (injected) {
+        const block = injected;
         const remembered = injectedBlocks.get(sessionId);
         const previous = remembered?.get(block);
         // Only a repeated body pays for the surface check; every ordinary turn stays O(1).
@@ -735,6 +777,10 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       const workspace = resolve(agent);
       if (!workspace) return;
       const sessionId = agent.session.header.id;
+      // Before the write-back wait: nothing from this turn may be delivered after it stops.
+      const turn = backgroundTurns.get(sessionId);
+      if (turn !== undefined) backgroundRecall.endTurn(sessionId, turn);
+      backgroundTurns.delete(sessionId);
       liveAgents.set(sessionId, agent);
       // The stop boundary is the only moment the completed exchange is readable, so this bypasses
       // the turn cadence exactly like the opencode idle path it shares (`onSessionIdle`).
@@ -776,6 +822,8 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       sessionWatchers.delete(sessionId);
       sessionStarted.delete(sessionId);
       codeFactTurns.delete(sessionId);
+      backgroundTurns.delete(sessionId);
+      backgroundRecall.dispose(sessionId);
       liveAgents.delete(sessionId);
       injectedBlocks.delete(sessionId);
     },
@@ -999,6 +1047,69 @@ export function compactionToolDefinitions(): DshLocalTool[] {
 }
 
 /**
+ * The session-scoped recall-lifecycle report: what the opt-in background request did, in categories.
+ *
+ * It is deliberately model-facing. "No memory" and "memory arrived after the turn ended" are
+ * different facts, and a model that cannot tell them will assert either one. Nothing here is a
+ * prompt, a memory body, a credential or a path.
+ */
+export function backgroundStatusTool(): DshLocalTool {
+  return {
+    name: "hindsight_recall_status",
+    description:
+      "Report what THIS session's automatic memory is doing right now: the configured source, " +
+      "whether background recall is on, and the last background request's state — pending, ready, " +
+      "delivered, skipped (empty/turn ended/newer prompt/no free transport), cancelled or failed. " +
+      "Use it before claiming memory was unavailable or that nothing was found.",
+    parameters: { type: "object", properties: {} },
+    async run(_args, workspace, sessionId) {
+      const cadence = workspace.core.autoInjectEveryTurn ? "every message" : "once per session";
+      const mode = workspace.core.autoInjectMode;
+      if (!workspace.core.backgroundRecallEnabled) {
+        return (
+          `Background recall is off. Automatic memory uses the synchronous "${mode}" path ` +
+          `(${cadence}); no background request is running.`
+        );
+      }
+      const status = backgroundRecall.status(sessionId);
+      const flight = `${backgroundRecall.inFlight} background request(s) in flight.`;
+      if (!status) {
+        return `No background recall has run in this session in this process. Raw recall, ${cadence}; ${flight}`;
+      }
+      const where = `turn ${status.turn}, asked at step ${status.step}`;
+      const facts = status.facts === undefined ? "" : ` (${status.facts} facts)`;
+      switch (status.state) {
+        case "pending":
+          return `Background recall is pending for ${where}; it can be delivered on a later step of that same turn. ${flight}`;
+        case "ready":
+          return `Background recall is ready${facts} for ${where}, not yet delivered. ${flight}`;
+        case "injected":
+          return `Background recall was delivered${facts} on a later step of ${where}. ${flight}`;
+        case "skipped": {
+          const why =
+            status.reason === "empty"
+              ? "the bank returned no matches"
+              : status.reason === "turn-ended"
+                ? "the turn ended before a later step could carry it"
+                : status.reason === "superseded"
+                  ? "a newer prompt replaced it"
+                  : status.reason === "saturated"
+                    ? "no background transport was free, so it was skipped rather than queued"
+                    : "it produced nothing to deliver";
+          return `Background recall was skipped for ${where}: ${why}. ${flight}`;
+        }
+        case "cancelled":
+          return `Background recall for ${where} was cancelled (turn ended or session disposed); nothing was delivered. ${flight}`;
+        case "failed":
+          return `Background recall for ${where} failed (${status.reason === "timeout" ? "timed out" : "transport error"}); nothing was delivered. ${flight}`;
+        default:
+          return `Background recall for ${where} is idle. ${flight}`;
+      }
+    },
+  };
+}
+
+/**
  * Register the hindsight_* suite on `ctx.tools`.
  *
  * The dsh tools registry is host+per-scope layered, so a host-plane registration is visible to
@@ -1012,7 +1123,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
   // opt-out) the tools are absent even for other repositories this process later serves.
   const template = workspaceFor(fallbackRoot);
   if (!template) return; // memory disabled where this process was launched
-  for (const definition of compactionToolDefinitions()) {
+  for (const definition of [...compactionToolDefinitions(), backgroundStatusTool()]) {
     toolCtx.tools.register({
       name: definition.name,
       description: definition.description,

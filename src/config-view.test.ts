@@ -21,6 +21,7 @@ function cfgOf(overrides: Partial<ConfigView> = {}): ConfigView {
     bankIdTemplate: "coding-agent::{gitProject}",
     autoInject: "recall",
     autoInjectEveryTurn: true,
+    backgroundRecall: true,
     injectTimeoutMs: 40000,
     retainSessions: true,
     compactionAware: true,
@@ -46,6 +47,7 @@ const FILE = {
       codebaseSurvey: false,
       autoInject: "recall",
       autoInjectEveryTurn: true,
+      backgroundRecall: true,
       injectTimeoutMs: 40000,
       recallTimeoutMs: 120000,
       recallOptions: { types: ["observation"], budget: "low", max_tokens: 2000 },
@@ -80,6 +82,7 @@ describe("config route", () => {
     expect(body.apiUrl).toBe("http://127.0.0.1:8888");
     expect(body.bankId).toBe("hermes-personal");
     expect(body.autoInjectEveryTurn).toBe(true);
+    expect(body.backgroundRecall).toBe(true);
     expect(body.injectTimeoutMs).toBe(40000);
     // Never a credential, never a path. (`max_tokens` is a recall PARAMETER, not a credential —
     // the earlier `/token/` spelling would have banned the whole rendered recall policy with it.)
@@ -146,6 +149,7 @@ describe("page layer over the shared config file", () => {
     expect(cfg.bankId).toBe("hermes-personal");
     expect(cfg.autoInject).toBe("recall");
     expect(cfg.autoInjectEveryTurn).toBe(true);
+    expect(cfg.backgroundRecall).toBe(true);
     expect(cfg.injectTimeoutMs).toBe(40000);
     expect(cfg.autoSeed).toBe(false);
     expect(cfg.retainMetadata).toEqual({ agent_identity: "dsh" });
@@ -159,6 +163,7 @@ describe("page layer over the shared config file", () => {
     expect(cfg.autoInject).toBe("reflect");
     expect(cfg.injectTimeoutMs).toBe(9000);
     expect(cfg.autoInjectEveryTurn).toBe(true);
+    expect(cfg.backgroundRecall).toBe(true);
     expect(cfg.retainMetadata).toEqual({ agent_identity: "dsh" });
   });
 

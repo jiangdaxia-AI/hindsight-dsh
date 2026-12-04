@@ -141,6 +141,13 @@ const Config = z.object({
     .description(
       "Repeat the chosen retrieval source on every message instead of only a session's first prompt. Retrieval only — no model call, nothing cached. Ignored when the source is a synthesis."
     ),
+  backgroundRecall: z
+    .boolean()
+    .default(DEFAULT_SETTINGS.backgroundRecall)
+    .volatile()
+    .description(
+      "With raw recall, ask the bank without holding the first step and deliver the answer on a later step of the same turn. A one-step answer may get no memory; nothing carries into the next turn."
+    ),
   injectTimeoutMs: z
     .number()
     // No `.step()`: Schemastery validates a multiple of the step OFFSET BY `min`, so a 1000 step
@@ -288,6 +295,9 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   if (supplies("autoInject") && value.autoInject !== undefined) raw.autoInject = value.autoInject;
   if (supplies("autoInjectEveryTurn") && value.autoInjectEveryTurn !== undefined) {
     raw.autoInjectEveryTurn = value.autoInjectEveryTurn === true;
+  }
+  if (supplies("backgroundRecall") && value.backgroundRecall !== undefined) {
+    raw.backgroundRecall = value.backgroundRecall === true;
   }
   // A nonsense deadline is not a choice to forward: a zero/negative/NaN budget would time every
   // retrieval out, so it is omitted and the file's (or the runtime's) value stays in force.

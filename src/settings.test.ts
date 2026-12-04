@@ -42,7 +42,7 @@ describe("Config schema", () => {
     const validate = Config as unknown as (value: unknown) => Record<string, unknown>;
     expect(() => validate({})).not.toThrow();
     // Volatile fields arrive as live references; `readSettings` is the host's own unwrapping.
-    expect(readSettings(validate({}))).toMatchObject({ injectTimeoutMs: 7000, autoInjectEveryTurn: false });
+    expect(readSettings(validate({}))).toMatchObject({ injectTimeoutMs: 7000, autoInjectEveryTurn: false, backgroundRecall: false });
     expect(readSettings(validate({ injectTimeoutMs: 40000 }))).toMatchObject({ injectTimeoutMs: 40000 });
     expect(() => validate({ injectTimeoutMs: -1 })).toThrow();
   });

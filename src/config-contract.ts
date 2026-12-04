@@ -41,6 +41,8 @@ export interface EffectiveConfig {
   autoInject: string;
   /** Repeat the configured retrieval source on every user turn. */
   autoInjectEveryTurn: boolean;
+  /** Raw recall deferred to a later step of the same turn (off: the synchronous path). */
+  backgroundRecall: boolean;
   /** How long one step may wait for retrieval, in milliseconds. */
   injectTimeoutMs: number;
   /** Automatic recall: the fact-class combination, as the page's Select spells it ("all" = null). */
@@ -136,6 +138,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     bankIdTemplate: text("bankIdTemplate"),
     autoInject: text("autoInject") || "reflect",
     autoInjectEveryTurn: bool("autoInjectEveryTurn"),
+    backgroundRecall: bool("backgroundRecall"),
     injectTimeoutMs: finite(raw.injectTimeoutMs, 0),
     autoRecallTypes: text("autoRecallTypes") || "observation",
     autoRecallBudget: text("autoRecallBudget") || "low",

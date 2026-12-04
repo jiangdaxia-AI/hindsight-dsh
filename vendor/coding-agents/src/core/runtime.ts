@@ -32,6 +32,8 @@ import { diag } from "./diag";
 import { describeError, log, setLogLevel } from "./log";
 import type { HindsightClient } from "./hindsight";
 import { buildKnowledgePreamble } from "./knowledge-injection";
+import { boundRecallQuery } from "./auto-inject";
+import { formatRecallFallback } from "./inject";
 import { buildKnowledgeTools, type ToolSpec } from "./knowledge-tools";
 import { buildPageTrigger } from "./missions";
 import { retainLiveSession, type TransportTurn } from "./chat";
@@ -203,8 +205,9 @@ export class RuntimeCore {
    */
   async stepContext(
     sessionId: string | undefined,
-    prompt?: string
-  ): Promise<{ context?: string; notice?: string }> {
+    prompt?: string,
+    opts: { withoutMemory?: boolean } = {}
+  ): Promise<{ context?: string; notice?: string; deferred?: boolean }> {
     if (process.env.HINDSIGHT_DISABLE_HOOKS) return {}; // anti-recursion (see seedIfCold)
     if (!sessionId) return {};
     const turn = prompt !== undefined && prompt.trim() !== "";
@@ -222,6 +225,18 @@ export class RuntimeCore {
       // bank is no longer new (`seedIfCold` overwrites it either way).
       writeSessionCache(cacheFile, { deferInitialReflect: true });
     }
+    // The background path skips `forStep`, so it consumes the cold-bank marker here: otherwise the
+    // first prompt would start a request the synchronous path deliberately defers.
+    let deferred = false;
+    if (turn && opts.withoutMemory) {
+      const cold = readSessionCache(cacheFile);
+      if (cold.deferInitialReflect === true) {
+        const rest = { ...cold };
+        delete rest.deferInitialReflect;
+        writeSessionCache(cacheFile, rest);
+        deferred = true;
+      }
+    }
     const output = await buildStepOutput({
       harness: this.harness,
       sessionId,
@@ -230,6 +245,7 @@ export class RuntimeCore {
       client: this.client,
       synthesis: this.synthesis,
       cacheFile,
+      ...(opts.withoutMemory ? { withoutMemory: true } : {}),
     });
 
     const blocks: string[] = [];
@@ -256,7 +272,69 @@ export class RuntimeCore {
       this.notify?.("Hindsight · recalled past decisions", preview);
     }
     const block = blocks.filter(Boolean).join("\n\n");
-    return block ? { context: block, notice: output.notice } : { notice: output.notice };
+    const deferredNote = deferred ? { deferred: true as const } : {};
+    return block
+      ? { context: block, notice: output.notice, ...deferredNote }
+      : { notice: output.notice, ...deferredNote };
+  }
+
+  /**
+   * Whether this workspace's host should run the opt-in background recall path.
+   *
+   * All three conditions, in one place: the feature is on, the source is the RAW recall it defers
+   * (a synthesis has its own late-delivery channel and must not be double-run), and memory is not
+   * disabled for this repo. The host-coordinate part (`turn`/`step`/`signal`) is the DSH adapter's
+   * to check — this object cannot see the event payload.
+   */
+  get backgroundRecallEnabled(): boolean {
+    return (
+      this.cfg.backgroundRecall === true &&
+      this.cfg.autoInject === "recall" &&
+      !this.cfg.disabled &&
+      !process.env.HINDSIGHT_DISABLE_HOOKS
+    );
+  }
+
+  /**
+   * One raw recall for the background path: the turn's own prompt, the configured automatic body,
+   * and the CALLER's signal + deadline. Never touches the session cache, and never retries.
+   */
+  recallBackground(query: string, signal: AbortSignal): Promise<string[]> {
+    return this.client.recallRaw(boundRecallQuery(query), this.client.recallOptions, {
+      timeoutMs: this.cfg.injectTimeoutMs,
+      signal,
+    });
+  }
+
+  /** The configured automatic source, for the session status tool. */
+  get autoInjectMode(): string {
+    return this.cfg.autoInject;
+  }
+
+  get autoInjectEveryTurn(): boolean {
+    return this.cfg.autoInjectEveryTurn === true;
+  }
+
+  /**
+   * A once-per-session background answer another process already delivered. Per-turn sessions
+   * re-ask on every prompt, so they are never resolved here.
+   */
+  backgroundResolved(sessionId: string): boolean {
+    if (this.cfg.autoInjectEveryTurn === true) return false;
+    return readSessionCache(sessionCacheFile(this.harness, sessionId)).reflectAnswer !== undefined;
+  }
+
+  /**
+   * Record a delivered once-per-session background answer in the same slot the synchronous recall
+   * source uses, so a resumed session does not ask again.
+   */
+  noteBackgroundInjected(sessionId: string, texts: string[]): void {
+    if (this.cfg.autoInjectEveryTurn === true) return;
+    const cacheFile = sessionCacheFile(this.harness, sessionId);
+    writeSessionCache(cacheFile, {
+      ...readSessionCache(cacheFile),
+      reflectAnswer: formatRecallFallback(texts),
+    });
   }
 
   /**

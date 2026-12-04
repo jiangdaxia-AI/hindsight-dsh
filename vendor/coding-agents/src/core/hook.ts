@@ -31,7 +31,7 @@
  * without stdin/stdout; `runHook` is thin plumbing around it, with a `makeClient` seam for tests.
  */
 import { existsSync } from "node:fs";
-import { AutoInject, type AutoInjectClient } from "./auto-inject";
+import { AutoInject, type AutoInjectClient, type AutoInjectDelivery } from "./auto-inject";
 import { deriveBankIdOrSkip } from "./bank";
 import type { Config } from "./config";
 import { applyBankConfig, loadConfig } from "./config";
@@ -122,8 +122,14 @@ export async function buildStepOutput(args: {
   client: HookClient;
   synthesis: AutoInject;
   cacheFile: string;
+  /**
+   * The caller owns the memory half this step (DSH background recall). The roster, the turn count
+   * and the preamble still build here; only the retrieval is skipped, so opting in cannot cost a
+   * session its tool guide.
+   */
+  withoutMemory?: boolean;
 }): Promise<HookOutput> {
-  const { harness, sessionId, prompt, cfg, client, synthesis, cacheFile } = args;
+  const { harness, sessionId, prompt, cfg, client, synthesis, cacheFile, withoutMemory } = args;
   const isTurn = prompt !== undefined;
 
   const cached = readSessionCache(cacheFile);
@@ -133,10 +139,9 @@ export async function buildStepOutput(args: {
   // `cfg.autoInject` picks the source and `core/auto-inject.ts` owns every rule around it: the
   // cold-bank deferral, the per-step wait, the retrieval fallback, the retry budget, and delivery
   // of an answer that outlived its step's wait. The goal travels as the STEP's, once.
-  const delivery = await synthesis.forStep(
-    { harness, sessionId, cfg, client, cacheFile },
-    prompt
-  );
+  const delivery: AutoInjectDelivery = withoutMemory
+    ? { source: "none", failed: false }
+    : await synthesis.forStep({ harness, sessionId, cfg, client, cacheFile }, prompt);
 
   // ── knowledge-page roster (ids + titles only): refreshed on the cadence ────────
   const cadence = cfg.pageRefreshEveryTurns;

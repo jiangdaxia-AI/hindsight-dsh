@@ -133,7 +133,7 @@ const RETRIEVAL_EMPTY_ATTEMPTS = 5;
  */
 const RECALL_QUERY_MAX_TOKENS = 500;
 
-function boundRecallQuery(prompt: string): string {
+export function boundRecallQuery(prompt: string): string {
   let cost = 0;
   let end = 0;
   for (const ch of prompt) {

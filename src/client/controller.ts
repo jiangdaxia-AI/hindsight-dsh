@@ -106,6 +106,8 @@ export interface CardState extends FormShell {
   serverMode: string;
   autoInject: string;
   autoInjectEveryTurn: boolean;
+  /** Raw recall asked without holding the first step; delivered on a later step of the same turn. */
+  backgroundRecall: boolean;
   /** How long one step may wait for retrieval; the field is empty until the page writes one. */
   injectTimeoutMs: FieldState;
   /** Automatic recall: fact classes, depth and fact-text cap (the `recallOptions` the page renders). */
@@ -252,6 +254,7 @@ const STAGED_FIELDS = [
   "llmChoice",
   "enabled",
   "autoInjectEveryTurn",
+  "backgroundRecall",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",
@@ -1580,6 +1583,7 @@ export class HindsightCardController {
       serverMode: String(this.effective("serverMode") ?? DEFAULT_SETTINGS.serverMode),
       autoInject: String(this.effective("autoInject") ?? DEFAULT_SETTINGS.autoInject),
       autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
+      backgroundRecall: this.effective("backgroundRecall") === true,
       injectTimeoutMs: this.form.field("injectTimeoutMs"),
       autoRecallTypes: String(this.effective("autoRecallTypes") ?? DEFAULT_AUTO_RECALL.types),
       autoRecallBudget: String(this.effective("autoRecallBudget") ?? DEFAULT_AUTO_RECALL.budget),

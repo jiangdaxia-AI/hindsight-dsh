@@ -898,7 +898,7 @@ export class HindsightClient {
    * kept deliberately: this is the client's published surface, so renaming it would break
    * importers for a cosmetic gain. The doc above is the contract, not the name.
    */
-  async recallObservations(query: string, opts: { timeoutMs: number }): Promise<string[]> {
+  async recallObservations(query: string, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<string[]> {
     return this.recallRaw(query, this.recallOptions, opts);
   }
 
@@ -909,16 +909,41 @@ export class HindsightClient {
    *
    * `query` is applied AFTER the spread for the same reason `recallObservations` does it: a caller
    * must not be able to replace the question with a fixed string.
+   *
+   * `opts.signal` opts into the BACKGROUND contract: one attempt, the caller's abort closes the
+   * socket, and the caller's deadline (combined with that signal) bounds the whole call. A 429 is
+   * terminal there instead of a sleep — a request whose point is not to hold a turn must not pause
+   * one either. Omitted, the historical `req` path is used unchanged.
    */
   async recallRaw(
     query: string,
     body: Record<string, unknown>,
-    opts: { timeoutMs: number }
+    opts: { timeoutMs: number; signal?: AbortSignal }
   ): Promise<string[]> {
+    const payload = { ...body, query };
+    if (opts.signal) {
+      const deadline = AbortSignal.timeout(opts.timeoutMs);
+      const signal = AbortSignal.any([opts.signal, deadline]);
+      const r = await this.fetchWithAuth(this.bankUrl("/memories/recall"), {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal,
+      });
+      if (r.status === 429) {
+        // Drain the body so the socket is reusable, then fail. No retry, no sleep.
+        await r.text().catch(() => "");
+        throw new RateLimitedError(retryAfterMs(r.headers.get("retry-after")));
+      }
+      if (!r.ok && r.status !== 404)
+        throw new Error(`POST ${this.bankUrl("/memories/recall")} -> ${r.status}${this.authHint(r.status)}`);
+      if (r.status === 404) return [];
+      const j = (await r.json()) as { results?: { text?: string }[] };
+      return (j.results ?? []).map((x) => (x.text ?? "").trim()).filter(Boolean);
+    }
     const r = await this.req(
       "POST",
       this.bankUrl("/memories/recall"),
-      { ...body, query },
+      payload,
       [],
       opts.timeoutMs
     );

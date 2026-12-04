@@ -1452,6 +1452,22 @@ export function HindsightSection(props: SectionProps) {
               props.resetStagedField("autoInjectEveryTurn");
             }}
           />
+          <SwitchRow
+            t={t}
+            state={state}
+            name="backgroundRecall"
+            label={t("backgroundRecall")}
+            hint={t("backgroundRecallHint")}
+            checked={state.backgroundRecall}
+            disabled={disabled || state.autoInject !== "recall"}
+            onChange={(next) => {
+              props.stage("backgroundRecall", next);
+            }}
+            onReset={() => {
+              props.resetStagedField("backgroundRecall");
+            }}
+          />
+          <p style={{ ...hintStyle, margin: "0 0 8px", fontSize: "12px" }}>{t("backgroundRecallCaveat")}</p>
           <SelectRow
                         t={t}
             state={state}

@@ -96,6 +96,7 @@ const IN_FORCE: EffectiveConfigPayload = {
   bankIdTemplate: "coding-agent::{gitProject}",
   autoInject: "recall",
   autoInjectEveryTurn: true,
+  backgroundRecall: false,
   autoRecallTypes: "observation",
   autoRecallBudget: "low",
   autoRecallMaxTokens: 2000,

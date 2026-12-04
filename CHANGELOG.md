@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Opt-in background recall (dsh).** `backgroundRecall: false` by default. With `autoInject: "recall"`, dsh asks the bank for the turn's raw recall without holding the first step and delivers the answer on a later step of the **same** turn. A one-step answer may get no memory; nothing is carried into the next turn, and a new prompt supersedes the older request. Both once-per-session and every-message cadences follow the existing settings. Requires dsh's `turn`/`step`/`signal`; a host without them keeps the synchronous path. Transport cancellation closes the socket, and a 429 is terminal for this request.
+- **`hindsight_recall_status` (dsh)**, a session-scoped read-only report of the last background request: pending, ready, delivered, skipped (empty / turn ended / newer prompt / no free transport), cancelled or failed. No prompts, bodies, credentials or paths.
+- **Settings → Hindsight → Background recall**, enabled only when the automatic source is `recall`, with en/zh copy.
+
 ## 0.2.7 — 2026-12-03
 
 ### Fixed
