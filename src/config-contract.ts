@@ -43,6 +43,21 @@ export interface EffectiveConfig {
   autoInjectEveryTurn: boolean;
   /** How long one step may wait for retrieval, in milliseconds. */
   injectTimeoutMs: number;
+  /** Automatic recall: the fact-class combination, as the page's Select spells it ("all" = null). */
+  autoRecallTypes: string;
+  /** Automatic recall depth — `recallOptions.budget`. */
+  autoRecallBudget: string;
+  /** Automatic recall fact-text cap in tokens; 0 = no `max_tokens` sent. */
+  autoRecallMaxTokens: number;
+  /**
+   * The resolved `recallOptions` object, so the page can carry keys it does not render through a
+   * save instead of deleting them. Never contains a credential.
+   */
+  recallOptions: Record<string, unknown>;
+  /** Explicit `hindsight_recall_facts` depth — `recallToolBudget`. */
+  recallToolBudget: string;
+  /** Explicit fact-text cap in tokens; 0 = no `max_tokens` sent. */
+  recallToolMaxTokens: number;
   retainSessions: boolean;
   compactionAware: boolean;
   autoSeed: boolean;
@@ -122,6 +137,15 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     autoInject: text("autoInject") || "reflect",
     autoInjectEveryTurn: bool("autoInjectEveryTurn"),
     injectTimeoutMs: finite(raw.injectTimeoutMs, 0),
+    autoRecallTypes: text("autoRecallTypes") || "observation",
+    autoRecallBudget: text("autoRecallBudget") || "low",
+    autoRecallMaxTokens: finite(raw.autoRecallMaxTokens, 2000),
+    recallOptions:
+      typeof raw.recallOptions === "object" && raw.recallOptions !== null && !Array.isArray(raw.recallOptions)
+        ? { ...(raw.recallOptions as Record<string, unknown>) }
+        : {},
+    recallToolBudget: text("recallToolBudget") || "mid",
+    recallToolMaxTokens: finite(raw.recallToolMaxTokens, 0),
     retainSessions: bool("retainSessions"),
     compactionAware: bool("compactionAware"),
     autoSeed: bool("autoSeed"),

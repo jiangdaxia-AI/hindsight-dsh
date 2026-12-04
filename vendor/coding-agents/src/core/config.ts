@@ -192,6 +192,20 @@ export interface RawConfig {
    *  timeout. The automatic session-start reflect is NOT affected — it always uses "low" to fit
    *  its hook window. */
   reflectBudget?: "low" | "mid" | "high";
+  /** Depth of the EXPLICIT `hindsight_recall_facts` search: "low" | "mid" | "high" (default "mid").
+   *
+   *  Deliberately separate from `recallOptions.budget`, which shapes the AUTOMATIC recall (and the
+   *  reflect fallback) and must stay cheap enough to fit a hook window. A caller of the tool is
+   *  waiting on purpose and may want the deeper search; a per-call `budget` argument still wins.
+   *  Resolved through the same file/harness/path/bank layers as every other scalar. */
+  recallToolBudget?: "low" | "mid" | "high";
+  /** Cap on the fact text the EXPLICIT `hindsight_recall_facts` call returns, in tokens.
+   *
+   *  Separate from `recallOptions.max_tokens` for the same reason. Unset (the default) means NO
+   *  `max_tokens` field is sent at all, so the server's own default applies — not a fabricated
+   *  number. A per-call `max_tokens` argument still wins. Engineering bound 1..1,000,000 rejects
+   *  typo-sized values; it is not a server guarantee. */
+  recallToolMaxTokens?: number;
   /** What to inject on the session's first prompt (default "reflect"):
    *    "reflect" — one low-budget reflect synthesis (falls back to pages, then recall, on timeout/5xx)
    *    "pages"   — the knowledge pages matching the prompt by search (retrieval only, no LLM)
@@ -438,6 +452,10 @@ export interface Config {
   recallTimeoutMs: number;
   injectTimeoutMs: number;
   reflectBudget: "low" | "mid" | "high";
+  /** Depth of the explicit `hindsight_recall_facts` search — see RawConfig.recallToolBudget. */
+  recallToolBudget: "low" | "mid" | "high";
+  /** Token cap for that call's returned facts; undefined = send no `max_tokens` field. */
+  recallToolMaxTokens?: number;
   autoInject: AutoInject;
   /** Re-ask the configured retrieval source on every user turn — see RawConfig.autoInjectEveryTurn. */
   autoInjectEveryTurn: boolean;
@@ -656,6 +674,47 @@ function resolveManageBanks(raw: unknown): string[] {
 
 const REFLECT_BUDGETS = ["low", "mid", "high"] as const;
 
+/** Engineering ceiling on `recallToolMaxTokens` — a typo guard, not a server guarantee. */
+export const MAX_RECALL_TOOL_TOKENS = 1_000_000;
+/** The depth the explicit recall tool asks for when nothing configures one. */
+export const DEFAULT_RECALL_TOOL_BUDGET = "mid" as const;
+
+/** Which budget the explicit `hindsight_recall_facts` search should ask for — see
+ *  RawConfig.recallToolBudget. An unreadable value keeps the default and says so, like
+ *  `reflectBudget`: the API rejects an unknown budget outright, which would turn a typo into a
+ *  hard tool failure on every call. */
+function resolveRecallToolBudget(raw: RawConfig): "low" | "mid" | "high" {
+  const value: unknown = raw.recallToolBudget;
+  if (value === undefined) return DEFAULT_RECALL_TOOL_BUDGET;
+  if (typeof value === "string" && (REFLECT_BUDGETS as readonly string[]).includes(value))
+    return value as "low" | "mid" | "high";
+  log.warn("config", `ignoring recallToolBudget=${JSON.stringify(value)} — expected low|mid|high`);
+  return DEFAULT_RECALL_TOOL_BUDGET;
+}
+
+/** The explicit tool's token cap, or undefined for "send no max_tokens at all".
+ *
+ *  Validation, not coercion: a fractional, zero, negative, oversized or non-numeric value is
+ *  dropped with a warning, so the wire keeps the server's own default instead of carrying a number
+ *  nobody chose. `0` is NOT a sentinel here — unlike `reflectPatienceMs`, this cap has no
+ *  meaningful "never" value on a tool that exists to return facts. */
+function resolveRecallToolMaxTokens(raw: RawConfig): number | undefined {
+  const value: unknown = raw.recallToolMaxTokens;
+  if (value === undefined) return undefined;
+  if (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= MAX_RECALL_TOOL_TOKENS
+  )
+    return value;
+  log.warn(
+    "config",
+    `ignoring recallToolMaxTokens=${JSON.stringify(value)} — expected an integer 1..${MAX_RECALL_TOOL_TOKENS}`
+  );
+  return undefined;
+}
+
 /**
  * Which reflect budget the `hindsight_reflect` tool should ask for.
  *
@@ -844,6 +903,8 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     recallTimeoutMs: positiveMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
     injectTimeoutMs: raw.injectTimeoutMs || DEFAULT_INJECT_TIMEOUT_MS,
     reflectBudget: resolveReflectBudget(raw),
+    recallToolBudget: resolveRecallToolBudget(raw),
+    recallToolMaxTokens: resolveRecallToolMaxTokens(raw),
     autoInject: resolveAutoInject(raw),
     autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
@@ -1008,6 +1069,8 @@ const ENV_KEYS = {
   recallTimeoutMs: "HINDSIGHT_RECALL_TIMEOUT_MS",
   injectTimeoutMs: "HINDSIGHT_INJECT_TIMEOUT_MS",
   reflectBudget: "HINDSIGHT_REFLECT_BUDGET",
+  recallToolBudget: "HINDSIGHT_RECALL_TOOL_BUDGET",
+  recallToolMaxTokens: "HINDSIGHT_RECALL_TOOL_MAX_TOKENS",
   autoInject: "HINDSIGHT_AUTO_INJECT",
   pageSearchLimit: "HINDSIGHT_PAGE_SEARCH_LIMIT",
   toolGuideExtra: "HINDSIGHT_TOOL_GUIDE_EXTRA",
@@ -1060,6 +1123,7 @@ const ENV_NUMBERS = new Set<keyof RawConfig>([
   "reflectPatienceMs",
   "reflectToolTimeoutMs",
   "recallTimeoutMs",
+  "recallToolMaxTokens",
   "injectTimeoutMs",
   "pageSearchLimit",
   "pageRefreshEveryTurns",

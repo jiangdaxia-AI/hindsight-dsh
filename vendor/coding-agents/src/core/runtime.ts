@@ -120,6 +120,8 @@ export class RuntimeCore {
       reflectTimeoutMs: this.cfg.reflectToolTimeoutMs,
       recallTimeoutMs: this.cfg.recallTimeoutMs,
       reflectBudget: this.cfg.reflectBudget,
+      recallBudget: this.cfg.recallToolBudget,
+      recallMaxTokens: this.cfg.recallToolMaxTokens,
       toolGuideExtra: this.cfg.toolGuideExtra,
       stampFor: () =>
         buildRetainStamp(this.cfg, {

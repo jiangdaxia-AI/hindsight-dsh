@@ -50,12 +50,26 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 
-import { SECRET_FIELD, appliedChoice, llmChoiceKey } from "../fields";
+import {
+  RECALL_BUDGETS,
+  RECALL_TYPE_COMBOS,
+  SECRET_FIELD,
+  appliedChoice,
+  llmChoiceKey,
+} from "../fields";
 import type { LibraryRow } from "../library-contract";
 import type { CardState, LibrariesState } from "./controller";
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
-type ValueFieldName = "apiUrl" | "apiPort" | "uvDir" | "bankId" | "bankIdTemplate" | "injectTimeoutMs";
+type ValueFieldName =
+  | "apiUrl"
+  | "apiPort"
+  | "uvDir"
+  | "bankId"
+  | "bankIdTemplate"
+  | "injectTimeoutMs"
+  | "autoRecallMaxTokens"
+  | "recallToolMaxTokens";
 
 /** The page's copy reader, which substitutes `{name}` placeholders. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -1103,6 +1117,32 @@ function StatusCard({
           label={t("injectTimeoutMs")}
           value={state.unknownEffective.includes("injectTimeoutMs") ? t("unknownValue") : `${eff.injectTimeoutMs} ms`}
         />
+        <EffectiveRow
+          label={t("autoRecallTypes")}
+          value={state.unknownEffective.includes("autoRecallTypes") ? t("unknownValue") : t(`recallTypes.${eff.autoRecallTypes}`)}
+        />
+        <EffectiveRow
+          label={t("autoRecallBudget")}
+          value={state.unknownEffective.includes("autoRecallBudget") ? t("unknownValue") : t(`recallBudget.${eff.autoRecallBudget}`)}
+        />
+        <EffectiveRow
+          label={t("autoRecallMaxTokens")}
+          value={
+            state.unknownEffective.includes("autoRecallMaxTokens")
+              ? t("unknownValue")
+              : `${eff.autoRecallMaxTokens}`
+          }
+        />
+        <EffectiveRow
+          label={t("recallToolBudget")}
+          value={state.unknownEffective.includes("recallToolBudget") ? t("unknownValue") : t(`recallBudget.${eff.recallToolBudget}`)}
+        />
+        <EffectiveRow
+          label={t("recallToolMaxTokens")}
+          value={
+            state.unknownEffective.includes("recallToolMaxTokens") ? t("unknownValue") : `${eff.recallToolMaxTokens}`
+          }
+        />
         <EffectiveRow label={t("retainSessions")} value={eff.retainSessions ? t("switchOn") : t("switchOff")} />
       </div>
       <SwitchRow
@@ -1412,6 +1452,37 @@ export function HindsightSection(props: SectionProps) {
               props.resetStagedField("autoInjectEveryTurn");
             }}
           />
+          <SelectRow
+                        t={t}
+            state={state}
+            name="auto-recall-types"
+            id="hindsight-auto-recall-types"
+            label={t("autoRecallTypes")}
+            hint={t("autoRecallTypesHint")}
+            value={state.autoRecallTypes}
+            options={RECALL_TYPE_COMBOS}
+            optionLabel={(option) => t(`recallTypes.${option}`)}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("autoRecallTypes", next);
+            }}
+          />
+          <SelectRow
+                        t={t}
+            state={state}
+            name="auto-recall-budget"
+            id="hindsight-auto-recall-budget"
+            label={t("autoRecallBudget")}
+            hint={t("autoRecallBudgetHint")}
+            value={state.autoRecallBudget}
+            options={RECALL_BUDGETS}
+            optionLabel={(option) => t(`recallBudget.${option}`)}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("autoRecallBudget", next);
+            }}
+          />
+          {valueField("auto-recall-cap", "autoRecallMaxTokens", state.autoRecallMaxTokens, true)}
           {valueField("inject-timeout", "injectTimeoutMs", state.injectTimeoutMs, true)}
           <SwitchRow
             t={t}
@@ -1428,6 +1499,26 @@ export function HindsightSection(props: SectionProps) {
               props.resetStagedField("retainSessions");
             }}
           />
+        </Card>
+
+        <Card title={t("explicitRecall")}>
+          <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("explicitRecallHint")}</p>
+          <SelectRow
+                        t={t}
+            state={state}
+            name="recall-tool-budget"
+            id="hindsight-recall-tool-budget"
+            label={t("recallToolBudget")}
+            hint={t("recallToolBudgetHint")}
+            value={state.recallToolBudget}
+            options={RECALL_BUDGETS}
+            optionLabel={(option) => t(`recallBudget.${option}`)}
+            disabled={disabled}
+            onChange={(next) => {
+              props.stage("recallToolBudget", next);
+            }}
+          />
+          {valueField("recall-tool-cap", "recallToolMaxTokens", state.recallToolMaxTokens, true)}
         </Card>
 
         {daemon ? (

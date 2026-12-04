@@ -21,7 +21,12 @@ import {
   DEFAULT_SETTINGS,
   type DshSettings,
   LOG_LEVELS,
+  MAX_RECALL_TOOL_TOKENS,
   parseOwnedFields,
+  parseRecallOptionsBase,
+  RECALL_BUDGETS,
+  RECALL_TYPE_COMBOS,
+  recallTypesOf,
   REHYDRATE_MODES,
   type RuntimeKey,
   SERVER_MODES,
@@ -146,6 +151,60 @@ const Config = z.object({
     .description(
       "How long one step waits for memory, in milliseconds. Raise it when a large bank answers slower than the default and the block would otherwise arrive empty."
     ),
+  autoRecallTypes: enumOf(RECALL_TYPE_COMBOS)
+    .default(DEFAULT_SETTINGS.autoRecallTypes)
+    .volatile()
+    .description(
+      "Which fact classes automatic recall asks for: observation (consolidated beliefs), world (objective facts), experience (what was done) — one, a combination, or all three."
+    ),
+  autoRecallBudget: enumOf(RECALL_BUDGETS)
+    .default(DEFAULT_SETTINGS.autoRecallBudget)
+    .volatile()
+    .description(
+      "Automatic recall depth. low is the hook-safe default; raise it on a large bank that returns too little."
+    ),
+  autoRecallMaxTokens: z
+    .number()
+    // `.step(1)` over a 0 floor is Schemastery's integer check (a fractional cap is a typo, not a
+    // preference). `.int()` does not exist on this schema type.
+    .step(1)
+    .min(0)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .default(DEFAULT_SETTINGS.autoRecallMaxTokens)
+    .volatile()
+    .description(
+      "Cap on the fact text automatic recall injects, in tokens (2000 by default; 0 sends no cap and lets the server decide)."
+    ),
+  recallOptionsBase: z
+    .string()
+    .default(DEFAULT_SETTINGS.recallOptionsBase)
+    .volatile()
+    .description(
+      "The rest of the file's recall options, as JSON. Written by this page at adoption so a save keeps keys it does not render. Not a user preference."
+    ),
+  recallPolicyOwned: z
+    .boolean()
+    .default(DEFAULT_SETTINGS.recallPolicyOwned)
+    .volatile()
+    .description(
+      "Whether this page owns automatic recall selection. Written at adoption together with the values then in force; until then the file stays authoritative."
+    ),
+  recallToolBudget: enumOf(RECALL_BUDGETS)
+    .default(DEFAULT_SETTINGS.recallToolBudget)
+    .volatile()
+    .description(
+      "Depth of an explicit hindsight_recall_facts call (mid by default). Independent of automatic recall: a deliberate search may go deeper than a hook can afford."
+    ),
+  recallToolMaxTokens: z
+    .number()
+    .step(1)
+    .min(0)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .default(DEFAULT_SETTINGS.recallToolMaxTokens)
+    .volatile()
+    .description(
+      "Cap on the fact text an explicit recall returns (0 = no max_tokens sent, the server default). Per-call arguments still win."
+    ),
   retainSessions: z
     .boolean()
     .default(DEFAULT_SETTINGS.retainSessions)
@@ -253,5 +312,68 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   if (token) raw.apiToken = token;
   const bank = supplies("bankId") ? value.bankId?.trim() : "";
   if (bank) raw.bankId = bank;
+
+  // ── recall selection ─────────────────────────────────────────────────────────
+  // A document written before these fields existed carries their SCHEMA DEFAULTS, so neither
+  // `adopted` (a pre-recall whole-page document) nor a manifest-less document may claim them:
+  // projecting those defaults would reset a hand-configured `recallOptions` on the first unrelated
+  // save. Two things may claim them, and both are explicit:
+  //   - `recallPolicyOwned` — a document written by the build that used its own marker;
+  //   - this build's per-field manifest naming any of the three rendered keys.
+  //
+  // The three are ONE claim, because `recallOptions` is a single object on the wire: projecting it
+  // sends the whole object, and sending only the key the user touched would drop the file's values
+  // for the other two. The controller therefore writes all three (with the values in force at that
+  // moment) whenever it claims the group, so the claim alone never changes behaviour.
+  const legacyRecallOwned = value.recallPolicyOwned === true;
+  const ownsAutoRecall =
+    legacyRecallOwned ||
+    owned.has("autoRecallTypes") ||
+    owned.has("autoRecallBudget") ||
+    owned.has("autoRecallMaxTokens");
+  // The explicit tool's policy is two independent scalars, claimed one at a time.
+  const claimsTool = (key: "recallToolBudget" | "recallToolMaxTokens"): boolean =>
+    legacyRecallOwned || owned.has(key);
+
+  // ...and only when the document actually carries an automatic-recall value. Projecting an empty
+  // object would REPLACE the file's `recallOptions` with nothing, which is the failure this whole
+  // gate exists to prevent. The controller always writes the three when it claims the group, so a
+  // manifest claim always satisfies this; a legacy marker written without them does not.
+  const carriesAuto =
+    value.autoRecallTypes !== undefined ||
+    value.autoRecallBudget !== undefined ||
+    typeof value.autoRecallMaxTokens === "number";
+  if (ownsAutoRecall && carriesAuto) {
+    const options: Record<string, unknown> = parseRecallOptionsBase(value.recallOptionsBase);
+    delete options.types;
+    delete options.budget;
+    delete options.max_tokens;
+    if (value.autoRecallTypes !== undefined) options.types = recallTypesOf(value.autoRecallTypes);
+    if (value.autoRecallBudget !== undefined) options.budget = value.autoRecallBudget;
+    // 0 is this page's explicit "send no max_tokens" — the server's own default then applies.
+    if (
+      typeof value.autoRecallMaxTokens === "number" &&
+      Number.isInteger(value.autoRecallMaxTokens) &&
+      value.autoRecallMaxTokens > 0
+    ) {
+      options.max_tokens = value.autoRecallMaxTokens;
+    }
+    raw.recallOptions = options;
+  }
+
+  if (claimsTool("recallToolBudget") && value.recallToolBudget !== undefined) {
+    raw.recallToolBudget = value.recallToolBudget;
+  }
+  // A nonsense cap is omitted rather than forwarded, exactly like `injectTimeoutMs`: 0/negative
+  // are the page's "not set", and a fraction or an oversized number is not a choice to send.
+  if (
+    claimsTool("recallToolMaxTokens") &&
+    typeof value.recallToolMaxTokens === "number" &&
+    Number.isInteger(value.recallToolMaxTokens) &&
+    value.recallToolMaxTokens > 0 &&
+    value.recallToolMaxTokens <= MAX_RECALL_TOOL_TOKENS
+  ) {
+    raw.recallToolMaxTokens = value.recallToolMaxTokens;
+  }
   return raw;
 }

@@ -632,3 +632,125 @@ describe("the settings page's library list", () => {
     expect(after.libraries.status).toBe("ready");
   });
 });
+
+/**
+ * Recall-policy ownership on a real save.
+ *
+ * The host's config route answers here, which is the only case in which the page knows the values
+ * in force. The first save must claim the recall fields WITH those values (an upgrade cannot change
+ * behavior on its own), and carry the file's non-rendered `recallOptions` keys through.
+ */
+describe("recall-policy ownership", () => {
+  const IN_FORCE = {
+    ok: true,
+    source: "file",
+    serverMode: "self-hosted",
+    enabled: true,
+    apiUrl: "http://127.0.0.1:8888",
+    bankId: "demo",
+    bankIdTemplate: "",
+    autoInject: "recall",
+    autoInjectEveryTurn: false,
+    injectTimeoutMs: 7000,
+    autoRecallTypes: "all",
+    autoRecallBudget: "high",
+    autoRecallMaxTokens: 4096,
+    recallOptions: { types: null, budget: "high", max_tokens: 4096, include: { entities: null } },
+    recallToolBudget: "low",
+    recallToolMaxTokens: 2500,
+    retainSessions: true,
+    compactionAware: true,
+    autoSeed: true,
+    optInOnly: false,
+    codeFactEnabled: false,
+    rehydrateMode: "handle",
+    logLevel: "info",
+    apiPort: 9077,
+  };
+
+  it("claims the three automatic-recall keys together when a save touches one of them", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
+    const scope = new FakeScope();
+    const { card, face } = controllerFor(scope);
+    // The read is fire-and-forget; two macrotasks let its fetch → json chain land.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(face.hooks.hindsightCard.getSnapshot().autoRecallTypes).toBe("all");
+    // The user changes ONE knob. `recallOptions` is one object on the wire, so the other two go
+    // with it — at the values already in force, which is what keeps the claim behaviour-neutral.
+    card.stage("autoRecallBudget", "low");
+    await face.save();
+    const ops = scope.writes.flat();
+    const setOf = (field: string) => ops.find((op) => op.op === "set" && op.path[0] === field);
+    expect(setOf("autoRecallBudget")).toEqual({ op: "set", path: ["autoRecallBudget"], value: "low" });
+    expect(setOf("autoRecallTypes")).toEqual({ op: "set", path: ["autoRecallTypes"], value: "all" });
+    expect(setOf("autoRecallMaxTokens")).toEqual({ op: "set", path: ["autoRecallMaxTokens"], value: 4096 });
+    // The keys the page does not render travel with it, as JSON.
+    expect(JSON.parse(String(setOf("recallOptionsBase")?.value))).toEqual({ include: { entities: null } });
+    // Consent is per field: the manifest names the group this save claimed...
+    const owned = JSON.parse(String(setOf("ownedFields")?.value)) as string[];
+    expect(owned).toContain("autoRecallBudget");
+    expect(owned).toContain("autoRecallTypes");
+    expect(owned).toContain("autoRecallMaxTokens");
+    // ...and not the explicit tool policy, which this save did not touch.
+    expect(owned).not.toContain("recallToolBudget");
+    expect(owned).not.toContain("recallToolMaxTokens");
+    vi.unstubAllGlobals();
+  });
+
+  it("claims nothing about recall for a save that does not touch it", async () => {
+    // The defect this guards, stated as a contract: an upgrade, or a save of an unrelated switch,
+    // must not pin a hand-configured `recallOptions`. Only a save that touches a recall control
+    // claims the group, so this one plans nothing for it.
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
+    const scope = new FakeScope();
+    const { card, face } = controllerFor(scope);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    card.stage("retainSessions", false);
+    await face.save();
+    const ops = scope.writes.flat();
+    for (const field of ["autoRecallTypes", "autoRecallBudget", "autoRecallMaxTokens", "recallOptionsBase"]) {
+      expect(ops.some((op) => op.path[0] === field)).toBe(false);
+    }
+    const owned = JSON.parse(String(ops.find((op) => op.path[0] === "ownedFields")?.value ?? "[]")) as string[];
+    expect(owned).not.toContain("autoRecallTypes");
+    vi.unstubAllGlobals();
+  });
+
+  it("claims the explicit tool policy one key at a time", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
+    const scope = new FakeScope();
+    const { card, face } = controllerFor(scope);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    card.stage("recallToolBudget", "high");
+    await face.save();
+    const ops = scope.writes.flat();
+    const setOf = (field: string) => ops.find((op) => op.op === "set" && op.path[0] === field);
+    expect(setOf("recallToolBudget")).toEqual({ op: "set", path: ["recallToolBudget"], value: "high" });
+    // Touching the explicit policy must NOT drag the automatic group along.
+    expect(setOf("autoRecallTypes")).toBeUndefined();
+    expect(setOf("recallOptionsBase")).toBeUndefined();
+    const owned = JSON.parse(String(setOf("ownedFields")?.value)) as string[];
+    expect(owned).toEqual(["recallToolBudget"]);
+    vi.unstubAllGlobals();
+  });
+
+  it("does not claim the fields twice", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
+    const scope = new FakeScope({ recallPolicyOwned: true });
+    const { card, face } = controllerFor(scope);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    card.stage("retainSessions", false);
+    await face.save();
+    const ops = scope.writes.flat();
+    expect(ops.some((op) => op.path[0] === "recallPolicyOwned")).toBe(false);
+    // The already-owned policy is not re-claimed: none of its fields is written again.
+    for (const field of ["autoRecallTypes", "autoRecallBudget", "autoRecallMaxTokens", "recallToolBudget", "recallToolMaxTokens", "recallOptionsBase"]) {
+      expect(ops.some((op) => op.path[0] === field)).toBe(false);
+    }
+    vi.unstubAllGlobals();
+  });
+});

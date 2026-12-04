@@ -164,6 +164,34 @@ const en = {
   injectTimeoutMsHint:
     "How long one step waits for memory before continuing without it. Leave blank to keep the value in force above — raise it when a large bank answers slower than that and the block arrives empty.",
 
+  autoRecallTypes: "Fact types to recall",
+  autoRecallTypesHint:
+    "Which memory classes automatic recall asks for: observations (consolidated beliefs), world facts (objective knowledge), experience (what was done). Applies to \"Recalled memories\" and to the fallback after a reflect timeout.",
+  "recallTypes.all": "All three",
+  "recallTypes.observation": "Observations only",
+  "recallTypes.world": "World facts only",
+  "recallTypes.experience": "Experience only",
+  "recallTypes.observation+world": "Observations + world facts",
+  "recallTypes.observation+experience": "Observations + experience",
+  "recallTypes.world+experience": "World facts + experience",
+  "recallTypes.observation+world+experience": "All three (explicit list)",
+  autoRecallBudget: "Automatic recall depth",
+  autoRecallBudgetHint:
+    "How hard automatic recall searches. Low is the hook-safe default; raise it on a large bank that returns too little.",
+  autoRecallMaxTokens: "Automatic recall cap (tokens)",
+  autoRecallMaxTokensHint:
+    "Cap on the fact text automatic recall injects (2000 by default). 0 sends no cap and lets the server decide.",
+  explicitRecall: "Explicit recall tool",
+  explicitRecallHint:
+    "How a deliberate hindsight_recall_facts call searches. Independent of the automatic knobs above: a search the model is waiting on may go deeper than a hook window allows. A per-call argument still wins.",
+  recallToolBudget: "Recall tool depth",
+  recallToolBudgetHint: "Search depth for an explicit recall (mid by default).",
+  recallToolMaxTokens: "Recall tool cap (tokens)",
+  recallToolMaxTokensHint: "Cap on the fact text an explicit recall returns. 0 sends no cap (the server default).",
+  "recallBudget.low": "Low",
+  "recallBudget.mid": "Medium",
+  "recallBudget.high": "High",
+
   retainSessions: "Write sessions back",
   retainSessionsHint: "Store each completed exchange. Off keeps recall, seeding and the tools working.",
 
@@ -401,6 +429,32 @@ const zh: typeof en = {
   injectTimeoutMs: "等待记忆的预算（毫秒）",
   injectTimeoutMsHint:
     "每一步最多等记忆多久，超时就先继续。留空表示沿用上面「生效配置」里的值；记忆库较大、回答更慢时把它调高。",
+
+  autoRecallTypes: "召回哪些事实类型",
+  autoRecallTypesHint:
+    "自动召回请求哪些记忆类型：observation（整合后的信念）、world（客观事实）、experience（做过的事）。作用于「召回的记忆」以及 reflect 超时后的兜底。",
+  "recallTypes.all": "全部三类",
+  "recallTypes.observation": "仅 observations",
+  "recallTypes.world": "仅 world 事实",
+  "recallTypes.experience": "仅 experience",
+  "recallTypes.observation+world": "observations + world 事实",
+  "recallTypes.observation+experience": "observations + experience",
+  "recallTypes.world+experience": "world 事实 + experience",
+  "recallTypes.observation+world+experience": "全部三类（显式列表）",
+  autoRecallBudget: "自动召回深度",
+  autoRecallBudgetHint: "自动召回的搜索深度。low 是适配钩子窗口的默认值；记忆库较大时可以调高。",
+  autoRecallMaxTokens: "自动召回上限（token）",
+  autoRecallMaxTokensHint: "自动召回注入的事实文本上限（默认 2000）。0 表示不设上限，交给服务端决定。",
+  explicitRecall: "显式召回工具",
+  explicitRecallHint:
+    "模型主动调用 hindsight_recall_facts 时的策略。与上面的自动召回彼此独立：有人在等的搜索可以比钩子窗口允许的更深。单次调用传入的参数仍然优先。",
+  recallToolBudget: "召回工具深度",
+  recallToolBudgetHint: "显式召回的搜索深度（默认 mid）。",
+  recallToolMaxTokens: "召回工具上限（token）",
+  recallToolMaxTokensHint: "显式召回返回的事实文本上限。0 表示不发送上限（用服务端默认值）。",
+  "recallBudget.low": "低",
+  "recallBudget.mid": "中",
+  "recallBudget.high": "高",
 
   retainSessions: "回写会话",
   retainSessionsHint: "把每轮完整对话写入记忆库。关闭后召回、播种和工具仍然可用。",

@@ -20,6 +20,7 @@ import {
   type SnapshotStore,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  DEFAULT_AUTO_RECALL,
   DEFAULT_SETTINGS,
   FIELD_LIMITS,
   NAMESPACE,
@@ -28,6 +29,7 @@ import {
   isRuntimeKey,
   llmChoiceKey,
   parseLlmChoice,
+  recallOptionsBaseOf,
   serializeOwnedFields,
 } from "../fields";
 import {
@@ -106,6 +108,13 @@ export interface CardState extends FormShell {
   autoInjectEveryTurn: boolean;
   /** How long one step may wait for retrieval; the field is empty until the page writes one. */
   injectTimeoutMs: FieldState;
+  /** Automatic recall: fact classes, depth and fact-text cap (the `recallOptions` the page renders). */
+  autoRecallTypes: string;
+  autoRecallBudget: string;
+  autoRecallMaxTokens: FieldState;
+  /** Explicit `hindsight_recall_facts` policy — independent of the automatic knobs above. */
+  recallToolBudget: string;
+  recallToolMaxTokens: FieldState;
   /**
    * The configuration memory is ACTUALLY using, read from the host's resolved config.
    *
@@ -235,6 +244,9 @@ export interface PendingSwitch {
 const STAGED_FIELDS = [
   "serverMode",
   "autoInject",
+  "autoRecallTypes",
+  "autoRecallBudget",
+  "recallToolBudget",
   "rehydrateMode",
   "logLevel",
   "llmChoice",
@@ -247,6 +259,15 @@ const STAGED_FIELDS = [
   "optInOnly",
 ] as const;
 
+/**
+ * The three automatic-recall keys, claimed as one unit.
+ *
+ * `recallOptions` is a single object on the wire, so a save that supplied only one of them would
+ * REPLACE the other two with nothing. They are therefore written together, each at the value
+ * already in force, so the claim changes nothing until the user edits one.
+ */
+const RECALL_AUTO_FIELDS = ["autoRecallTypes", "autoRecallBudget", "autoRecallMaxTokens"] as const;
+
 /** Fields the host form model owns, in the order the page shows them. */
 const FORM_FIELDS = [
   "apiUrl",
@@ -255,6 +276,8 @@ const FORM_FIELDS = [
   "bankId",
   "bankIdTemplate",
   "injectTimeoutMs",
+  "autoRecallMaxTokens",
+  "recallToolMaxTokens",
 ] as const;
 
 /**
@@ -387,6 +410,8 @@ export class HindsightCardController {
         settingsTextField("bankId"),
         settingsTextField("bankIdTemplate"),
         settingsNumberField("injectTimeoutMs"),
+        settingsNumberField("autoRecallMaxTokens"),
+        settingsNumberField("recallToolMaxTokens"),
       ],
       // The token is never read back to a browser, so it is written through its own callback rather
       // than riding the section write. A blank draft plans no write at all (see the form model's
@@ -1126,6 +1151,45 @@ export class HindsightCardController {
     }
   }
 
+  /**
+   * The recall keys one write has to carry, when this save touches automatic recall.
+   *
+   * WHY A GROUP. `recallOptions` is ONE object on the wire, so projecting it sends every key: a
+   * save that named only `autoRecallBudget` would drop the file's `types` and `max_tokens` rather
+   * than leave them alone. The mitigation is to claim the three rendered keys TOGETHER, each with
+   * the value already in force (`effective()`), so claiming them changes nothing by itself — only
+   * the key the user actually edited differs. `recallOptionsBase` carries the keys this page does
+   * not render (`include`, a parameter a newer server added) so the object survives a save intact.
+   *
+   * A document written before these fields existed carries their SCHEMA DEFAULTS, which is why
+   * this never runs on a save that does not touch recall: that older page's first unrelated save
+   * still leaves a hand-configured `recallOptions` entirely alone (G-10).
+   *
+   * @param ops - the value ops already planned for this save.
+   * @returns the additional ops; empty when this save does not touch automatic recall.
+   */
+  private recallClaimOps(ops: readonly SettingsOp[]): SettingsOp[] {
+    const touched = (field: string): boolean => ops.some((op) => op.path[0] === field);
+    if (!RECALL_AUTO_FIELDS.some(touched)) return [];
+    // An older build already owns these through its own marker; naming them again would be
+    // redundant, and would change what a legacy document means.
+    if (this.scope.getSnapshot().value?.recallPolicyOwned === true) return [];
+    const extra: SettingsOp[] = [];
+    for (const field of RECALL_AUTO_FIELDS) {
+      if (touched(field)) continue;
+      const inForce = this.effective(field);
+      if (inForce === undefined) continue;
+      extra.push({ op: "set", path: [field], value: inForce });
+    }
+    // Keys this page does not render, carried verbatim so the object survives the write.
+    extra.push({
+      op: "set",
+      path: ["recallOptionsBase"],
+      value: recallOptionsBaseOf(this.effectiveConfig?.recallOptions),
+    });
+    return extra;
+  }
+
   /** The complete op list for one Save, in the order the page reads it. */
   private planOps(): { ops: SettingsOp[]; added: string[] } {
     const user: SettingsOp[] = [];
@@ -1138,6 +1202,7 @@ export class HindsightCardController {
       user.push({ op: "set", path: [field], value });
     }
     user.push(...this.formFieldOps());
+    user.push(...this.recallClaimOps(user));
     // The token rides the same mutation as everything else, so one Save is one write. A blank secret
     // field plans nothing: blank has always meant "leave the stored token alone", and deletion is
     // its own explicit action (`removeToken`).
@@ -1516,6 +1581,11 @@ export class HindsightCardController {
       autoInject: String(this.effective("autoInject") ?? DEFAULT_SETTINGS.autoInject),
       autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
       injectTimeoutMs: this.form.field("injectTimeoutMs"),
+      autoRecallTypes: String(this.effective("autoRecallTypes") ?? DEFAULT_AUTO_RECALL.types),
+      autoRecallBudget: String(this.effective("autoRecallBudget") ?? DEFAULT_AUTO_RECALL.budget),
+      autoRecallMaxTokens: this.form.field("autoRecallMaxTokens"),
+      recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
+      recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
       effective: this.effectiveConfig,
       factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,
       factoryResets: [...this.factoryResets],

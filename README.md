@@ -157,6 +157,9 @@ every session of that profile.
 | Retain code changes | off | One code-grounded fact per turn that changed files. |
 | Seed cold repositories | on | Seed a repository's bank from git history on its first session. |
 | Only opted-in repositories | off | With it on, an unlisted directory leaves no trace. |
+| Recall fact types | Observations | Which classes automatic recall asks for: observations, world facts, experience — one, a combination, or all three. |
+| Automatic recall depth / cap | low / 2000 tokens | `recallOptions.budget` and `recallOptions.max_tokens`. A cap of 0 sends no `max_tokens` at all. |
+| Recall tool depth / cap | mid / none | The explicit `hindsight_recall_facts` policy. Independent of the automatic one; a per-call argument still wins. |
 | Shared bank id | — | One bank for every repository. Blank = one bank per repository. |
 | Per-repository bank name | `coding-agent::{gitProject}` | Placeholders: `{gitProject} {project} {harness} {channel} {user}`. |
 | Log level | info | Verbosity, in `~/.hindsight/coding-agents-logs`. |
@@ -184,6 +187,38 @@ model route, not preferences. Both live in `~/.hindsight/coding-agent.json` (or 
 | Key | Default | Meaning |
 |---|---|---|
 | `recallTimeoutMs` | 120000 | How long `hindsight_recall_facts` waits for the server. Keep it below `reflectToolTimeoutMs`: a recall that needs a synthesis-sized budget is a symptom, not a setting. |
+
+**Choosing which facts a recall returns.** There are two independent surfaces, and they do not share
+a request body:
+
+- **Automatic recall** (`autoInject: "recall"`, and the reflect fallback) sends the configured
+  `recallOptions` — `types` (`["observation"]` by default, a mixed list, or `null` for every class),
+  `budget` (`low`) and `max_tokens` (`2000`), merged over the runtime defaults. It is meant to fit a
+  hook window, so its default is the narrow, cheap one; a bank with consolidation off never grows
+  observations, and those set `{"types": ["world", "experience"]}` or `{"types": null}`.
+- **Explicit recall** (`hindsight_recall_facts`, called by the model on purpose) takes a `kind`
+  preset — `code`, `preference`, `experience`, `all` — or the canonical classes directly:
+  `types: ["world", "experience"]` (1–3 of `observation`, `world`, `experience`). `types` and `kind`
+  are alternatives: sending both is refused before any request, because each one would silently
+  narrow or discard the other. `code` remains the only selector that filters by provenance tag, so
+  it keeps returning nothing until code-fact ingestion is enabled; `types` never adds a tag filter,
+  never changes the bank, and never changes the result shape.
+
+A call may also name its own depth and cap: `budget` (`low|mid|high`) and `max_tokens` (an integer
+1–1,000,000). Precedence is per-call argument → the configured explicit policy → the invariant wire
+default (`mid`, and NO `max_tokens` key at all, so the server's own default applies). These are
+separate settings from the automatic ones on purpose — the automatic body must fit a hook window,
+while a caller is waiting on this one:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `recallToolBudget` (`HINDSIGHT_RECALL_TOOL_BUDGET`) | `mid` | Depth of an explicit recall. |
+| `recallToolMaxTokens` (`HINDSIGHT_RECALL_TOOL_MAX_TOKENS`) | unset | Cap on the returned fact text, 1–1,000,000. Unset sends no `max_tokens`. |
+
+The settings page writes these through the same config layers as every other scalar, and **owns them
+only from the moment it claims them**: the first save stores the values then in force together with
+the file's other `recallOptions` keys, so upgrading to a build with these fields cannot change what a
+session recalls. An unreadable stored value is ignored with a warning — it never reaches the wire.
 
 **Which banks the reports may touch** (`manageBanks`, or `HINDSIGHT_MANAGE_BANKS` as a
 comma-separated list) defaults to empty, meaning exactly the bank this profile resolves to. Name

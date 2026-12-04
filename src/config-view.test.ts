@@ -81,8 +81,11 @@ describe("config route", () => {
     expect(body.bankId).toBe("hermes-personal");
     expect(body.autoInjectEveryTurn).toBe(true);
     expect(body.injectTimeoutMs).toBe(40000);
-    // Never a credential, never a path.
-    expect(JSON.stringify(body)).not.toMatch(/token|apiToken|hindsight\/coding-agent\.json/i);
+    // Never a credential, never a path. (`max_tokens` is a recall PARAMETER, not a credential —
+    // the earlier `/token/` spelling would have banned the whole rendered recall policy with it.)
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain("apiToken");
+    expect(serialized).not.toMatch(/bearer|authorization|hindsight\/coding-agent\.json|\.hindsight\//i);
   });
 
   it("says `page` once the page's own layer is the one in force", async () => {
