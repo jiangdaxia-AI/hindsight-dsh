@@ -44,6 +44,7 @@ function stubApi(overrides: Partial<InspectApi> = {}): InspectApi {
     pages: async () => [],
     activeOperations: async () => 0,
     health: async () => true,
+    stats: async () => "not-found",
     ...overrides,
   };
 }

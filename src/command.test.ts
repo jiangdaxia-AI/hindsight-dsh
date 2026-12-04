@@ -21,6 +21,7 @@ function stubApi(): InspectApi {
     pages: async () => ["Component map"],
     activeOperations: async () => 0,
     health: async () => true,
+    stats: async () => "not-found",
   };
 }
 
