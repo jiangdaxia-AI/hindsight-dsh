@@ -1,8 +1,57 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-04
 
 ### Added
+
+- **Recall can select fact classes, and the explicit call has its own depth and cap.** The tool
+  accepted only the semantic presets (`all` / `code` / `preference` / `experience`), where `code` is
+  a provenance *tag* filter — so "world facts about X", or a mixed set, had no spelling. It now
+  takes the API's own `types` selector (1–3 of `observation | world | experience`), orthogonal to
+  the presets: sending both is refused before any request is built. `recallToolBudget` and
+  `recallToolMaxTokens` set the explicit call's depth and cap (per-call arguments still win), and
+  with them unset the wire body is byte-identical to before. The settings page renders both halves.
+- **The settings page writes only the settings it owns.** One Save used to pin every field the page
+  rendered — including schema defaults the user never chose — so a later edit of the shared config
+  file stopped reaching memory. The page now names what it supplies in an `ownedFields` manifest, in
+  the same mutation as the values, and every other field stays the file's. Nothing writes the old
+  whole-page marker any more; a document an older build adopted still projects as a whole page.
+- **Out-of-range values are refused before the write.** A port outside 1..65535, a recall cap beyond
+  its ceiling, or `injectTimeoutMs` under the schema floor is named, marked `aria-invalid`, and not
+  saved — instead of breaking the next profile load.
+- **An empty field says what it means, and Reset goes to the factory default.** Five states (factory
+  value, inherited, set here, set here at default, unknown) with a chip and a `Default:` /
+  `In force:` helper; the placeholder is never the value in force. Reset used to copy the live
+  configuration back; it now stages `DEFAULT_SETTINGS` and discloses the change.
+- **The configuration-in-force read has honest states** (`loading` / `ready` / `older-host` /
+  `unreadable` / `unknown`), with a Retry, and `missing[]` so "no key" is not rendered as `0`/`off`.
+- **An unsaved edit survives the dialog closing and a page reload.** Drafts live in `sessionStorage`
+  (namespaced, 24 h TTL, fingerprinted against the revision and layer) and never hold the token or a
+  confirmation. The leave guard moved to the page, so closing the host dialog no longer disarms it.
+- **`/hindsight status` and `hindsight-dsh status`** report the retrieval policy in force and the
+  current bank's readiness. The subcommand was advertised by the help and answered "unknown option":
+  the grammar now accepts it. One bounded `GET /stats`; a counter the server omitted prints `—`, not
+  `0`; the body is allowlisted and never echoed, so a token or a path in it cannot reach either
+  surface.
+- **Opt-in background recall (dsh).** `backgroundRecall: false` by default. With `autoInject:
+  "recall"`, dsh asks the bank for the turn's raw recall without holding the first step and delivers
+  the answer on a later step of the **same** turn. A one-step answer may get no memory; nothing is
+  carried into the next turn, and a new prompt supersedes the older request. Both once-per-session
+  and every-message cadences follow the existing settings. Requires dsh's `turn`/`step`/`signal`; a
+  host without them keeps the synchronous path. Transport cancellation closes the socket, and a 429
+  is terminal for this request.
+- **`hindsight_recall_status` (dsh)**, a session-scoped read-only report of the last background
+  request: pending, ready, delivered, skipped (empty / turn ended / newer prompt / no free transport),
+  cancelled or failed. No prompts, bodies, credentials or paths.
+- **Settings → Hindsight → Background recall**, enabled only when the automatic source is `recall`,
+  with en/zh copy.
+
+### Changed
+
+- **The connection, endpoint and bank controls are staged and confirmed** before a save that would
+  move memory.
+- `recallOptions` keys the page does not render travel through a save verbatim (`recallOptionsBase`),
+  so a hand-configured `include` is not dropped by an unrelated click.
 
 - **Opt-in background recall (dsh).** `backgroundRecall: false` by default. With `autoInject: "recall"`, dsh asks the bank for the turn's raw recall without holding the first step and delivers the answer on a later step of the **same** turn. A one-step answer may get no memory; nothing is carried into the next turn, and a new prompt supersedes the older request. Both once-per-session and every-message cadences follow the existing settings. Requires dsh's `turn`/`step`/`signal`; a host without them keeps the synchronous path. Transport cancellation closes the socket, and a 429 is terminal for this request.
 - **`hindsight_recall_status` (dsh)**, a session-scoped read-only report of the last background request: pending, ready, delivered, skipped (empty / turn ended / newer prompt / no free transport), cancelled or failed. No prompts, bodies, credentials or paths.
