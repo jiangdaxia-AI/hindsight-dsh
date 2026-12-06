@@ -179,9 +179,10 @@ DSH hosts that emit the completed `assistant/message` shape tested on `0.2.3-alp
 only committed text followed by a tool call with a `tool-calls` finish. Ordinary final prose,
 interrupted messages and stream fragments do not trigger it. The request starts speculatively while
 tools run: a tool can conclude the turn, in which case pending work is cancelled and no result is
-inserted. Each session has at most one active search, retaining only the latest waiting text. A
-ready result can be appended only to a later natural step of the same turn; there is no fixed
-per-turn request budget, extra step, or final-answer wait. The automatic recall body and timeout
+inserted. Each session has at most one active search and keeps only the latest waiting text.
+Up to two unread results are kept in order; at capacity the next search waits until a result is
+consumed. A result can be appended only to a later natural step of the same turn; there is no
+fixed per-turn request budget, extra step, or final-answer wait. The automatic recall body and timeout
 still apply. Use the existing mode on hosts without this event shape. Quality, latency and cost
 have not been measured.
 

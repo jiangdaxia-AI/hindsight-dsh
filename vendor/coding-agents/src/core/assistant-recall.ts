@@ -5,8 +5,11 @@ interface Candidate { step: number; query: string; run: Run; live(): boolean }
 interface Entry {
   flight?: AbortController;
   pending?: Candidate;
-  ready?: { step: number; texts: string[] };
+  ready: { step: number; texts: string[] }[];
 }
+
+// Leave room for one more speculative result without replacing the oldest unread one.
+const MAX_READY = 2;
 
 /** Read a committed normal tool-bearing continuation, never a delta or a final prose reply. */
 export function intermediateText(value: unknown): string | undefined {
@@ -35,17 +38,19 @@ export class AssistantRecall {
 
   offer(session: object, step: number, query: string, run: Run, live: () => boolean): void {
     let entry = this.entries.get(session);
-    if (!entry) this.entries.set(session, entry = {});
+    if (!entry) this.entries.set(session, entry = { ready: [] });
     entry.pending = { step, query, run, live };
     this.start(session, entry);
   }
 
   take(session: object, step: number): string[] | undefined {
     const entry = this.entries.get(session);
-    if (!entry?.ready || entry.ready.step >= step) return;
-    const { texts } = entry.ready;
-    entry.ready = undefined;
-    return texts;
+    if (!entry) return;
+    const ready = entry.ready[0];
+    if (!ready || ready.step >= step) return;
+    entry.ready.shift();
+    this.start(session, entry);
+    return ready.texts;
   }
 
   stop(session: object): void {
@@ -59,7 +64,7 @@ export class AssistantRecall {
   }
 
   private start(session: object, entry: Entry): void {
-    if (this.active.has(session) || !entry.pending) return;
+    if (this.active.has(session) || entry.ready.length >= MAX_READY || !entry.pending) return;
     const candidate = entry.pending;
     entry.pending = undefined;
     // Like prompt-based recall, skip on saturation rather than building a process-wide queue.
@@ -71,7 +76,7 @@ export class AssistantRecall {
       try {
         const texts = await candidate.run(candidate.query, controller.signal);
         if (!controller.signal.aborted && candidate.live() && texts.length) {
-          entry.ready = { texts, step: candidate.step };
+          entry.ready.push({ texts, step: candidate.step });
         }
       } catch {
         // A failed speculative recall must not affect the model's natural steps.
