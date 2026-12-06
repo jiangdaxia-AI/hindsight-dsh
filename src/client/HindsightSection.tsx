@@ -1442,9 +1442,9 @@ export function HindsightSection(props: SectionProps) {
             state={state}
             name="autoInjectEveryTurn"
             label={t("autoInjectEveryTurn")}
-            hint={t("autoInjectEveryTurnHint")}
+            hint={t(state.autoInject === "pages" || state.autoInject === "recall" ? "autoInjectEveryTurnHint" : "cadenceNotApplicable")}
             checked={state.autoInjectEveryTurn}
-            disabled={disabled}
+            disabled={disabled || (state.autoInject !== "pages" && state.autoInject !== "recall")}
             onChange={(next) => {
               props.stage("autoInjectEveryTurn", next);
             }}
@@ -1457,7 +1457,7 @@ export function HindsightSection(props: SectionProps) {
             state={state}
             name="backgroundRecall"
             label={t("backgroundRecall")}
-            hint={t("backgroundRecallHint")}
+            hint={t(state.autoInject === "recall" ? "backgroundRecallHint" : "backgroundNotApplicable")}
             checked={state.backgroundRecall}
             disabled={disabled || state.autoInject !== "recall"}
             onChange={(next) => {
