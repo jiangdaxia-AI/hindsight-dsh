@@ -115,6 +115,8 @@ describe("settings page controller", () => {
     card.stage("serverMode", "self-hosted");
     face.edit("apiUrl", "http://localhost:9999");
     await face.save();
+    face.confirmPending();
+    await face.save();
     // One mutation: the two values the user changed, and the manifest naming exactly those.
     expect(scope.writes.length).toBe(1);
     expect(scope.writes[0]).toEqual([
@@ -208,6 +210,8 @@ describe("settings page controller", () => {
     const { card, face } = controllerFor(scope);
     card.stage("serverMode", "cloud");
     scope.mutate = async () => false;
+    await face.save();
+    face.confirmPending();
     await face.save();
     const state = face.hooks.hindsightCard.getSnapshot();
     expect(state.failed).toBe(true);

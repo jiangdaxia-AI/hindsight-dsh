@@ -240,6 +240,8 @@ export interface PendingSwitch {
   field: "serverMode" | "bankId" | "apiUrl" | "bankIdTemplate" | "optInOnly";
   from: string;
   to: string;
+  /** Other target dimensions changing in the same write (display-safe). */
+  also?: { field: Exclude<PendingSwitch["field"], "optInOnly">; from: string; to: string }[];
 }
 
 /** Booleans and enums, whose values are plain scalars this page stages itself. */
@@ -297,8 +299,13 @@ const DRAFT_POLICY = {
   stagedFields: new Set<string>(STAGED_FIELDS.filter((field) => field !== "serverMode")),
 } as const;
 
-/** A confirmed move: consent is bound to the exact value it named. */
-type ConfirmationField = "bankId" | "apiUrl" | "bankIdTemplate";
+const TARGET_FIELDS = ["bankId", "bankIdTemplate", "apiUrl", "serverMode"] as const;
+
+/** Display only the public endpoint; a malformed URL is not safe to echo. */
+function endpointLabel(value: string): string {
+  if (!value) return "";
+  try { return new URL(value).origin; } catch { return "—"; }
+}
 
 export class HindsightCardController {
   private readonly form: SettingsFormModel;
@@ -371,22 +378,9 @@ export class HindsightCardController {
   private adoptedNow = false;
   /** A token removal is in flight. */
   private tokenRemovalPending = false;
-  /**
-   * Form fields the user has actually edited on this page.
-   *
-   * The confirmation guard needs this: an UNTOUCHED endpoint field is empty because the settings
-   * document carries no value for it, not because the user wants to clear the URL the shared config
-   * file supplies. Only an edit is a move.
-   */
-  private readonly edited = new Set<string>();
-  /**
-   * Confirmed bank/endpoint values, each bound to the exact value it approved.
-   *
-   * A boolean flag here was the bug: one confirmation then authorized every later edit. Keeping the
-   * VALUE means a different edit is a different move and asks again, while a retry of the same
-   * confirmed move (after a refused write) does not. Cleared on save success, cancel and discard.
-   */
-  private readonly confirmed = new Map<string, string>();
+  // Raw signatures are private and never persisted or projected in the confirmation.
+  private confirmedTarget: string | undefined;
+  private pendingTarget: string | undefined;
   /** One-shot confirmations for choices that are not strings (the opt-in switch). */
   private readonly confirmedFlags = new Set<string>();
   /** Form-field edits as typed, so a reload can restore exactly what the user wrote. */
@@ -566,8 +560,7 @@ export class HindsightCardController {
    * Here the value comes from `DEFAULT_SETTINGS`, the same object the Config schema takes every
    * `.default()` from, so it cannot drift from the schema.
    *
-   * A blank default is staged as an explicit clear, and a reset bank/endpoint is marked edited so
-   * Save still raises the move confirmation. Nothing is written here.
+   * A blank default is staged as an explicit clear. Save checks its effect on the memory target.
    */
   resetField(field: string): void {
     if (!(FORM_FIELDS as readonly string[]).includes(field)) return;
@@ -579,9 +572,6 @@ export class HindsightCardController {
     this.saveNote = undefined;
     this.saveBlocked = undefined;
     this.failed = false;
-    // A bank or endpoint reset is still a MOVE: Save must compare it against the value in force.
-    if (field === "bankId" || field === "apiUrl") this.edited.add(field);
-    else this.edited.delete(field);
     // `edit`, never `resetField`: the staged text is the factory value. For a blank default this
     // parses as a clear, which is the correct write ("no value from this page"), but the field NOW
     // reads blank instead of re-showing the effective value through the placeholder.
@@ -672,8 +662,9 @@ export class HindsightCardController {
     // The mode is one of this page's own controls, so the pick is staged and the select shows it.
     // The bank is a form field the user is already typing into; nothing is staged there.
     if (field === "serverMode") this.staged.set("serverMode", value);
-    const from = String(this.effective(field) ?? "");
-    this.pending = { field, from, to: value };
+    const move = this.moveNeedingConfirmation(this.planOps().ops);
+    if (move === undefined) { this.publish(); return; }
+    this.pending = move;
     this.savedAt = undefined;
     this.saveNote = undefined;
     this.saveBlocked = "pending";
@@ -689,8 +680,9 @@ export class HindsightCardController {
     // later edit to a DIFFERENT value ask again.
     if (pending !== undefined) {
       if (pending.field === "optInOnly") this.confirmedFlags.add("optInOnly");
-      else this.confirmed.set(pending.field, pending.to);
+      else this.confirmedTarget = this.pendingTarget;
     }
+    this.pendingTarget = undefined;
     this.saveBlocked = undefined;
     this.publish();
   }
@@ -699,19 +691,12 @@ export class HindsightCardController {
   cancelPending(): void {
     const pending = this.pending;
     this.pending = undefined;
-    if (pending?.field === "serverMode") this.staged.delete("serverMode");
-    if (pending?.field === "bankId") {
-      this.restoreFormField("bankId");
-      this.confirmed.delete("bankId");
+    if (pending && pending.field !== "optInOnly") {
+      this.staged.delete("serverMode");
+      for (const field of ["bankId", "bankIdTemplate", "apiUrl"]) this.restoreFormField(field);
+      this.confirmedTarget = undefined;
     }
-    if (pending?.field === "apiUrl") {
-      this.restoreFormField("apiUrl");
-      this.confirmed.delete("apiUrl");
-    }
-    if (pending?.field === "bankIdTemplate") {
-      this.restoreFormField("bankIdTemplate");
-      this.confirmed.delete("bankIdTemplate");
-    }
+    this.pendingTarget = undefined;
     if (pending?.field === "optInOnly") {
       this.staged.delete("optInOnly");
       this.confirmedFlags.delete("optInOnly");
@@ -830,7 +815,6 @@ export class HindsightCardController {
     return {
       hooks: { hindsightCard: this.store },
       edit: (field: string, text: string) => {
-        this.edited.add(field);
         // Typing replaces a factory reset: the field is the user's value again, not the default.
         this.factoryResets.delete(field);
         // Only the page's own form fields are a restorable draft; the token never enters it.
@@ -1082,7 +1066,8 @@ export class HindsightCardController {
       return;
     }
 
-    const move = this.moveNeedingConfirmation();
+    const plan = this.planOps();
+    const move = this.moveNeedingConfirmation(plan.ops);
     if (move !== undefined) {
       this.pending = move;
       this.saveBlocked = "pending";
@@ -1090,7 +1075,6 @@ export class HindsightCardController {
       return;
     }
 
-    const plan = this.planOps();
     if (plan.ops.length === 0) {
       // Nothing planned is not a save. The old code set `savedAt` here, so an untouched form (or a
       // reset of a blank default that writes nothing) claimed "Saved" (G-04, G-05).
@@ -1125,7 +1109,8 @@ export class HindsightCardController {
       this.savedAt = Date.now();
       this.saveNote = "saved";
       this.adoptedNow = adopting;
-      this.confirmed.clear();
+      this.confirmedTarget = undefined;
+      this.pendingTarget = undefined;
       this.confirmedFlags.clear();
       this.draftEdits.clear();
       this.factoryResets.clear();
@@ -1314,43 +1299,39 @@ export class HindsightCardController {
    * never supplied writes nothing and moves nothing, so it raises no dialog — the old code asked,
    * spent the click, and then wrote an empty plan (G-05, G-17).
    */
-  private moveNeedingConfirmation(): PendingSwitch | undefined {
-    const value = this.scope.getSnapshot().value ?? {};
-    const bankInForce = String(this.effective("bankId") ?? "").trim();
-    const bankDraft = this.form.field("bankId").text.trim();
-    const storedBank = typeof value.bankId === "string" ? value.bankId.trim() : "";
-    if (this.edited.has("bankId") && this.confirmed.get("bankId") !== bankDraft) {
-      if (bankDraft !== "" && bankInForce !== "" && bankDraft !== bankInForce) {
-        return { field: "bankId", from: bankInForce, to: bankDraft };
-      }
-      // Clearing moves memory only when THIS PAGE is the layer supplying the bank.
-      if (bankDraft === "" && storedBank !== "" && bankInForce !== "") {
-        return { field: "bankId", from: bankInForce, to: "" };
-      }
-    }
-    const urlInForce = String(this.effective("apiUrl") ?? "").trim();
-    const urlDraft = this.form.field("apiUrl").text.trim();
-    const storedUrl = typeof value.apiUrl === "string" ? value.apiUrl.trim() : "";
-    if (this.edited.has("apiUrl") && this.confirmed.get("apiUrl") !== urlDraft) {
-      if (urlDraft !== "" && urlInForce !== "" && urlDraft !== urlInForce) {
-        return { field: "apiUrl", from: urlInForce, to: urlDraft };
-      }
-      if (urlDraft === "" && storedUrl !== "" && urlInForce !== "") {
-        return { field: "apiUrl", from: urlInForce, to: "" };
-      }
-    }
-    // The template decides the bank only while no shared bank is set; renaming it then moves every
-    // session's memory, so it takes the same confirmation the bank id does (G-12).
-    const templateInForce = String(this.effective("bankIdTemplate") ?? "").trim();
-    const templateDraft = this.form.field("bankIdTemplate").text.trim();
-    if (
-      this.edited.has("bankIdTemplate") &&
-      bankInForce === "" &&
-      templateDraft !== "" &&
-      templateDraft !== templateInForce &&
-      this.confirmed.get("bankIdTemplate") !== templateDraft
-    ) {
-      return { field: "bankIdTemplate", from: templateInForce, to: templateDraft };
+  private moveNeedingConfirmation(ops: readonly SettingsOp[]): PendingSwitch | undefined {
+    const targetOps = new Map(ops.filter((op) => TARGET_FIELDS.some((key) => op.path[0] === key))
+      .map((op) => [op.path[0], op]));
+    const fallback = this.effectiveConfig?.targetFallback;
+    const current = (field: (typeof TARGET_FIELDS)[number]): string => String(this.inForce(field) ?? "").trim();
+    const planned = (field: (typeof TARGET_FIELDS)[number]): string => {
+      const op = targetOps.get(field);
+      if (op?.op === "set") return String(op.value ?? "").trim();
+      if (op?.op === "unset" && field !== "serverMode" && this.pageOwns(field)) return fallback?.[field] ?? "";
+      return current(field);
+    };
+    const fromFixed = fallback?.dynamicBankId === true ? "" : current("bankId");
+    const toFixed = fallback?.dynamicBankId === true ? "" : planned("bankId");
+    const fromBank = fromFixed || current("bankIdTemplate");
+    // Older hosts cannot name the inherited fixed bank after an unset. For an explicit
+    // fixed-to-template edit show the requested template, otherwise keep the inherited marker.
+    const toBank = toFixed || (!fallback && fromFixed && !targetOps.has("bankIdTemplate") ? "" : planned("bankIdTemplate"));
+    const fromMode = current("serverMode");
+    const toMode = planned("serverMode");
+    const fromUrl = current("apiUrl");
+    const toUrl = toMode === "daemon" ? (fromMode === "daemon" ? fromUrl : "") : planned("apiUrl");
+    const bankChanged = (fromFixed !== "") !== (toFixed !== "") || fromBank !== toBank;
+    const urlChanged = toMode !== "daemon" && targetOps.has("apiUrl") && fromUrl !== toUrl;
+    const signature = JSON.stringify([fromMode, fromUrl, Boolean(fromFixed), fromBank,
+      toMode, toUrl, Boolean(toFixed), toBank]);
+    if (targetOps.size && signature !== this.confirmedTarget && (bankChanged || urlChanged || fromMode !== toMode)) {
+      this.pendingTarget = signature;
+      const rows: NonNullable<PendingSwitch["also"]> = [];
+      if (fromMode !== toMode) rows.push({ field: "serverMode", from: fromMode, to: toMode });
+      if (bankChanged) rows.push({ field: fromFixed || toFixed ? "bankId" : "bankIdTemplate", from: fromBank, to: toBank });
+      if (urlChanged) rows.push({ field: "apiUrl", from: endpointLabel(fromUrl), to: endpointLabel(toUrl) });
+      const [primary, ...rest] = rows;
+      return { ...primary!, ...(rest.length ? { also: rest } : {}) };
     }
     // Turning opt-in OFF widens what memory keeps, which is the one direction that needs a yes.
     if (this.staged.get("optInOnly") === false && this.inForce("optInOnly") === true && !this.confirmedFlags.has("optInOnly")) {
@@ -1361,7 +1342,10 @@ export class HindsightCardController {
 
   private discard(): void {
     this.staged.clear();
-    this.confirmed.clear();
+    this.confirmedTarget = undefined;
+    this.pendingTarget = undefined;
+    this.confirmedFlags.clear();
+    this.pending = undefined;
     this.draftEdits.clear();
     this.factoryResets.clear();
     this.failed = false;
@@ -1379,7 +1363,6 @@ export class HindsightCardController {
    * form's own unchanged-value check skip the field entirely.
    */
   private restoreFormField(field: string): void {
-    this.edited.delete(field);
     this.factoryResets.delete(field);
     this.draftEdits.delete(field);
     this.form.actions().edit(field, this.formText(field, this.scope.getSnapshot().value?.[field]));
@@ -1462,7 +1445,6 @@ export class HindsightCardController {
     for (const [field, text] of draft.edits) {
       actions.edit(field, text);
       this.draftEdits.set(field, text);
-      if (field === "bankId" || field === "apiUrl") this.edited.add(field);
     }
     for (const field of draft.resets) this.factoryResets.add(field);
     if (draft.staged.length || draft.edits.length) {

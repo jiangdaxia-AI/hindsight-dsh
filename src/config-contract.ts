@@ -28,6 +28,13 @@ export const CONFIG_CLIENT_ROUTE = CONFIG_ROUTE.slice(1);
 export type ConfigSource = "file" | "page";
 
 /** The resolved settings, as the page renders them. */
+export interface TargetFallback {
+  apiUrl: string;
+  bankId: string;
+  bankIdTemplate: string;
+  dynamicBankId?: boolean;
+}
+
 export interface EffectiveConfig {
   source: ConfigSource;
   serverMode: string;
@@ -43,6 +50,7 @@ export interface EffectiveConfig {
   autoInjectEveryTurn: boolean;
   /** Raw recall deferred to a later step of the same turn (off: the synchronous path). */
   backgroundRecall: boolean;
+  targetFallback?: TargetFallback;
   /** How long one step may wait for retrieval, in milliseconds. */
   injectTimeoutMs: number;
   /** Automatic recall: the fact-class combination, as the page's Select spells it ("all" = null). */
@@ -107,6 +115,12 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   const raw = body as Record<string, unknown>;
   if (raw.ok !== true) return undefined;
   const text = (key: string): string => (typeof raw[key] === "string" ? (raw[key] as string) : "");
+  const candidate = raw.targetFallback as Partial<TargetFallback> | undefined;
+  const targetFallback = candidate && typeof candidate.apiUrl === "string" &&
+    typeof candidate.bankId === "string" && typeof candidate.bankIdTemplate === "string"
+      ? { apiUrl: candidate.apiUrl, bankId: candidate.bankId, bankIdTemplate: candidate.bankIdTemplate,
+          dynamicBankId: typeof candidate.dynamicBankId === "boolean" ? candidate.dynamicBankId : undefined }
+      : undefined;
   const bool = (key: string): boolean => raw[key] === true;
   const known = (key: string): boolean => raw[key] !== undefined && raw[key] !== null;
   const missing = [
@@ -129,6 +143,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   ].filter((key) => !known(key));
   return {
     ok: true,
+    ...(targetFallback && { targetFallback }),
     missing,
     source: raw.source === "page" ? "page" : "file",
     serverMode: text("serverMode") || "daemon",
