@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { handleConfigRequest, effectiveConfigOf, type ConfigView } from "./config-view";
+import { handleConfigRequest, effectiveConfigOf, pageFieldsOf, type ConfigView } from "./config-view";
 import { CONFIG_ROUTE, CONFIG_CLIENT_ROUTE, parseEffectiveConfig } from "./config-contract";
 import { toRuntimeConfig } from "./settings";
 import { loadConfig } from "../vendor/coding-agents/src/core/config";
@@ -97,6 +97,27 @@ describe("config route", () => {
       adopted: () => true,
     });
     expect(((await answer.json()) as Record<string, unknown>).source).toBe("page");
+  });
+
+  it.each([false, true])("names page projections separately from lower layers (adopted=%s)", async (adopted) => {
+    const path = writeConfig({ autoSeed: true, compactionAware: true,
+      apiUrl: "https://fixture-user:fixture-pass@memory.example/private?auth=fixture-query#fixture-fragment" });
+    const overrides = toRuntimeConfig({ adopted, ownedFields: '["autoSeed"]', autoSeed: false,
+      compactionAware: false, apiToken: "fixture-token" });
+    const answer = handleConfigRequest(new Request(`http://x${CONFIG_ROUTE}`), {
+      cfg: () => loadConfig({ path, overrides }), adopted: () => adopted, pageFields: () => pageFieldsOf(overrides),
+    });
+    const serialized = await answer.text();
+    expect(serialized).not.toMatch(/fixture-|private/);
+    expect(parseEffectiveConfig(JSON.parse(serialized))).toMatchObject({
+      apiUrl: "https://memory.example", autoSeed: false, compactionAware: !adopted,
+      pageFields: adopted ? ["compactionAware", "autoSeed"] : ["autoSeed"],
+    });
+  });
+
+  it("does not equate older-host omissions with an explicit false", () => {
+    expect(parseEffectiveConfig({ ok: true })?.missing).toContain("backgroundRecall");
+    expect(parseEffectiveConfig({ ok: true, backgroundRecall: false })?.missing).not.toContain("backgroundRecall");
   });
 
   it("refuses a write: this route is read-only", async () => {

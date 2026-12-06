@@ -44,7 +44,7 @@ import { SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-c
 import { registerHindsightCommand, type CommandScope } from "./command";
 import { bankAdminDepsOf, handleLibraryRequest, LIBRARY_ROUTE, type BankAdminDeps } from "./bank-admin";
 import { CONFIG_ROUTE } from "./config-contract";
-import { handleConfigRequest, type ConfigViewDeps } from "./config-view";
+import { handleConfigRequest, pageFieldsOf, type ConfigViewDeps } from "./config-view";
 import { DEFAULT_SETTINGS, NAMESPACE, type DshSettings } from "./fields";
 import { HARNESS } from "./harness";
 import { inspectDepsOf, type InspectDeps } from "./inspect";
@@ -632,6 +632,8 @@ export function apply(ctx: HostContext, config?: unknown): void {
     const configViewDeps = (): ConfigViewDeps => ({
       adopted: () => readSettings(config).adopted === true,
       cfg: () => loadConfig({ harness: HARNESS, overrides: toRuntimeConfig(readSettings(config)) }),
+      pageFields: (resolved) => pageFieldsOf(toRuntimeConfig(readSettings(config)))
+        .filter((key) => key !== "apiUrl" || resolved.serverMode !== "daemon"),
     });
 
     // WHERE THE PAGE ASKS ABOUT ITS LIBRARIES. The settings document carries CONFIGURATION and this

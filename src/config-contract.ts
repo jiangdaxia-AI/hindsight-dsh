@@ -30,6 +30,8 @@ export type ConfigSource = "file" | "page";
 /** The resolved settings, as the page renders them. */
 export interface EffectiveConfig {
   source: ConfigSource;
+  /** Keys supplied by the actual settings projection, not by comparing values to defaults. */
+  pageFields?: string[];
   serverMode: string;
   /** Master switch: false means memory is off for this process (`disabled` in the runtime config). */
   enabled: boolean;
@@ -117,6 +119,12 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     "bankIdTemplate",
     "autoInject",
     "autoInjectEveryTurn",
+    "backgroundRecall",
+    "autoRecallTypes",
+    "autoRecallBudget",
+    "autoRecallMaxTokens",
+    "recallToolBudget",
+    "recallToolMaxTokens",
     "injectTimeoutMs",
     "retainSessions",
     "compactionAware",
@@ -130,6 +138,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   return {
     ok: true,
     missing,
+    ...(Array.isArray(raw.pageFields) && { pageFields: raw.pageFields.filter((key): key is string => typeof key === "string") }),
     source: raw.source === "page" ? "page" : "file",
     serverMode: text("serverMode") || "daemon",
     enabled: raw.enabled !== false,

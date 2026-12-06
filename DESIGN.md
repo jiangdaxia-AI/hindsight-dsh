@@ -179,7 +179,14 @@ is not consent, and neither is a single save. The status card says which half is
 in charge ("Read from the shared config file, plus the settings saved on this
 page"), and the note after a save names the same consequence for the fields it
 saved instead of claiming the whole page. A document written by an older build
-(`adopted: true`, whole page) still reads as a whole-page layer.
+(`adopted: true`) is still a legacy whole-page layer: present general fields
+can project without a manifest, but blank connection strings are omitted and
+recall policy has its own legacy `recallPolicyOwned` marker. The automatic
+recall body is one group; explicit recall tool scalars are separate. The
+status card shows the resolved profile snapshot before repository/bank rules,
+and labels actual page projections. Other values can come from shared config,
+environment, or built-in defaults; the card does not infer a particular lower
+layer by comparing values. Endpoint display is limited to the URL origin.
 
 ## Components
 
