@@ -295,6 +295,10 @@ export class RuntimeCore {
     );
   }
 
+  get assistantRecallEnabled(): boolean {
+    return this.backgroundRecallEnabled && this.cfg.backgroundRecallFromAssistant === true;
+  }
+
   /**
    * One raw recall for the background path: the turn's own prompt, the configured automatic body,
    * and the CALLER's signal + deadline. Never touches the session cache, and never retries.

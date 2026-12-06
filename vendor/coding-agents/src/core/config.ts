@@ -239,6 +239,8 @@ export interface RawConfig {
    * rather than pretending memory arrived.
    */
   backgroundRecall?: boolean;
+  /** DSH only: query completed assistant continuation text instead of the user prompt. */
+  backgroundRecallFromAssistant?: boolean;
   /** @deprecated Use `autoInject`. Still honoured: false = `autoInject: "none"`, true = "reflect";
    *  ignored when `autoInject` is set. Setting it logs a deprecation warning. */
   autoReflect?: boolean;
@@ -475,6 +477,7 @@ export interface Config {
   autoInjectEveryTurn: boolean;
   /** Opt-in background raw recall — see RawConfig.backgroundRecall. */
   backgroundRecall: boolean;
+  backgroundRecallFromAssistant: boolean;
   pageSearchLimit: number;
   recallOptions: Record<string, unknown>;
   toolGuideExtra?: string;
@@ -924,6 +927,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     autoInject: resolveAutoInject(raw),
     autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
     backgroundRecall: raw.backgroundRecall === true,
+    backgroundRecallFromAssistant: raw.backgroundRecallFromAssistant === true,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
     // Same shape as retainMetadata: an object, or nothing. An array would spread into numeric
     // keys and reach the API as garbage, so it is rejected like any other non-object.
@@ -1090,6 +1094,7 @@ const ENV_KEYS = {
   recallToolMaxTokens: "HINDSIGHT_RECALL_TOOL_MAX_TOKENS",
   autoInject: "HINDSIGHT_AUTO_INJECT",
   backgroundRecall: "HINDSIGHT_BACKGROUND_RECALL",
+  backgroundRecallFromAssistant: "HINDSIGHT_BACKGROUND_RECALL_FROM_ASSISTANT",
   pageSearchLimit: "HINDSIGHT_PAGE_SEARCH_LIMIT",
   toolGuideExtra: "HINDSIGHT_TOOL_GUIDE_EXTRA",
   autoReflect: "HINDSIGHT_AUTO_REFLECT",
@@ -1128,6 +1133,7 @@ const ENV_BOOLEANS = new Set<keyof RawConfig>([
   "codeFactEnabled",
   "autoReflect",
   "backgroundRecall",
+  "backgroundRecallFromAssistant",
   "autoSeed",
   "codebaseSurvey",
   "autoUpdate",

@@ -89,14 +89,19 @@ const EMPTY_ATTEMPTS = 5;
 /** Failures may be transient; two turns is the synchronous path's budget. */
 const FAILED_ATTEMPTS = 2;
 
+export const MAX_BACKGROUND_FLIGHTS = 4;
+
 export class BackgroundRecall {
   private readonly sessions = new Map<string, Entry>();
   private active = 0;
   private readonly maxActive: number;
   private readonly now: () => number;
 
-  constructor(opts: { maxActive?: number; now?: () => number } = {}) {
-    this.maxActive = Math.max(1, opts.maxActive ?? 4);
+  private readonly otherFlights: () => number;
+
+  constructor(opts: { maxActive?: number; now?: () => number; otherFlights?: () => number } = {}) {
+    this.maxActive = Math.max(1, opts.maxActive ?? MAX_BACKGROUND_FLIGHTS);
+    this.otherFlights = opts.otherFlights ?? (() => 0);
     this.now = opts.now ?? (() => Date.now());
   }
 
@@ -129,7 +134,7 @@ export class BackgroundRecall {
     const generation = (existing?.generation ?? 0) + 1;
     const emptyAttempts = existing?.emptyAttempts ?? 0;
     const failedAttempts = existing?.failedAttempts ?? 0;
-    if (this.active >= this.maxActive) {
+    if (this.active + this.otherFlights() >= this.maxActive) {
       // Skip, never queue: a queued body would arrive after the turn it belongs to.
       this.sessions.set(request.sessionId, {
         state: "skipped",

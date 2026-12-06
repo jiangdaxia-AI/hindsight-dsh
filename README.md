@@ -171,6 +171,20 @@ once, it projects *nothing*: a hand-configured shared file stays in force untouc
 save, a text field left blank is *omitted* rather than written as empty, so the file still supplies
 endpoints, tokens and bank ids the page does not name.
 
+**Experimental DSH assistant-text recall (opt in).** In the shared config, set
+`{"harnesses":{"dsh":{"autoInject":"recall","backgroundRecall":true,"backgroundRecallFromAssistant":true}}}`
+(or set `HINDSIGHT_BACKGROUND_RECALL_FROM_ASSISTANT=true` alongside raw background recall).
+This replaces the prompt-triggered search; the model gets no additional instruction or call. On
+DSH hosts that emit the completed `assistant/message` shape tested on `0.2.3-alpha.2`, it searches
+only committed text followed by a tool call with a `tool-calls` finish. Ordinary final prose,
+interrupted messages and stream fragments do not trigger it. The request starts speculatively while
+tools run: a tool can conclude the turn, in which case pending work is cancelled and no result is
+inserted. Each session has at most one active search, retaining only the latest waiting text. A
+ready result can be appended only to a later natural step of the same turn; there is no fixed
+per-turn request budget, extra step, or final-answer wait. The automatic recall body and timeout
+still apply. Use the existing mode on hosts without this event shape. Quality, latency and cost
+have not been measured.
+
 **The two reflection budgets** are deliberately not on the page — they are measurements about your
 model route, not preferences. Both live in `~/.hindsight/coding-agent.json` (or as
 `HINDSIGHT_REFLECT_PATIENCE_MS` / `HINDSIGHT_REFLECT_TIMEOUT_MS`):

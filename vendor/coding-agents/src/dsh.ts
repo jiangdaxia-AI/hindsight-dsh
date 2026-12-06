@@ -22,6 +22,7 @@
  * builder (see `toDshParameters`). So there is no dsh package for pnpm to resolve inside a profile,
  * and no version to keep in step — any dsh whose event names still match can load this file.
  */
+import { AssistantRecall, intermediateText } from "./core/assistant-recall";
 import { randomUUID } from "node:crypto";
 import type { RawConfig } from "./core/config";
 import { resolveHostMemory } from "./core/host-client";
@@ -245,7 +246,9 @@ const sessionStarted = new Set<string>();
 const sessionWatchers = new Map<string, CompactionWatcher>();
 
 /** Opt-in background recalls for this process. One per host: its transport bound is host-wide. */
-const backgroundRecall = new BackgroundRecall();
+const backgroundRecall: BackgroundRecall = new BackgroundRecall({ otherFlights: () => assistantRecall.inFlight });
+const assistantRecall: AssistantRecall = new AssistantRecall(() => backgroundRecall.inFlight);
+let configGeneration = 0;
 
 /**
  * The host's OWN configuration layer, when the host owns an in-app settings surface.
@@ -273,6 +276,8 @@ let runtimeOverrides: (() => RawConfig | undefined) | undefined;
  */
 export function setRuntimeConfigSource(source: (() => RawConfig | undefined) | undefined): void {
   runtimeOverrides = source;
+  configGeneration += 1;
+  assistantRecall.clear();
   for (const workspace of workspaces.values()) void workspace?.core.flush();
   workspaces.clear();
 }
@@ -578,6 +583,12 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
   const injectedBlocks = new Map<string, Map<string, InjectionRecord>>();
   /** sessionId -> the turn that started its background request; `turn-stopping` carries no turn. */
   const backgroundTurns = new Map<string, number>();
+  const assistantTurns = new Map<DshSession, { workspace: Workspace; generation: number; turn: number; step: number; lastSeq: number; signal: AbortSignal; cleanup(): void }>();
+  const stopAssistant = (session: DshSession) => {
+    assistantTurns.get(session)?.cleanup();
+    assistantTurns.delete(session);
+    assistantRecall.stop(session);
+  };
   return {
     sessionStart({ agent, source }: { agent: DshAgent; source?: string }): void {
       const workspace = resolve(agent);
@@ -614,7 +625,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       const decision = await next();
       if (decision.kind !== "enter" || signal.aborted) return decision;
       const workspace = resolve(agent);
-      if (!workspace) return decision;
+      if (!workspace) { stopAssistant(agent.session); return decision; }
       const sessionId = agent.session.header.id;
       liveAgents.set(sessionId, agent);
       // A resumed session gets no `agent/session-start` in some compositions; seeding here too
@@ -633,16 +644,35 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       const prompt = promptOf(decision.messages);
       const coords =
         typeof turn === "number" && typeof step === "number" ? { turn, step } : undefined;
-      // Background mode: the prompt step starts the request and does NOT wait for it; a later
-      // continuation of the same turn claims the answer. No coordinates on this host = sync path.
-      const background =
-        workspace.core.backgroundRecallEnabled && coords && prompt !== "" ? coords : undefined;
+      const assistantMode = workspace.core.assistantRecallEnabled === true && coords !== undefined;
+      const generation = configGeneration;
+      const previousAssistant = assistantTurns.get(agent.session);
+      if (previousAssistant && (!assistantMode || previousAssistant.workspace !== workspace || previousAssistant.generation !== generation ||
+          previousAssistant.turn !== turn || prompt !== "" || previousAssistant.signal.aborted)) {
+        stopAssistant(agent.session);
+      }
+      // On legacy hosts with no coordinates, keep the synchronous fallback.
+      const background = !assistantMode && workspace.core.backgroundRecallEnabled && coords && prompt !== "" ? coords : undefined;
       const injection = await workspace.core.stepContext(
         sessionId,
         prompt || undefined,
-        background ? { withoutMemory: true } : {}
+        background || assistantMode ? { withoutMemory: true } : {}
       );
+      if (signal.aborted || (assistantMode && (generation !== configGeneration || resolve(agent) !== workspace))) {
+        stopAssistant(agent.session);
+        return decision;
+      }
       let injected = injection.context;
+      if (assistantMode && coords && !injection.deferred) {
+        const existing = assistantTurns.get(agent.session);
+        existing?.cleanup();
+        const stop = () => stopAssistant(agent.session);
+        signal.addEventListener("abort", stop, { once: true });
+        assistantTurns.set(agent.session, { workspace, generation, ...coords, signal, lastSeq: existing?.lastSeq ?? -1,
+          cleanup: () => signal.removeEventListener("abort", stop) });
+        const ready = prompt === "" ? assistantRecall.take(agent.session, coords.step) : undefined;
+        if (ready) injected = formatRecallFallback(ready, RECALL_INJECT_LEAD);
+      }
       if (background && !injection.deferred && !workspace.core.backgroundResolved(sessionId)) {
         backgroundTurns.set(sessionId, background.turn);
         backgroundRecall.start({
@@ -657,7 +687,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       // A continuation carries the answer. A prompt step never claims: a newer prompt is genuine
       // steering, and the start above already supersedes the older generation.
       const claimed =
-        workspace.core.backgroundRecallEnabled && coords && prompt === ""
+        !assistantMode && workspace.core.backgroundRecallEnabled && coords && prompt === ""
           ? backgroundRecall.claim({ sessionId, ...coords, signal })
           : undefined;
       if (claimed) {
@@ -752,6 +782,25 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
      * track — a subagent, or a repo where memory is off — and its events are dropped.
      */
     onSessionEvent(session: DshSession, event: DshSessionEvent): void {
+      const current = assistantTurns.get(session);
+      if (current && (event.type === "assistant/message" || event.type === "turn/end")) {
+        const data = event.data as { turn?: unknown; step?: unknown } | undefined;
+        if (data?.turn === current.turn) {
+          const agent = liveAgents.get(session.header.id);
+          if (event.type === "turn/end" || current.generation !== configGeneration || !agent || agent.session !== session || current.signal.aborted ||
+              resolve(agent) !== current.workspace) {
+            stopAssistant(session);
+          } else if (data.step === current.step && Number.isSafeInteger(event.seq) && event.seq! > current.lastSeq) {
+            const query = intermediateText(event.data);
+            if (query) {
+              current.lastSeq = event.seq!;
+              assistantRecall.offer(session, current.step, query,
+                (text, signal) => current.workspace.core.recallBackground(text, signal),
+                () => current.generation === configGeneration && !current.signal.aborted && resolve(agent) === current.workspace);
+            }
+          }
+        }
+      }
       const sessionId = session.header?.id;
       if (!sessionId) return;
       const watcher = sessionWatchers.get(sessionId);
@@ -774,6 +823,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
     },
 
     async turnStopping({ agent }: { agent: DshAgent }): Promise<void> {
+      stopAssistant(agent.session);
       const workspace = resolve(agent);
       if (!workspace) return;
       const sessionId = agent.session.header.id;
@@ -788,7 +838,12 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       if (workspace.codeFacts.enabled) await retainCodeFacts(workspace, sessionId, agent);
     },
 
+    close(): void {
+      for (const session of assistantTurns.keys()) stopAssistant(session);
+    },
+
     disposed({ agent }: { agent: DshAgent }): void {
+      stopAssistant(agent.session);
       const sessionId = agent.session.header.id;
       // Lookup-only, deliberately never `workspaceFor`: that would CONSTRUCT a RuntimeCore while an
       // agent is being torn down, just to flush it.
@@ -1063,6 +1118,9 @@ export function backgroundStatusTool(): DshLocalTool {
       "Use it before claiming memory was unavailable or that nothing was found.",
     parameters: { type: "object", properties: {} },
     async run(_args, workspace, sessionId) {
+      if (workspace.core.assistantRecallEnabled) {
+        return "Experimental assistant-text recall is enabled; prompt-based recall status does not track it.";
+      }
       const cadence = workspace.core.autoInjectEveryTurn ? "every message" : "once per session";
       const mode = workspace.core.autoInjectMode;
       if (!workspace.core.backgroundRecallEnabled) {
@@ -1217,6 +1275,7 @@ export function apply(ctx: DshContext): void {
   // without this a write-back started moments before exit is simply lost — `flush` is the only
   // thing that ever waited for one.
   ctx.effect(() => () => {
+    hooks.close();
     for (const workspace of workspaces.values()) void workspace?.core.flush();
   });
   // The tools registry is optional: a composition without it (a bare headless assembly) still gets

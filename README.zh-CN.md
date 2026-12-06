@@ -138,6 +138,15 @@ dsh plugin --profile <profile> add "$PWD"
 
 **优先级。** 设置页是最高层，高于 `HINDSIGHT_*` 环境变量，也高于 `~/.hindsight/coding-agent.json`——但**从第一次保存起**才生效。第一次保存之前，页面不投影任何值：手工配置的共享文件原样生效。第一次保存之后，留空的文本字段会被*省略*而不是写成空值，所以共享文件仍然提供页面没有点名的端点、token 和记忆库 ID。
 
+**实验性 DSH 助手文本后台召回（需显式开启）。** 在共享配置中设置
+`{"harnesses":{"dsh":{"autoInject":"recall","backgroundRecall":true,"backgroundRecallFromAssistant":true}}}`，
+或为原始后台召回同时设置 `HINDSIGHT_BACKGROUND_RECALL_FROM_ASSISTANT=true`。它替代以用户提问触发的查询，
+只使用已提交、含工具调用且以 `tool-calls` 结束的助手文本（已在 DSH `0.2.3-alpha.2` 验证事件结构），
+不使用流式片段、普通最终答案或中断消息。查询在工具运行时启动；若工具直接结束本轮，则取消未完成查询并丢弃结果。
+每个会话同时最多一个查询，只保留最新的待查文本。就绪结果仅在同一轮自然发生的后续步骤注入，
+不额外调用模型、不增加步骤、不等待最终答案，也不设每轮固定请求次数。沿用自动召回请求参数和超时。
+未测量质量、延迟或成本。
+
 **两个反射预算**刻意不放在页面上——它们是对你模型线路的测量，而不是偏好。两者都在 `~/.hindsight/coding-agent.json` 里（或用 `HINDSIGHT_REFLECT_PATIENCE_MS` / `HINDSIGHT_REFLECT_TIMEOUT_MS` 覆盖）：
 
 | 键 | 默认值 | 含义 |
