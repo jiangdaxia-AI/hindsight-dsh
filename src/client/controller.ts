@@ -23,6 +23,8 @@ import {
   DEFAULT_AUTO_RECALL,
   DEFAULT_SETTINGS,
   FIELD_LIMITS,
+  MAX_RECALL_TOOL_TOKENS,
+  NUMBER_FIELDS,
   NAMESPACE,
   parseOwnedFields,
   SECRET_FIELD,
@@ -299,6 +301,10 @@ const DRAFT_POLICY = {
 
 /** A confirmed move: consent is bound to the exact value it named. */
 type ConfirmationField = "bankId" | "apiUrl" | "bankIdTemplate";
+
+function isNumericField(field: string): field is (typeof NUMBER_FIELDS)[number] {
+  return (NUMBER_FIELDS as readonly string[]).includes(field);
+}
 
 export class HindsightCardController {
   private readonly form: SettingsFormModel;
@@ -1179,7 +1185,7 @@ export class HindsightCardController {
     if (this.scope.getSnapshot().value?.recallPolicyOwned === true) return [];
     const extra: SettingsOp[] = [];
     for (const field of RECALL_AUTO_FIELDS) {
-      if (touched(field)) continue;
+      if (touched(field) || (field === "autoRecallMaxTokens" && this.draftEdits.get(field)?.trim() === "")) continue;
       const inForce = this.effective(field);
       if (inForce === undefined) continue;
       extra.push({ op: "set", path: [field], value: inForce });
@@ -1268,7 +1274,7 @@ export class HindsightCardController {
     for (const field of FORM_FIELDS) {
       const text = this.form.field(field).text.trim();
       const current = value[field];
-      if (field === "apiPort" || field === "injectTimeoutMs") {
+      if (isNumericField(field)) {
         if (text === "") {
           if (current !== undefined) ops.push({ op: "unset", path: [field] });
           continue;
@@ -1293,16 +1299,13 @@ export class HindsightCardController {
     for (const field of FORM_FIELDS) {
       const text = this.form.field(field).text.trim();
       if (text === "") continue;
-      if (field === "apiPort") {
-        const value = Number(text);
-        if (!Number.isInteger(value) || value < FIELD_LIMITS.apiPort.min || value > FIELD_LIMITS.apiPort.max) {
-          bad.push(field);
-        }
-      }
-      if (field === "injectTimeoutMs") {
-        const value = Number(text);
-        if (!Number.isFinite(value) || value < FIELD_LIMITS.injectTimeoutMs.min) bad.push(field);
-      }
+      if (!isNumericField(field)) continue;
+      const limit = field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
+        : field === "apiPort" ? FIELD_LIMITS.apiPort
+          : { min: 0, max: MAX_RECALL_TOOL_TOKENS, integer: true };
+      const value = Number(text);
+      if (!Number.isFinite(value) || (limit.integer && !Number.isInteger(value)) ||
+          value < limit.min || (field !== "injectTimeoutMs" && value > limit.max)) bad.push(field);
     }
     return bad;
   }
@@ -1387,7 +1390,7 @@ export class HindsightCardController {
 
   /** One form field's value as the text control shows it. */
   private formText(field: string, value: unknown): string {
-    if (field === "apiPort" || field === "injectTimeoutMs") {
+    if (isNumericField(field)) {
       return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
     }
     return typeof value === "string" ? value : "";

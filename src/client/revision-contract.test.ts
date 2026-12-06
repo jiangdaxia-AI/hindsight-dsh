@@ -153,6 +153,52 @@ function documentOf(value: Record<string, unknown>): Record<string, unknown> {
   return readSettings((Config as unknown as (input: unknown) => unknown)(value));
 }
 
+describe("recall cap save", () => {
+  it.each([0, 1500, 1_000_000])("writes numeric caps (%i) readable by the host schema", async (cap) => {
+    serveConfig();
+    const scope = new RevisionScope();
+    const { face } = controllerFor(scope);
+    await settle();
+    face.edit("autoRecallMaxTokens", String(cap));
+    face.edit("recallToolMaxTokens", String(cap));
+    await face.save();
+    expect(documentOf(scope.value)).toMatchObject({ autoRecallMaxTokens: cap, recallToolMaxTokens: cap });
+    expect(scope.accepted).toHaveLength(1);
+  });
+
+  it.each(["-1", "1.5", "not a number", "1000001"])("keeps invalid cap %s in the draft and refuses mutation", async (cap) => {
+    serveConfig();
+    const scope = new RevisionScope();
+    const { face } = controllerFor(scope);
+    await settle();
+    face.edit("autoRecallMaxTokens", cap);
+    face.edit("recallToolMaxTokens", cap);
+    await face.save();
+    expect(scope.attempts).toHaveLength(0);
+    const state = face.hooks.hindsightCard.getSnapshot();
+    expect(state.invalidFields).toEqual(expect.arrayContaining(["autoRecallMaxTokens", "recallToolMaxTokens"]));
+    expect(state.autoRecallMaxTokens.text).toBe(cap);
+    expect(state.recallToolMaxTokens.text).toBe(cap);
+  });
+
+  it("unsets both caps without recopying the automatic cap when another recall knob changes", async () => {
+    serveConfig();
+    const scope = new RevisionScope({ autoRecallMaxTokens: 100, recallToolMaxTokens: 50,
+      ownedFields: '["autoRecallMaxTokens","recallToolMaxTokens"]' });
+    const { face, card } = controllerFor(scope);
+    await settle();
+    face.edit("autoRecallMaxTokens", "");
+    face.edit("recallToolMaxTokens", "");
+    card.stage("autoRecallBudget", "high");
+    await face.save();
+    expect(scope.accepted[0]).toEqual(expect.arrayContaining([
+      { op: "unset", path: ["autoRecallMaxTokens"] }, { op: "unset", path: ["recallToolMaxTokens"] },
+    ]));
+    expect(scope.value).not.toHaveProperty("autoRecallMaxTokens");
+    expect(scope.value).not.toHaveProperty("recallToolMaxTokens");
+  });
+});
+
 describe("one Save, one mutation", () => {
   it("one save performs at most one successful mutation, and retries with a fresh revision", async () => {
     serveConfig();
