@@ -148,6 +148,25 @@ describe("the prompt step asks without waiting, the continuation carries it", ()
   });
 });
 
+describe("background delivery status", () => {
+  it("reports a repeated live body as deduplicated, not injected, without skipping every-turn searches", async () => {
+    const h = harness({ everyTurn: true });
+    await h.preStep([userTurn("one")], { turn: 1, step: 1 });
+    h.flights[0]!.resolve(["same fixture fact"]);
+    await settle();
+    expect(injected((await h.preStep([], { turn: 1, step: 2 })).messages)).toHaveLength(1);
+    await expect(h.status()).resolves.toMatch(/injected|delivered/);
+    await h.preStep([userTurn("two")], { turn: 2, step: 1 });
+    h.flights[1]!.resolve(["same fixture fact"]);
+    await settle();
+    expect(injected((await h.preStep([], { turn: 2, step: 2 })).messages)).toHaveLength(0);
+    await expect(h.status()).resolves.toContain("duplicate");
+    await expect(h.status()).resolves.not.toContain("injected");
+    await h.preStep([userTurn("three")], { turn: 3, step: 1 });
+    expect(h.flights).toHaveLength(3);
+  });
+});
+
 describe("host boundaries fall back and stop", () => {
   it("uses the synchronous path when the host supplies no turn/step coordinates", async () => {
     const h = harness();

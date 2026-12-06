@@ -642,7 +642,6 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
         prompt || undefined,
         background ? { withoutMemory: true } : {}
       );
-      let injected = injection.context;
       if (background && !injection.deferred && !workspace.core.backgroundResolved(sessionId)) {
         backgroundTurns.set(sessionId, background.turn);
         backgroundRecall.start({
@@ -654,18 +653,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
           execute: (query, flightSignal) => workspace.core.recallBackground(query, flightSignal),
         });
       }
-      // A continuation carries the answer. A prompt step never claims: a newer prompt is genuine
-      // steering, and the start above already supersedes the older generation.
-      const claimed =
-        workspace.core.backgroundRecallEnabled && coords && prompt === ""
-          ? backgroundRecall.claim({ sessionId, ...coords, signal })
-          : undefined;
-      if (claimed) {
-        workspace.core.noteBackgroundInjected(sessionId, claimed.texts);
-        injected = formatRecallFallback(claimed.texts, RECALL_INJECT_LEAD);
-      }
-      if (injected) {
-        const block = injected;
+      const appendRecall = (block: string): "appended" | "duplicate" => {
         const remembered = injectedBlocks.get(sessionId);
         const previous = remembered?.get(block);
         // Only a repeated body pays for the surface check; every ordinary turn stays O(1).
@@ -679,6 +667,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
             session: sessionId,
             evidence: live === true ? "surface" : "unknown",
           });
+          return "duplicate";
         } else {
           // Different body, or the earlier copy is absent/shadowed/evicted: this turn needs it.
           const message = injectionMessage(block);
@@ -697,8 +686,19 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
             chars: block.length,
           });
           messages.push(message);
+          return "appended";
         }
-      } else if (prompt) {
+      };
+      // A fresh user prompt (including steering) cannot claim the previous prompt's answer.
+      const claimed = workspace.core.backgroundRecallEnabled && coords && prompt === ""
+        ? backgroundRecall.claim({ sessionId, ...coords, signal, append: (texts) =>
+            appendRecall(formatRecallFallback(texts, RECALL_INJECT_LEAD)) })
+        : undefined;
+      // Either we appended it or an earlier copy still covers this context. Both consume the
+      // once-per-session search, including after resume via the existing cache.
+      if (claimed) workspace.core.noteBackgroundInjected(sessionId, claimed.texts);
+      else if (injection.context) appendRecall(injection.context);
+      else if (prompt) {
         // Only a step that carried a prompt is a TURN with no memory; saying it on every tool
         // continuation would turn one memory-less session into a page of noise.
         diag(HARNESS, "inject_empty", { session: sessionId });
@@ -1059,7 +1059,7 @@ export function backgroundStatusTool(): DshLocalTool {
     description:
       "Report what THIS session's automatic memory is doing right now: the configured source, " +
       "whether background recall is on, and the last background request's state — pending, ready, " +
-      "delivered, skipped (empty/turn ended/newer prompt/no free transport), cancelled or failed. " +
+      "appended to step context, skipped (duplicate/empty/turn ended/newer prompt/no free transport), cancelled or failed. " +
       "Use it before claiming memory was unavailable or that nothing was found.",
     parameters: { type: "object", properties: {} },
     async run(_args, workspace, sessionId) {
@@ -1084,10 +1084,12 @@ export function backgroundStatusTool(): DshLocalTool {
         case "ready":
           return `Background recall is ready${facts} for ${where}, not yet delivered. ${flight}`;
         case "injected":
-          return `Background recall was delivered${facts} on a later step of ${where}. ${flight}`;
+          return `Background recall was injected${facts} into the proposed step context for ${where} (model receipt not confirmed). ${flight}`;
         case "skipped": {
           const why =
-            status.reason === "empty"
+            status.reason === "duplicate"
+              ? "a duplicate context block was suppressed"
+              : status.reason === "empty"
               ? "the bank returned no matches"
               : status.reason === "turn-ended"
                 ? "the turn ended before a later step could carry it"
