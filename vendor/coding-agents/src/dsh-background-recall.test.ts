@@ -57,7 +57,7 @@ const settle = async () => {
 
 let seq = 0;
 
-function harness(opts: { enabled?: boolean; everyTurn?: boolean; resolved?: boolean; deferred?: boolean } = {}) {
+function harness(opts: { enabled?: boolean; everyTurn?: boolean; resolved?: boolean; deferred?: boolean; assistant?: boolean } = {}) {
   seq += 1;
   const sessionId = `dsh-background-${seq}`;
   const flights: Array<{ query: string; signal: AbortSignal; resolve(texts: string[]): void; reject(e: unknown): void }> = [];
@@ -65,6 +65,7 @@ function harness(opts: { enabled?: boolean; everyTurn?: boolean; resolved?: bool
   const noted: string[][] = [];
   const core = {
     backgroundRecallEnabled: opts.enabled ?? true,
+    assistantRecallEnabled: opts.assistant === true,
     autoInjectEveryTurn: opts.everyTurn ?? false,
     autoInjectMode: "recall",
     backgroundResolved: () => opts.resolved ?? false,
@@ -164,6 +165,139 @@ describe("background delivery status", () => {
     await expect(h.status()).resolves.not.toContain("injected");
     await h.preStep([userTurn("three")], { turn: 3, step: 1 });
     expect(h.flights).toHaveLength(3);
+  });
+});
+
+describe("assistant-text background recall", () => {
+  const assistantMessage = (turn: number, step: number, seq: number, text: string) => ({
+    type: "assistant/message", seq, data: { turn, step,
+      message: { role: "assistant", content: [{ type: "text", text }, { type: "tool-call" }] },
+      stream: [{ type: "chunk", chunk: { type: "finish", reason: { kind: "tool-calls" } } }],
+    },
+  });
+
+  it("injects two unread results on natural steps without accepting out-of-order events", async () => {
+    const h = harness({ assistant: true });
+    const emit = (turn: number, step: number, seq: number, text: string) =>
+      h.hooks.onSessionEvent(h.agent.session, assistantMessage(turn, step, seq, text));
+    await h.preStep([userTurn("prompt")], { turn: 1, step: 1 });
+    emit(1, 1, 10, "A");
+    expect(injected((await h.preStep([], { turn: 1, step: 2 })).messages)).toHaveLength(0);
+    h.flights[0]!.resolve(["A-result"]);
+    await settle();
+
+    emit(1, 1, 20, "late step");
+    emit(2, 2, 20, "wrong turn");
+    emit(1, 3, 20, "future step");
+    emit(1, 2, 9, "old sequence");
+    emit(1, 2, 10, "duplicate sequence");
+    emit(1, 2, 10.5, "invalid sequence");
+    expect(h.flights.map(({ query }) => query)).toEqual(["A"]);
+    emit(1, 2, 11, "B");
+    expect(h.flights.map(({ query }) => query)).toEqual(["A", "B"]);
+    h.flights[1]!.resolve(["B-result"]);
+    await settle();
+
+    const third = injected((await h.preStep([], { turn: 1, step: 3 })).messages);
+    expect(third).toHaveLength(1);
+    expect(third[0]!.content[0]!.text).toContain("A-result");
+    const fourth = injected((await h.preStep([], { turn: 1, step: 4 })).messages);
+    expect(fourth).toHaveLength(1);
+    expect(fourth[0]!.content[0]!.text).toContain("B-result");
+    expect(injected((await h.preStep([], { turn: 1, step: 5 })).messages)).toHaveLength(0);
+    h.hooks.disposed({ agent: h.agent });
+  });
+
+  it.each(["turn/end", "dispose"] as const)("drops unread results and pending work on %s", async (boundary) => {
+    const h = harness({ assistant: true });
+    const emit = (turn: number, step: number, seq: number, text: string) =>
+      h.hooks.onSessionEvent(h.agent.session, assistantMessage(turn, step, seq, text));
+    await h.preStep([userTurn("prompt")], { turn: 1, step: 1 });
+    emit(1, 1, 1, "old flight");
+    await h.preStep([], { turn: 1, step: 2 });
+    h.flights[0]!.resolve(["unread"]);
+    await settle();
+    emit(1, 2, 2, "running");
+    emit(1, 2, 3, "pending");
+
+    if (boundary === "dispose") h.hooks.disposed({ agent: h.agent });
+    else h.hooks.onSessionEvent(h.agent.session, { type: "turn/end", data: { turn: 1 } });
+    expect(h.flights[1]!.signal.aborted).toBe(true);
+
+    // Reuse the session object to expose a late completion crossing into new state.
+    const next = await h.preStep([userTurn("next prompt")], { turn: 2, step: 1 });
+    expect(injected(next.messages)).toHaveLength(0);
+    emit(2, 1, 4, "fresh");
+    expect(h.flights.map(({ query }) => query)).toEqual(["old flight", "running"]);
+    h.flights[1]!.resolve(["late old result"]);
+    await settle();
+    expect(h.flights.map(({ query }) => query)).toEqual(["old flight", "running", "fresh"]);
+    expect(injected((await h.preStep([], { turn: 2, step: 2 })).messages)).toHaveLength(0);
+    h.flights[2]!.resolve(["fresh result"]);
+    await settle();
+    const third = injected((await h.preStep([], { turn: 2, step: 3 })).messages);
+    expect(third).toHaveLength(1);
+    expect(third[0]!.content[0]!.text).toContain("fresh result");
+    h.hooks.disposed({ agent: h.agent });
+  });
+
+  it("uses only committed continuation text, coalesces pending texts, and consumes ready memory at a natural step", async () => {
+    const h = harness({ assistant: true });
+    const first = await h.preStep([userTurn("user prompt")], { turn: 1, step: 1 });
+    expect(first.messages).toHaveLength(1);
+    expect(h.flights).toHaveLength(0);
+    const committed = (step: number, text: string, reason = "tool-calls", interrupted = false) => ({
+      type: "assistant/message", seq: step, data: {
+        turn: 1, step, interrupted, message: { role: "assistant", content: [
+          { type: "reasoning", text: "private thought" }, { type: "text", text },
+          { type: "tool-call", name: "fixture", args: { query: "not the query" } },
+        ] }, stream: [{ type: "chunk", chunk: { type: "finish", reason: { kind: reason } } }],
+      },
+    });
+    h.hooks.onSessionEvent(h.agent.session, { ...committed(1, "fragment"), type: "assistant/attempt" });
+    for (const [reason, interrupted] of [["stop", false], ["max-tokens", false], ["tool-calls", true]] as const) {
+      h.hooks.onSessionEvent(h.agent.session, committed(1, "do not use", reason, interrupted));
+    }
+    expect(h.flights).toHaveLength(0);
+    h.hooks.onSessionEvent(h.agent.session, committed(1, "inspect fixture"));
+    expect(h.flights.map((flight) => flight.query)).toEqual(["inspect fixture"]);
+    expect(injected((await h.preStep([], { turn: 1, step: 2 })).messages)).toHaveLength(0);
+    h.hooks.onSessionEvent(h.agent.session, committed(2, "intermediate B"));
+    await h.preStep([], { turn: 1, step: 3 });
+    h.hooks.onSessionEvent(h.agent.session, committed(3, "intermediate C"));
+    expect(h.flights).toHaveLength(1);
+    h.flights[0]!.resolve(["ready fact"]);
+    await settle();
+    expect(h.flights.map((flight) => flight.query)).toEqual(["inspect fixture", "intermediate C"]);
+    const continuation = await h.preStep([], { turn: 1, step: 4 });
+    expect(injected(continuation.messages)).toHaveLength(1);
+    expect(injected(continuation.messages)[0]!.content[0]!.text).toContain("ready fact");
+    h.hooks.onSessionEvent(h.agent.session, { ...committed(4, "ready fact"), type: "user/message" });
+    h.hooks.onSessionEvent(h.agent.session, { type: "turn/end", data: { turn: 1 } });
+    expect(h.flights[1]!.signal.aborted).toBe(true);
+    h.flights[1]!.resolve(["late fact"]);
+    await settle();
+    expect(h.flights).toHaveLength(2);
+    expect(h.noted).toEqual([]);
+    expect(injected((await h.preStep([userTurn("next prompt")], { turn: 2, step: 1 })).messages)).toHaveLength(0);
+  });
+
+  it("discards speculation when a tool concludes, before any write-back wait", async () => {
+    const h = harness({ assistant: true });
+    await h.preStep([userTurn("conclusion")], { turn: 1, step: 1 });
+    h.hooks.onSessionEvent(h.agent.session, {
+      type: "assistant/message", seq: 1, data: { turn: 1, step: 1,
+        message: { role: "assistant", content: [{ type: "text", text: "intermediate" }, { type: "tool-call" }] },
+        stream: [{ type: "chunk", chunk: { type: "finish", reason: { kind: "tool-calls" } } }],
+      },
+    });
+    expect(h.flights).toHaveLength(1);
+    const stopping = h.hooks.turnStopping({ agent: h.agent });
+    expect(h.flights[0]!.signal.aborted).toBe(true);
+    h.flights[0]!.resolve(["discarded"]);
+    await stopping;
+    await settle();
+    expect(injected((await h.preStep([userTurn("next prompt")], { turn: 2, step: 1 })).messages)).toHaveLength(0);
   });
 });
 
