@@ -349,6 +349,24 @@ describe("a factory reset is disclosed", () => {
   });
 });
 
+describe("automatic mode applicability", () => {
+  it.each(["none", "reflect", "pages", "recall"] as const)("shows the controls that apply to %s", (autoInject) => {
+    const { seen, html, props } = page(cardState({ autoInject, autoInjectEveryTurn: true, backgroundRecall: true }));
+    const control = (name: string) => seen.find((item) => item.props["data-switch"] === name)?.props;
+    const cadence = control("autoInjectEveryTurn");
+    const background = control("backgroundRecall");
+    const readsMemory = autoInject === "pages" || autoInject === "recall";
+    expect(cadence?.disabled ?? false).toBe(!readsMemory);
+    expect(background?.disabled ?? false).toBe(autoInject !== "recall");
+    expect(cadence?.["aria-checked"]).toBe(true);
+    expect(background?.["aria-checked"]).toBe(true);
+    expect(html.includes("cadenceNotApplicable")).toBe(!readsMemory);
+    expect(html.includes("backgroundNotApplicable")).toBe(autoInject !== "recall");
+    expect(props.stage).not.toHaveBeenCalled();
+    expect(props.resetStagedField).not.toHaveBeenCalled();
+  });
+});
+
 describe("status, save feedback and accessibility", () => {
   it("states the status once, with its master switch", () => {
     const { html, seen } = page(cardState());
