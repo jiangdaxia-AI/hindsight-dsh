@@ -18,7 +18,7 @@ import {
   type RecallBudget,
   type RecallTypeCombo,
 } from "./fields";
-import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload } from "./config-contract";
+import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload, type TargetFallback } from "./config-contract";
 
 /** The resolved values, as the page reads them. */
 export type ConfigView = Pick<
@@ -126,6 +126,7 @@ export interface ConfigViewDeps {
   cfg(): ConfigView;
   /** Whether this plugin's own saved settings are the layer in force. */
   adopted(): boolean;
+  targetFallback?(): TargetFallback;
 }
 
 /**
@@ -147,7 +148,7 @@ export function handleConfigRequest(request: Request, deps: ConfigViewDeps): Res
   if (request.method !== "GET") return json({ ok: false, error: `unsupported method ${request.method}` }, 405);
   try {
     const adopted = deps.adopted();
-    return json({ ok: true, ...effectiveConfigOf(deps.cfg(), adopted ? "page" : "file") });
+    return json({ ok: true, ...effectiveConfigOf(deps.cfg(), adopted ? "page" : "file"), targetFallback: deps.targetFallback?.() });
   } catch (error) {
     // A SHORT REASON, never a path: an exception from config resolution can name the file it failed
     // on, and this answer is rendered into the page and pasted into bug reports (G-31). A plain,

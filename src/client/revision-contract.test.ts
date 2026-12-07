@@ -199,6 +199,40 @@ describe("recall cap save", () => {
   });
 });
 
+describe("planned memory target", () => {
+  it("confirms the fixed-to-template transaction and cancels both edits together", async () => {
+    serveConfig();
+    const scope = new RevisionScope({ adopted: true, bankId: IN_FORCE.bankId });
+    const { face } = controllerFor(scope);
+    await settle();
+    face.edit("bankId", "");
+    face.edit("bankIdTemplate", "fixture::{gitProject}");
+    await face.save();
+    expect(face.hooks.hindsightCard.getSnapshot().pending).toMatchObject({
+      field: "bankId", from: IN_FORCE.bankId, to: "fixture::{gitProject}",
+    });
+    face.cancelPending();
+    await face.save();
+    expect(scope.attempts).toHaveLength(0);
+  });
+
+  it("requires consent when a template is replaced by a fixed bank", async () => {
+    serveConfig({ ...IN_FORCE, bankId: "" });
+    const scope = new RevisionScope();
+    const { face } = controllerFor(scope);
+    await settle();
+    face.edit("bankId", "fixture-fixed");
+    await face.save();
+    expect(scope.attempts).toHaveLength(0);
+    expect(face.hooks.hindsightCard.getSnapshot().pending).toMatchObject({
+      field: "bankId", from: IN_FORCE.bankIdTemplate, to: "fixture-fixed",
+    });
+    face.confirmPending();
+    await face.save();
+    expect(scope.value.bankId).toBe("fixture-fixed");
+  });
+});
+
 describe("one Save, one mutation", () => {
   it("one save performs at most one successful mutation, and retries with a fresh revision", async () => {
     serveConfig();

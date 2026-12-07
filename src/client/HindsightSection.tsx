@@ -1211,6 +1211,9 @@ function ConfirmMove({
         {t("confirmFrom")} <code style={effectiveValueStyle}>{pending.from || "—"}</code> →{" "}
         <code style={effectiveValueStyle}>{pending.to || "—"}</code>
       </p>
+      {pending.also?.map(({ field, from, to }) => (
+        <p key={field} style={hintStyle}>{t(field)}: <code>{from || "—"}</code> → <code>{to || "—"}</code></p>
+      ))}
       <div style={{ display: "flex", gap: 8 }}>
         <Button variant="primary" size="sm" onClick={onConfirm}>
           {t("confirmApply")}

@@ -632,6 +632,13 @@ export function apply(ctx: HostContext, config?: unknown): void {
     const configViewDeps = (): ConfigViewDeps => ({
       adopted: () => readSettings(config).adopted === true,
       cfg: () => loadConfig({ harness: HARNESS, overrides: toRuntimeConfig(readSettings(config)) }),
+      targetFallback: () => {
+        const fallback = loadConfig({ harness: HARNESS, overrides: {} });
+        let apiUrl = "";
+        try { apiUrl = new URL(fallback.apiUrl).origin; } catch { /* do not expose malformed URLs */ }
+        return { apiUrl, bankId: fallback.bankId ?? "", bankIdTemplate: fallback.bankIdTemplate ?? "",
+          dynamicBankId: fallback.dynamicBankId };
+      },
     });
 
     // WHERE THE PAGE ASKS ABOUT ITS LIBRARIES. The settings document carries CONFIGURATION and this
