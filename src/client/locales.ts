@@ -9,11 +9,12 @@ export const NS = "settings.hindsight";
 const en = {
   title: "Hindsight",
   description: "Long-term project memory: what this repository did, decided, and learned.",
-  effectiveFromFile:
-    "Read from the shared config file (~/.hindsight/coding-agent.json). This page has not saved anything, so the file stays in charge.",
-  effectiveFromPage: "These are the values this page saved, plus whatever the shared config file still supplies.",
-  effectiveMixed:
-    "Read from the shared config file, plus the settings saved on this page. The file stays in charge of every field this page has not saved.",
+  effectiveFromFile: "Profile defaults from shared config, environment or built-in defaults. Repository rules may override them.",
+  effectiveFromPage: "Legacy page settings have priority where they supply a value. Repository rules may override this profile snapshot.",
+  effectiveMixed: "Profile defaults with individual page overrides. Repository rules may override this snapshot.",
+  effectiveSettingPage: "Settings page",
+  effectiveSettingInherited: "Shared config / environment / default",
+  effectiveNotApplicable: "inactive for current settings",
   switchOn: "on",
   switchOff: "off",
   statusOn: "Memory is on",
@@ -286,10 +287,12 @@ const en = {
 const zh: typeof en = {
   title: "Hindsight",
   description: "长期项目记忆：这个仓库做过什么、决定过什么、学到过什么。",
-  effectiveFromFile:
-    "来自共享配置文件（~/.hindsight/coding-agent.json）。本页尚未保存过任何内容，因此以该文件为准。",
-  effectiveFromPage: "以下是本页保存的值，其余字段仍由共享配置文件提供。",
-  effectiveMixed: "来自共享配置文件，加上本页已保存的设置；本页尚未保存的字段仍由该文件提供。",
+  effectiveFromFile: "当前 profile 使用共享配置、环境变量或内置默认值；仓库规则仍可能覆盖这些值。",
+  effectiveFromPage: "旧版页面保存的值优先；仓库规则仍可能覆盖此 profile 快照。",
+  effectiveMixed: "当前 profile 的默认值叠加页面逐项覆盖；仓库规则仍可能覆盖此快照。",
+  effectiveSettingPage: "设置页",
+  effectiveSettingInherited: "共享配置 / 环境变量 / 默认值",
+  effectiveNotApplicable: "当前设置下不生效",
   switchOn: "开",
   switchOff: "关",
   statusOn: "记忆已开启",

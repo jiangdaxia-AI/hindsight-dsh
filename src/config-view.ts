@@ -10,9 +10,10 @@
  * and the page's own layer for the fields the page supplies (a per-field manifest; `source` is
  * `page` only for a document an older build adopted as a whole). Nothing here mutates state.
  */
-import type { Config } from "../vendor/coding-agents/src/core/config";
+import type { Config, RawConfig } from "../vendor/coding-agents/src/core/config";
 import {
   DEFAULT_AUTO_RECALL,
+  RUNTIME_KEYS,
   RECALL_BUDGETS,
   recallComboOf,
   type RecallBudget,
@@ -64,7 +65,7 @@ export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): Effect
     source,
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
-    apiUrl: cfg.apiUrl,
+    apiUrl: publicEndpoint(cfg.apiUrl),
     bankId: cfg.bankId ?? "",
     bankIdTemplate: cfg.bankIdTemplate ?? "",
     autoInject: cfg.autoInject,
@@ -120,6 +121,26 @@ function recallViewOf(raw: Record<string, unknown>): {
   };
 }
 
+/** URL credentials can appear in userinfo, path, query or fragment. Expose only the origin. */
+function publicEndpoint(value: string): string {
+  try { return new URL(value).origin; } catch { return ""; }
+}
+
+/** Name resolved page-owned values from the actual projected layer, never from defaults or truthiness. */
+export function pageFieldsOf(raw: RawConfig): string[] {
+  const recallKeys = { autoRecallTypes: "types", autoRecallBudget: "budget", autoRecallMaxTokens: "max_tokens" };
+  return RUNTIME_KEYS.filter((key) => {
+    if (key === "apiToken") return false;
+    if (key === "apiUrl" && raw.serverMode === "daemon") return false;
+    if (key === "enabled") return Object.hasOwn(raw, "disabled");
+    if (key in recallKeys) {
+      // All three rendered knobs can be affected by the single automatic body override.
+      return Object.hasOwn(raw, "recallOptions");
+    }
+    return Object.hasOwn(raw, key);
+  });
+}
+
 /** What the handler needs, resolved at CALL time so a save a second ago is the value in force. */
 export interface ConfigViewDeps {
   /** The config a session started now would use. */
@@ -127,6 +148,7 @@ export interface ConfigViewDeps {
   /** Whether this plugin's own saved settings are the layer in force. */
   adopted(): boolean;
   targetFallback?(): TargetFallback;
+  pageFields?(cfg: ConfigView): string[];
 }
 
 /**
@@ -148,7 +170,16 @@ export function handleConfigRequest(request: Request, deps: ConfigViewDeps): Res
   if (request.method !== "GET") return json({ ok: false, error: `unsupported method ${request.method}` }, 405);
   try {
     const adopted = deps.adopted();
-    return json({ ok: true, ...effectiveConfigOf(deps.cfg(), adopted ? "page" : "file"), targetFallback: deps.targetFallback?.() });
+    const cfg = deps.cfg();
+    return json({
+      ok: true,
+      ...effectiveConfigOf(cfg, adopted ? "page" : "file"),
+      // #14: what the target would be with the page's layer removed — the confirmation dialog's
+      // "before" side. #16: which keys the page's projection actually supplies. Two independent
+      // answers to two different questions, both optional so an older host half can omit them.
+      ...(deps.targetFallback === undefined ? {} : { targetFallback: deps.targetFallback() }),
+      ...(deps.pageFields === undefined ? {} : { pageFields: deps.pageFields(cfg) }),
+    });
   } catch (error) {
     // A SHORT REASON, never a path: an exception from config resolution can name the file it failed
     // on, and this answer is rendered into the page and pasted into bug reports (G-31). A plain,

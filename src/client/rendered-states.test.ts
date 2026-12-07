@@ -367,6 +367,22 @@ describe("automatic mode applicability", () => {
   });
 });
 
+describe("effective runtime rows", () => {
+  it("shows false, missing and inapplicable values without reading the staged form", () => {
+    const { seen, html } = page(cardState({
+      backgroundRecall: true, autoSeed: true,
+      effective: { ...IN_FORCE, autoInject: "reflect", compactionAware: true },
+      unknownEffective: ["codeFactEnabled"],
+    }));
+    const row = (name: string) => seen.find((item) => item.props["data-effective-field"] === name)?.props;
+    expect(row("backgroundRecall")).toBeDefined();
+    expect(html).toMatch(/data-effective-field="backgroundRecall"[^>]*>.*?switchOff.*?effectiveNotApplicable/);
+    expect(html).toMatch(/data-effective-field="autoSeed"[^>]*>.*?switchOff/);
+    expect(html).toMatch(/data-effective-field="compactionAware"[^>]*>.*?switchOn/);
+    expect(html).toMatch(/data-effective-field="codeFactEnabled"[^>]*>.*?unknownValue/);
+  });
+});
+
 describe("status, save feedback and accessibility", () => {
   it("states the status once, with its master switch", () => {
     const { html, seen } = page(cardState());

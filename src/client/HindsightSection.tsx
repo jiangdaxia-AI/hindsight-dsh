@@ -711,11 +711,12 @@ function SetupCard({
  * document — the document is empty until someone saves this page, so rendering it would show the
  * local-daemon defaults and invite the user to "repair" a working shared server.
  */
-function EffectiveRow({ label, value }: { label: string; value: string }) {
+function EffectiveRow({ label, value, field, origin }: { label: string; value: string; field?: string; origin?: string }) {
   return (
-    <div style={effectiveRowStyle}>
+    <div style={effectiveRowStyle} data-effective-field={field}>
       <span style={hintStyle}>{label}</span>
       <code style={effectiveValueStyle}>{value}</code>
+      {origin && <span style={hintStyle}>{origin}</span>}
     </div>
   );
 }
@@ -1087,6 +1088,14 @@ function StatusCard({
       </Card>
     );
   }
+  const row = (field: string, value: string, applies = true) => {
+    const unknown = state.unknownEffective.includes(field);
+    const origin = unknown || !eff.pageFields ? undefined
+      : t(eff.pageFields.includes(field) ? "effectiveSettingPage" : "effectiveSettingInherited");
+    return <EffectiveRow field={field} label={t(field)} origin={origin}
+      value={unknown ? t("unknownValue") : value + (applies ? "" : ` · ${t("effectiveNotApplicable")}`)} />;
+  };
+  const toggle = (on: boolean) => t(on ? "switchOn" : "switchOff");
   const dot = eff.enabled ? "done" : "warning";
   const endpoint = eff.serverMode === "daemon" ? `127.0.0.1:${eff.apiPort}` : eff.apiUrl;
   const line = `${eff.enabled ? t("statusOn") : t("statusOff")} · ${t(`serverMode.${eff.serverMode}`)}${
@@ -1108,42 +1117,24 @@ function StatusCard({
             : t("effectiveFromFile")}
       </p>
       <div style={effectiveGridStyle}>
-        <EffectiveRow label={t("autoInject")} value={t(`autoInject.${eff.autoInject}`)} />
-        <EffectiveRow
-          label={t("autoInjectEveryTurn")}
-          value={eff.autoInjectEveryTurn ? t("switchOn") : t("switchOff")}
-        />
-        <EffectiveRow
-          label={t("injectTimeoutMs")}
-          value={state.unknownEffective.includes("injectTimeoutMs") ? t("unknownValue") : `${eff.injectTimeoutMs} ms`}
-        />
-        <EffectiveRow
-          label={t("autoRecallTypes")}
-          value={state.unknownEffective.includes("autoRecallTypes") ? t("unknownValue") : t(`recallTypes.${eff.autoRecallTypes}`)}
-        />
-        <EffectiveRow
-          label={t("autoRecallBudget")}
-          value={state.unknownEffective.includes("autoRecallBudget") ? t("unknownValue") : t(`recallBudget.${eff.autoRecallBudget}`)}
-        />
-        <EffectiveRow
-          label={t("autoRecallMaxTokens")}
-          value={
-            state.unknownEffective.includes("autoRecallMaxTokens")
-              ? t("unknownValue")
-              : `${eff.autoRecallMaxTokens}`
-          }
-        />
-        <EffectiveRow
-          label={t("recallToolBudget")}
-          value={state.unknownEffective.includes("recallToolBudget") ? t("unknownValue") : t(`recallBudget.${eff.recallToolBudget}`)}
-        />
-        <EffectiveRow
-          label={t("recallToolMaxTokens")}
-          value={
-            state.unknownEffective.includes("recallToolMaxTokens") ? t("unknownValue") : `${eff.recallToolMaxTokens}`
-          }
-        />
-        <EffectiveRow label={t("retainSessions")} value={eff.retainSessions ? t("switchOn") : t("switchOff")} />
+        {row("serverMode", t(`serverMode.${eff.serverMode}`))}
+        {eff.serverMode !== "daemon" && row("apiUrl", eff.apiUrl || t("emptyValue"))}
+        {row("bankId", eff.bankId || t("bankPerRepo"))}
+        {!eff.bankId && row("bankIdTemplate", eff.bankIdTemplate || t("defaultLabel"))}
+        {row("enabled", toggle(eff.enabled))}
+        {row("autoInject", t(`autoInject.${eff.autoInject}`))}
+        {row("autoInjectEveryTurn", toggle(eff.autoInjectEveryTurn), eff.enabled && ["pages", "recall"].includes(eff.autoInject))}
+        {row("backgroundRecall", toggle(eff.backgroundRecall), eff.enabled && eff.autoInject === "recall")}
+        {row("injectTimeoutMs", `${eff.injectTimeoutMs} ms`)}
+        {row("autoRecallTypes", t(`recallTypes.${eff.autoRecallTypes}`))}
+        {row("autoRecallBudget", t(`recallBudget.${eff.autoRecallBudget}`))}
+        {row("autoRecallMaxTokens", String(eff.autoRecallMaxTokens))}
+        {row("recallToolBudget", t(`recallBudget.${eff.recallToolBudget}`))}
+        {row("recallToolMaxTokens", String(eff.recallToolMaxTokens))}
+        {row("retainSessions", toggle(eff.retainSessions), eff.enabled)}
+        {row("compactionAware", toggle(eff.compactionAware), eff.enabled)}
+        {row("autoSeed", toggle(eff.autoSeed), eff.enabled)}
+        {row("codeFactEnabled", toggle(eff.codeFactEnabled), eff.enabled)}
       </div>
       <SwitchRow
         t={t}
