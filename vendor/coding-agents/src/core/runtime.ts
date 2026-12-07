@@ -325,7 +325,7 @@ export class RuntimeCore {
   }
 
   /**
-   * Record a delivered once-per-session background answer in the same slot the synchronous recall
+   * Record a covered once-per-session background answer in the same slot the synchronous recall
    * source uses, so a resumed session does not ask again.
    */
   noteBackgroundInjected(sessionId: string, texts: string[]): void {

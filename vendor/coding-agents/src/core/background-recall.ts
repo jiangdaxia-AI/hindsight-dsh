@@ -47,7 +47,8 @@ export type BackgroundRecallReason =
   | "saturated"
   | "aborted"
   | "timeout"
-  | "transport";
+  | "transport"
+  | "duplicate";
 
 /** What a caller may read about one session. No content, no prompt, no credential. */
 export interface BackgroundRecallStatus {
@@ -113,6 +114,7 @@ export class BackgroundRecall {
     if (!request.everyTurn) {
       const spent =
         existing?.state === "injected" ||
+        (existing?.state === "skipped" && existing.reason === "duplicate") ||
         (existing?.state === "skipped" &&
           existing.reason === "empty" &&
           existing.emptyAttempts >= EMPTY_ATTEMPTS) ||
@@ -188,6 +190,8 @@ export class BackgroundRecall {
     turn: number;
     step: number;
     signal: AbortSignal;
+    /** Append synchronously, or say the context is already covered. */
+    append?: (texts: string[]) => "appended" | "duplicate";
   }): { texts: string[]; generation: number } | undefined {
     const entry = this.sessions.get(args.sessionId);
     if (!entry || entry.state !== "ready") return undefined;
@@ -195,7 +199,9 @@ export class BackgroundRecall {
     if (args.signal.aborted) return undefined;
     const texts = entry.texts ?? [];
     if (texts.length === 0) return undefined;
-    entry.state = "injected";
+    const result = args.append?.(texts) ?? "appended";
+    entry.state = result === "duplicate" ? "skipped" : "injected";
+    if (result === "duplicate") entry.reason = "duplicate";
     entry.at = this.now();
     entry.texts = undefined;
     return { texts, generation: entry.generation };
