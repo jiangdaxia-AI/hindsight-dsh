@@ -160,6 +160,12 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     autoRecallTypes: "observation",
     autoRecallBudget: "low",
     autoRecallMaxTokens: field(),
+    syncRecallDepth: "low",
+    syncRecallMaxTokens: field(),
+    backgroundPromptDepth: "off",
+    backgroundPromptMaxTokens: field(),
+    backgroundAssistantDepth: "off",
+    backgroundAssistantMaxTokens: field(),
     recallToolBudget: "mid",
     recallToolMaxTokens: field(),
     effective: undefined,
@@ -438,6 +444,14 @@ describe("the settings page, rendered", () => {
       autoRecallTypes: "observation",
       autoRecallBudget: "low",
       autoRecallMaxTokens: 2000,
+  recallChannelsConfigured: false,
+  syncRecallDepth: "low",
+  syncRecallMaxTokens: 2000,
+  backgroundPromptDepth: "off",
+  backgroundPromptMaxTokens: 2000,
+  backgroundAssistantDepth: "off",
+  backgroundAssistantMaxTokens: 2000,
+  supersededRecallKeys: [],
       recallOptions: {},
       recallToolBudget: "mid",
       recallToolMaxTokens: 0,
@@ -545,6 +559,14 @@ describe("recall controls, rendered", () => {
       autoRecallTypes: "all",
       autoRecallBudget: "mid",
       autoRecallMaxTokens: 4096,
+      recallChannelsConfigured: false,
+      syncRecallDepth: "mid",
+      syncRecallMaxTokens: 4096,
+      backgroundPromptDepth: "off",
+      backgroundPromptMaxTokens: 4096,
+      backgroundAssistantDepth: "off",
+      backgroundAssistantMaxTokens: 4096,
+      supersededRecallKeys: [],
       recallOptions: { types: null, budget: "mid", max_tokens: 4096 },
       recallToolBudget: "high",
       recallToolMaxTokens: 9000,
@@ -563,5 +585,101 @@ describe("recall controls, rendered", () => {
     expect(html).toContain("recallBudget.high");
     expect(html).toContain("4096");
     expect(html).toContain("9000");
+  });
+});
+
+/**
+ * The three channel selectors and their caps.
+ *
+ * The page's job here is narrower than the runtime's: offer all four depths for each channel,
+ * stage exactly the field that moved, and explain when a channel will not run. The effective grid
+ * also has to say when a legacy control has been superseded instead of quietly showing two values
+ * that disagree.
+ */
+describe("the three recall channels", () => {
+  const channels = () => {
+    const state = cardState();
+    state.autoInject = "recall";
+    state.syncRecallDepth = "high";
+    state.backgroundPromptDepth = "mid";
+    state.backgroundAssistantDepth = "off";
+    state.effective = {
+      ...(state.effective ?? ({} as never)),
+      ok: true,
+      source: "file",
+      autoInject: "recall",
+      recallChannelsConfigured: true,
+      syncRecallDepth: "high",
+      syncRecallMaxTokens: 4096,
+      backgroundPromptDepth: "mid",
+      backgroundPromptMaxTokens: 1024,
+      backgroundAssistantDepth: "off",
+      backgroundAssistantMaxTokens: 2000,
+      supersededRecallKeys: ["autoRecallBudget", "autoRecallMaxTokens", "backgroundRecall"],
+    } as CardState["effective"];
+    return state;
+  };
+
+  it("offers all four depths for each channel and shows the value in force", () => {
+    const { seen } = page(channels());
+    for (const [id, value] of [
+      ["hindsight-sync-recall-depth", "high"],
+      ["hindsight-background-prompt-depth", "mid"],
+      ["hindsight-background-assistant-depth", "off"],
+    ] as const) {
+      const select = seen.find((element) => element.props?.id === id);
+      expect(select?.props.value).toBe(value);
+      const selectIndex = seen.indexOf(select!);
+      const options = seen
+        .slice(selectIndex)
+        .filter((element) => element.type === "option")
+        .slice(0, 4)
+        .map((element) => String(element.props?.value ?? ""));
+      expect(options).toEqual(["off", "low", "mid", "high"]);
+    }
+  });
+
+  it("stages each channel and cap through its own field", () => {
+    const { seen, props } = page(channels());
+    const choose = (id: string, value: string) => {
+      const select = seen.find((element) => element.props?.id === id);
+      (select?.props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
+    };
+    choose("hindsight-sync-recall-depth", "mid");
+    expect(props.stage).toHaveBeenCalledWith("syncRecallDepth", "mid");
+    choose("hindsight-background-prompt-depth", "high");
+    expect(props.stage).toHaveBeenCalledWith("backgroundPromptDepth", "high");
+    choose("hindsight-background-assistant-depth", "low");
+    expect(props.stage).toHaveBeenCalledWith("backgroundAssistantDepth", "low");
+    // The caps are value fields, so their hint is what the page renders for them.
+    expect(seen.some((element) => element.props?.["data-field"] === "syncRecallMaxTokens")).toBe(true);
+    expect(seen.some((element) => element.props?.["data-field"] === "backgroundPromptMaxTokens")).toBe(true);
+    expect(seen.some((element) => element.props?.["data-field"] === "backgroundAssistantMaxTokens")).toBe(true);
+  });
+
+  it("says a channel will not run when automatic memory has no source", () => {
+    const state = channels();
+    state.autoInject = "none";
+    const { seen } = page(state);
+    const hints = seen
+      .filter((element) => element.type === "p")
+      .map((element) => element.props?.children)
+      .filter((value): value is string => typeof value === "string");
+    expect(hints.filter((hint) => hint === "channelsNotApplicable").length).toBe(3);
+  });
+
+  it("marks a superseded legacy value instead of showing it as deciding", () => {
+    const { seen } = page(channels());
+    const values = seen
+      .filter((element) => element.type === "code")
+      .map((element) => String(element.props?.children ?? ""));
+    expect(values.some((value) => value.includes("superseded"))).toBe(true);
+    // The legacy hint explains it in place, so a user editing the old control is not misled.
+    const hints = seen
+      .filter((element) => element.type === "p")
+      .map((element) => element.props?.children)
+      .filter((value): value is string => typeof value === "string");
+    expect(hints).toContain("backgroundRecallSuperseded");
+    expect(hints).toContain("autoRecallBudgetSuperseded");
   });
 });

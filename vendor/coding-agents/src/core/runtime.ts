@@ -34,6 +34,7 @@ import type { HindsightClient } from "./hindsight";
 import { buildKnowledgePreamble } from "./knowledge-injection";
 import { boundRecallQuery } from "./auto-inject";
 import { formatRecallFallback } from "./inject";
+import { channelRecallOptions, type RecallChannelName, type RecallChannels } from "./recall-channels";
 import { buildKnowledgeTools, type ToolSpec } from "./knowledge-tools";
 import { buildPageTrigger } from "./missions";
 import { retainLiveSession, type TransportTurn } from "./chat";
@@ -207,7 +208,7 @@ export class RuntimeCore {
     sessionId: string | undefined,
     prompt?: string,
     opts: { withoutMemory?: boolean } = {}
-  ): Promise<{ context?: string; notice?: string; deferred?: boolean }> {
+  ): Promise<{ context?: string; recall?: string; notice?: string; deferred?: boolean; facts?: string[] }> {
     if (process.env.HINDSIGHT_DISABLE_HOOKS) return {}; // anti-recursion (see seedIfCold)
     if (!sessionId) return {};
     const turn = prompt !== undefined && prompt.trim() !== "";
@@ -225,18 +226,19 @@ export class RuntimeCore {
       // bank is no longer new (`seedIfCold` overwrites it either way).
       writeSessionCache(cacheFile, { deferInitialReflect: true });
     }
-    // The background path skips `forStep`, so it consumes the cold-bank marker here: otherwise the
-    // first prompt would start a request the synchronous path deliberately defers.
-    let deferred = false;
-    if (turn && opts.withoutMemory) {
+    // The background path skips `forStep` (see `buildStepOutput`), so it consumes the cold-bank
+    // marker here: otherwise the first prompt would start a request the synchronous path
+    // deliberately defers. When A DOES run, `forStep` consumes the marker and reports it, which is
+    // the only way a channel-mode step learns that an already-fired B must be cancelled.
+    const deferMarkerConsumed = ((): boolean => {
+      if (!turn || !opts.withoutMemory) return false;
       const cold = readSessionCache(cacheFile);
-      if (cold.deferInitialReflect === true) {
-        const rest = { ...cold };
-        delete rest.deferInitialReflect;
-        writeSessionCache(cacheFile, rest);
-        deferred = true;
-      }
-    }
+      if (cold.deferInitialReflect !== true) return false;
+      const rest = { ...cold };
+      delete rest.deferInitialReflect;
+      writeSessionCache(cacheFile, rest);
+      return true;
+    })();
     const output = await buildStepOutput({
       harness: this.harness,
       sessionId,
@@ -247,6 +249,7 @@ export class RuntimeCore {
       cacheFile,
       ...(opts.withoutMemory ? { withoutMemory: true } : {}),
     });
+    const deferred = deferMarkerConsumed || output.deferred === true;
 
     const blocks: string[] = [];
     // The SessionStart-equivalent preamble, injected once on the first turn (later turns get the
@@ -273,38 +276,81 @@ export class RuntimeCore {
     }
     const block = blocks.filter(Boolean).join("\n\n");
     const deferredNote = deferred ? { deferred: true as const } : {};
+    const factsNote = output.facts?.length ? { facts: output.facts } : {};
+    // The memory answer ALONE, when this step has one. `context` is the joined block (preamble +
+    // memory + roster), and the DSH adapter has to filter duplicate FACTS out of the memory half
+    // without touching the roster it was joined to — so the producer's memory-only fragment travels
+    // with the value instead of the joined context being guessed at by the caller.
+    const recallNote = output.recall ? { recall: output.recall } : {};
     return block
-      ? { context: block, notice: output.notice, ...deferredNote }
-      : { notice: output.notice, ...deferredNote };
+      ? { context: block, notice: output.notice, ...deferredNote, ...factsNote, ...recallNote }
+      : { notice: output.notice, ...deferredNote, ...factsNote, ...recallNote };
   }
 
   /**
    * Whether this workspace's host should run the opt-in background recall path.
    *
-   * All three conditions, in one place: the feature is on, the source is the RAW recall it defers
-   * (a synthesis has its own late-delivery channel and must not be double-run), and memory is not
-   * disabled for this repo. The host-coordinate part (`turn`/`step`/`signal`) is the DSH adapter's
-   * to check — this object cannot see the event payload.
+   * With no channel key configured this is exactly the 0.3.1 gate: the feature is on, the source is
+   * the RAW recall it defers, and memory is not disabled. Once a channel depth exists, B is a
+   * channel of its own — its own depth decides, and `autoInject` "none" still means no automatic
+   * memory at all. The host-coordinate part (`turn`/`step`/`signal`) is the DSH adapter's to check.
    */
   get backgroundRecallEnabled(): boolean {
-    return (
-      this.cfg.backgroundRecall === true &&
-      this.cfg.autoInject === "recall" &&
-      !this.cfg.disabled &&
-      !process.env.HINDSIGHT_DISABLE_HOOKS
-    );
+    if (this.cfg.disabled || process.env.HINDSIGHT_DISABLE_HOOKS) return false;
+    if (this.cfg.autoInject === "none" || this.cfg.recallChannels.allOff) return false;
+    if (this.cfg.recallChannels.configured) return this.cfg.recallChannels.backgroundPrompt.depth !== "off";
+    return this.cfg.backgroundRecall === true && this.cfg.autoInject === "recall";
   }
 
   get assistantRecallEnabled(): boolean {
+    if (this.cfg.disabled || process.env.HINDSIGHT_DISABLE_HOOKS) return false;
+    if (this.cfg.autoInject === "none" || this.cfg.recallChannels.allOff) return false;
+    if (this.cfg.recallChannels.configured) return this.cfg.recallChannels.backgroundAssistant.depth !== "off";
     return this.backgroundRecallEnabled && this.cfg.backgroundRecallFromAssistant === true;
   }
 
+  /** True when the six channel keys are present: B and C become independent instead of substitutes. */
+  get recallChannelMode(): boolean {
+    return this.cfg.recallChannels.configured;
+  }
+
+  /** Every channel is explicitly off: no automatic memory, not even a synthesis. */
+  get autoMemoryDisabled(): boolean {
+    return this.cfg.recallChannels.allOff || this.cfg.autoInject === "none";
+  }
+
+  /** The resolved policy, for the status tool and the diagnostic trail. */
+  get recallChannels(): RecallChannels {
+    return this.cfg.recallChannels;
+  }
+
   /**
-   * One raw recall for the background path: the turn's own prompt, the configured automatic body,
-   * and the CALLER's signal + deadline. Never touches the session cache, and never retries.
+   * One raw recall for the background path: the turn's own prompt, the channel's own body, and the
+   * CALLER's signal + deadline. Never touches the session cache, and never retries.
+   *
+   * `undefined` channel = the prompt channel. A channel that resolves to `off` answers with no
+   * facts instead of sending a request the user disabled.
    */
-  recallBackground(query: string, signal: AbortSignal): Promise<string[]> {
-    return this.client.recallRaw(boundRecallQuery(query), this.client.recallOptions, {
+  recallBackground(query: string, signal: AbortSignal, channel: RecallChannelName = "backgroundPrompt"): Promise<string[]> {
+    return this.recallForChannel(channel, query, signal);
+  }
+
+  /** The assistant channel (C), same contract as {@link recallBackground}. */
+  recallBackgroundAssistant(query: string, signal: AbortSignal): Promise<string[]> {
+    return this.recallForChannel("backgroundAssistant", query, signal);
+  }
+
+  private recallForChannel(channel: RecallChannelName, query: string, signal: AbortSignal): Promise<string[]> {
+    const policy = this.cfg.recallChannels[channel];
+    if (this.cfg.recallChannels.configured && policy.depth === "off") return Promise.resolve([]);
+    // LEGACY (none of the six keys): the background request IS the configured automatic body —
+    // budget, cap and all. Re-deriving it from the legacy POLICY here quietly rewrote a
+    // hand-configured `budget: "high"` to the legacy default `low`, which is a behaviour change
+    // nobody asked for: absence of a channel key must mean 0.3.1, not "channel defaults".
+    const body = this.cfg.recallChannels.configured
+      ? channelRecallOptions(this.client.recallOptions, policy)
+      : this.client.recallOptions;
+    return this.client.recallRaw(boundRecallQuery(query), body, {
       timeoutMs: this.cfg.injectTimeoutMs,
       signal,
     });

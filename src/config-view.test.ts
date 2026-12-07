@@ -31,6 +31,13 @@ function cfgOf(overrides: Partial<ConfigView> = {}): ConfigView {
     rehydrateMode: "handle",
     logLevel: "info",
     apiPort: 9077,
+    recallChannels: {
+      configured: false,
+      allOff: false,
+      sync: { depth: "low", maxTokens: 2000, explicit: false },
+      backgroundPrompt: { depth: "off", maxTokens: 2000, explicit: false },
+      backgroundAssistant: { depth: "off", maxTokens: 2000, explicit: false },
+    },
     ...overrides,
   } as ConfigView;
 }
@@ -214,5 +221,75 @@ describe("the config route's failure carries no path", () => {
     // A reason that already names no path is kept: the page words an unreadable route without it.
     const plain = await ask("config unreadable");
     expect(((await plain.json()) as Record<string, unknown>).error).toBe("config unreadable");
+  });
+});
+
+/**
+ * The three channels on the page's read-only wire.
+ *
+ * The page must render the EFFECTIVE depth/cap, not its own saved document, and it must be able to
+ * say which legacy controls an explicit channel has superseded — the legacy values are preserved,
+ * not deleted, so the page has to explain why they no longer decide anything.
+ */
+describe("the effective channel policy", () => {
+  const channels = (overrides: Record<string, unknown> = {}) => ({
+    configured: true,
+    allOff: false,
+    sync: { depth: "high", maxTokens: 4096, explicit: true, depthExplicit: true, capExplicit: true },
+    backgroundPrompt: { depth: "low", maxTokens: 512, explicit: true, depthExplicit: true, capExplicit: false },
+    backgroundAssistant: { depth: "off", maxTokens: 2000, explicit: false, depthExplicit: false, capExplicit: false },
+    ...overrides,
+  });
+
+  it("reports each channel's resolved depth and cap", () => {
+    const eff = effectiveConfigOf(cfgOf({ recallChannels: channels() } as never), "file");
+    expect(eff.syncRecallDepth).toBe("high");
+    expect(eff.syncRecallMaxTokens).toBe(4096);
+    expect(eff.backgroundPromptDepth).toBe("low");
+    expect(eff.backgroundPromptMaxTokens).toBe(512);
+    expect(eff.backgroundAssistantDepth).toBe("off");
+    expect(eff.recallChannelsConfigured).toBe(true);
+  });
+
+  it("marks only the legacy knobs a channel really took over, without hiding their values", () => {
+    const eff = effectiveConfigOf(
+      cfgOf({ recallChannels: channels(), recallOptions: { budget: "high", max_tokens: 4096 } } as never),
+      "file"
+    );
+    // `sync` is explicit for depth AND cap here; `backgroundPrompt` only for depth, and
+    // `backgroundAssistant` not at all — so the legacy cap still feeds two channels and the legacy
+    // boolean still decides the assistant one.
+    expect(eff.supersededRecallKeys).toEqual(["autoRecallBudget"]);
+    // Preserved, not blanked.
+    expect(eff.autoRecallBudget).toBe("high");
+    expect(eff.autoRecallMaxTokens).toBe(4096);
+  });
+
+  it("claims nothing when the config has no channel key", () => {
+    const eff = effectiveConfigOf(
+      cfgOf({
+        recallChannels: {
+          configured: false,
+          allOff: false,
+          sync: { depth: "low", maxTokens: 2000, explicit: false },
+          backgroundPrompt: { depth: "off", maxTokens: 2000, explicit: false },
+          backgroundAssistant: { depth: "off", maxTokens: 2000, explicit: false },
+        },
+      } as never),
+      "file"
+    );
+    expect(eff.recallChannelsConfigured).toBe(false);
+    expect(eff.supersededRecallKeys).toEqual([]);
+  });
+
+  it("round-trips through the wire parser, naming unknown keys instead of inventing them", () => {
+    const eff = effectiveConfigOf(cfgOf({ recallChannels: channels() } as never), "file");
+    const parsed = parseEffectiveConfig({ ok: true, ...eff });
+    expect(parsed?.syncRecallDepth).toBe("high");
+    expect(parsed?.backgroundPromptMaxTokens).toBe(512);
+    expect(parsed?.supersededRecallKeys).toEqual(eff.supersededRecallKeys);
+    const older = parseEffectiveConfig({ ok: true, serverMode: "daemon" });
+    expect(older?.missing).toContain("syncRecallDepth");
+    expect(older?.missing).toContain("backgroundAssistantMaxTokens");
   });
 });

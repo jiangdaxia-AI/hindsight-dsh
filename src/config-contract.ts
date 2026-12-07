@@ -70,6 +70,25 @@ export interface EffectiveConfig {
   recallToolBudget: string;
   /** Explicit fact-text cap in tokens; 0 = no `max_tokens` sent. */
   recallToolMaxTokens: number;
+  /** True when at least one of the six channel keys is present in the effective config. */
+  recallChannelsConfigured: boolean;
+  /** Synchronous channel (A) depth: off | low | mid | high. */
+  syncRecallDepth: string;
+  /** Synchronous channel cap in tokens; 0 = no `max_tokens` sent. */
+  syncRecallMaxTokens: number;
+  /** Background prompt channel (B) depth. */
+  backgroundPromptDepth: string;
+  /** Background prompt cap in tokens; 0 = no `max_tokens` sent. */
+  backgroundPromptMaxTokens: number;
+  /** Background assistant channel (C) depth. */
+  backgroundAssistantDepth: string;
+  /** Background assistant cap in tokens; 0 = no `max_tokens` sent. */
+  backgroundAssistantMaxTokens: number;
+  /**
+   * Legacy keys whose value is PRESERVED but no longer governs its channel, because an explicit
+   * channel key now does. The page shows their value with a "superseded" note instead of hiding it.
+   */
+  supersededRecallKeys?: string[];
   retainSessions: boolean;
   compactionAware: boolean;
   autoSeed: boolean;
@@ -101,6 +120,11 @@ export interface EffectiveConfigFailure {
 /** Number that a page can render; anything else is the caller's business, not the wire's. */
 function finite(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/** A channel depth, or `""` for "this host did not say" — never a guessed level. */
+function channelDepth(value: string): string {
+  return ["off", "low", "mid", "high"].includes(value) ? value : "";
 }
 
 /**
@@ -139,6 +163,13 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     "autoRecallMaxTokens",
     "recallToolBudget",
     "recallToolMaxTokens",
+    "recallChannelsConfigured",
+    "syncRecallDepth",
+    "syncRecallMaxTokens",
+    "backgroundPromptDepth",
+    "backgroundPromptMaxTokens",
+    "backgroundAssistantDepth",
+    "backgroundAssistantMaxTokens",
     "injectTimeoutMs",
     "retainSessions",
     "compactionAware",
@@ -173,6 +204,16 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
         : {},
     recallToolBudget: text("recallToolBudget") || "mid",
     recallToolMaxTokens: finite(raw.recallToolMaxTokens, 0),
+    recallChannelsConfigured: raw.recallChannelsConfigured === true,
+    syncRecallDepth: channelDepth(text("syncRecallDepth")),
+    syncRecallMaxTokens: finite(raw.syncRecallMaxTokens, 0),
+    backgroundPromptDepth: channelDepth(text("backgroundPromptDepth")),
+    backgroundPromptMaxTokens: finite(raw.backgroundPromptMaxTokens, 0),
+    backgroundAssistantDepth: channelDepth(text("backgroundAssistantDepth")),
+    backgroundAssistantMaxTokens: finite(raw.backgroundAssistantMaxTokens, 0),
+    ...(Array.isArray(raw.supersededRecallKeys)
+      ? { supersededRecallKeys: raw.supersededRecallKeys.filter((key): key is string => typeof key === "string") }
+      : {}),
     retainSessions: bool("retainSessions"),
     compactionAware: bool("compactionAware"),
     autoSeed: bool("autoSeed"),

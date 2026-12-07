@@ -154,7 +154,10 @@ every session of that profile.
 | First prompt receives | A reflect synthesis | `reflect`, `pages`, `recall` or `nothing`. |
 | Retrieval on every turn (`autoInjectEveryTurn`) | off | Repeats `pages` or raw `recall` for each user turn; `reflect` and `none` ignore it. The saved value survives changing modes. |
 | Automatic retrieval timeout (`injectTimeoutMs`) | 7000 ms | Deadline for automatic retrieval, including a background request. Reflect synthesis has its own budgets below. |
-| Recall in the background | off | With `recall`, replaces the synchronous request; it is not fast + deep. A ready result can only be appended to a later natural step of the same turn. One-step turns may receive no memory from it. |
+| Recall in the background | off | With `recall`, the legacy shortcut for the prompt channel. Explicit channel depths below are independent of it and supersede it. A ready result can only be appended to a later natural step of the same turn. |
+| Synchronous recall depth / cap | low / 2000 | Channel A: the retrieval awaited before a step's first model call. `off` leaves the step to the background channels. |
+| Background prompt depth / cap | off / 2000 | Channel B: the same user prompt asked without holding the step, delivered later in the turn. Runs alongside A. |
+| Background assistant depth / cap | off / 2000 | Channel C: committed intermediate tool-call text of the same turn. Shares one flight per session with B; both are skipped, never queued, when the host's four transports are busy. |
 | Write sessions back | on | Store each completed exchange. |
 | Survive context compaction | on | Keep what compaction removes recoverable. |
 | Retain code changes | off | One code-grounded fact per turn that changed files. |
@@ -172,6 +175,43 @@ above `~/.hindsight/coding-agent.json` — but only from its **first save**. Unt
 once, it projects *nothing*: a hand-configured shared file stays in force untouched. After the first
 save, a text field left blank is *omitted* rather than written as empty, so the file still supplies
 endpoints, tokens and bank ids the page does not name.
+
+**Three independent recall channels.** Three paths can deliver memory, and each has its own depth
+(`off|low|mid|high`) and cap. Setting one never changes another:
+
+| Key | Default | Channel |
+|---|---|---|
+| `syncRecallDepth` / `syncRecallMaxTokens` (`HINDSIGHT_SYNC_RECALL_DEPTH`, `HINDSIGHT_SYNC_RECALL_MAX_TOKENS`) | inherit `recallOptions.budget` / `max_tokens` | A — awaited before the step's first model call, and the reflect fallback's retrieval. |
+| `backgroundPromptDepth` / `backgroundPromptMaxTokens` | inherit `backgroundRecall` | B — the same user prompt, asked without holding the step. |
+| `backgroundAssistantDepth` / `backgroundAssistantMaxTokens` | inherit `backgroundRecall` + `backgroundRecallFromAssistant` | C — committed intermediate tool-call text of the same turn. |
+
+A cap of `0` omits `max_tokens` entirely, so the server's own default applies; an absent cap
+inherits the automatic one. **With none of the six keys present, the settings and the default
+topology are unchanged from 0.3.1** — the depth and cap come from `recallOptions`, and the two
+background booleans decide B/C, including the old "C substitutes B" scheduling. The shared
+scheduling rules below (one physical request per session, skip at the host bound, cancellation on
+abort/`turn/end`, A/B/C dedup) apply to that legacy mode too, so its timing under overlap is not the
+old one. A key that is present overrides only its own
+channel, so adopting one cannot silently disable the rest; the first channel key also makes A run
+alongside B instead of B substituting it. A legacy whole-page settings document never claims these
+keys, and a `banks.<id>`/`paths` section may set them. An explicit `off` is a choice and is preserved (not treated as absent); all three off is
+the explicit "no automatic memory", and `autoInject: "none"` keeps its old meaning. The settings
+page keeps the legacy values visible and marks them superseded once an explicit channel decides.
+
+B and C share **one physical request per session** (B first) and a host-wide bound of four
+transports; a request that arrives at that bound is skipped, never queued — including one for a
+session whose own flight is still landing. Below the bound, aborting a request does not settle its
+socket, so a newer one (a steered prompt, or the next turn's B behind a cancelled C) waits for the
+slot and then runs — it never opens a second socket for the session. A session that is closed and
+reopened under the same persistent id waits the same way. C keeps at most two unread
+results and coalesces to the newest committed text. A result is delivered only on a later natural
+step of the turn that asked — there is no extra inference and no turn-stopping wait. Stale
+turn/step/signal coordinates are refused, and the host's step signal or a `turn/end` event cancels
+B. Facts delivered to one session-turn are deduplicated across A/B/C by trimmed,
+whitespace-collapsed, NFC-normalized text; an answer that is entirely duplicate is reported
+`skipped`/`duplicate` instead of being injected again. A is filtered fact by fact, so a steer inside
+one turn keeps the new facts and drops only what that turn already read — and an all-duplicate
+answer still leaves the knowledge-page preamble it arrived with.
 
 **Experimental DSH assistant-text recall (opt in).** In the shared config, set
 `{"harnesses":{"dsh":{"autoInject":"recall","backgroundRecall":true,"backgroundRecallFromAssistant":true}}}`

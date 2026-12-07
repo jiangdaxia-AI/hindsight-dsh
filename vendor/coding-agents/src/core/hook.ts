@@ -105,6 +105,16 @@ export interface HookOutput {
    *  SessionStart preamble from this too, so a turn can no longer be told both "no pages yet" and
    *  a list of pages in the same context. Empty also signals a bank the engine never built. */
   pages: PageRef[];
+  /** The recall facts the body was rendered from, when the source returns facts (channel A). */
+  facts?: string[];
+  /**
+   * The rendered MEMORY block ALONE — exactly the block `facts` were rendered from, excluding the
+   * knowledge preamble and roster that `context` joins around it. Present whenever this step has
+   * memory; a caller that dedupes facts filters this fragment, never the whole `context`.
+   */
+  recall?: string;
+  /** This step was a cold-bank deferral — see `AutoInjectDelivery.deferred`. */
+  deferred?: boolean;
 }
 
 /**
@@ -190,7 +200,11 @@ export async function buildStepOutput(args: {
   // source answered. No cadence re-injection: replaying the turn-1 synthesis at arbitrary later
   // turns reads as random noise once the session drifts, and the agent holds hindsight_reflect for
   // a FRESH pass if compaction or drift makes it need memory again.
-  if (delivery.body) blocks.push(buildSystemInjection(delivery.body));
+  //
+  // Rendered ONCE and returned as `recall` as well: it is the memory block, not the joined
+  // `context`, so a caller can remove/replace duplicate facts without taking the roster with them.
+  const recall = delivery.body ? buildSystemInjection(delivery.body) : undefined;
+  if (recall) blocks.push(recall);
   // Knowledge pages are NOT auto-injected: the agent pulls them through
   // hindsight_search_knowledge_pages when a question warrants it — an unprompted injection on
   // every turn (even a plain "yes") read as phantom research. The roster below keeps the tool
@@ -243,7 +257,14 @@ export async function buildStepOutput(args: {
     notice = `${brandWord()} · no memory this turn — see ${diagFilePath()}`;
   }
 
-  return { context: kept.length ? kept.join("\n\n") : undefined, notice, pages };
+  return {
+    context: kept.length ? kept.join("\n\n") : undefined,
+    notice,
+    pages,
+    ...(recall ? { recall } : {}),
+    ...(delivery.facts ? { facts: delivery.facts } : {}),
+    ...(delivery.deferred === true ? { deferred: true } : {}),
+  };
 }
 
 /** Run one hook invocation: stdin event in, (maybe) an injection object on stdout. */
@@ -305,6 +326,7 @@ export async function runHook(
     observationScopes: cfg.observationScopes,
     pageSearchLimit: cfg.pageSearchLimit,
     recallOptions: cfg.recallOptions,
+    recallOmit: cfg.recallOmit,
   });
   const cacheFile = sessionCacheFile(spec.harness, sessionId || "no-session");
 

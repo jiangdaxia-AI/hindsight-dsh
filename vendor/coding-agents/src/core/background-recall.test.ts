@@ -88,11 +88,15 @@ describe("a newer human prompt replaces the pending request", () => {
     const first = transport.calls[0]!;
     recall.start({ sessionId: "s", turn: 5, step: 3, query: "second", execute: transport.execute });
     expect(first.signal.aborted).toBe(true);
-    expect(transport.calls).toHaveLength(2);
-    // The aborted generation resolving late must not resurrect itself.
+    // ONE physical flight per session: an abort does not settle a transport, so the newest request
+    // waits for the slot instead of racing a second socket.
+    expect(transport.calls).toHaveLength(1);
+    // The aborted generation resolving late must not resurrect itself, and freeing the slot starts
+    // the coalesced newest request.
     first.resolve(["stale"]);
     await Promise.resolve();
     await Promise.resolve();
+    expect(transport.calls).toHaveLength(2);
     expect(recall.status("s")?.state).toBe("pending");
     transport.calls[1]!.resolve(["fresh"]);
     await Promise.resolve();
@@ -259,4 +263,53 @@ describe("the configured cadence", () => {
     recall.start({ sessionId: "failed", turn: 3, step: 1, query: "q", execute: failing.execute });
     expect(failing.calls).toHaveLength(2);
   });
+});
+
+/**
+ * R2: a newer request REFUSED at the host bound must also invalidate the same session's OLDER
+ * queued request. Otherwise the pool refuses the latest steering, then the superseded middle
+ * prompt starts when the live flight settles — overwriting the terminal `skipped/saturated`
+ * status and sending a body the user already moved past.
+ */
+describe("R2: a saturated refusal supersedes the same id's queued request", () => {
+  const settle = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+
+  it.each([
+    { maxActive: 2, occupiers: 1 },
+    { maxActive: 4, occupiers: 3 },
+  ])(
+    "bound $maxActive: the queued middle never runs after the latest is refused",
+    async ({ maxActive, occupiers }) => {
+      const transport = manualTransport();
+      const recall = new BackgroundRecall({ maxActive });
+      recall.start({ sessionId: "s", turn: 1, step: 1, query: "old", execute: transport.execute });
+      recall.start({ sessionId: "s", turn: 1, step: 2, query: "queued-middle", execute: transport.execute });
+      for (let i = 0; i < occupiers; i += 1) {
+        recall.start({
+          sessionId: `occupier-${i}`,
+          turn: 1,
+          step: 1,
+          query: `occupier-${i}`,
+          execute: transport.execute,
+        });
+      }
+      // old + occupiers exactly fill the pool; this newest request is refused, never queued.
+      recall.start({ sessionId: "s", turn: 1, step: 3, query: "latest-refused", execute: transport.execute });
+      expect(recall.status("s")).toMatchObject({ state: "skipped", reason: "saturated" });
+
+      transport.calls[0]!.resolve([]);
+      await settle();
+      // `queued-middle` was invalidated by the newer refusal; only the live flights ever ran.
+      expect(transport.calls.map((call) => call.query)).toEqual([
+        "old",
+        ...Array.from({ length: occupiers }, (_, i) => `occupier-${i}`),
+      ]);
+      expect(recall.status("s")).toMatchObject({ state: "skipped", reason: "saturated", turn: 1, step: 3 });
+
+      for (const call of transport.calls) call.resolve([]);
+      await settle();
+    }
+  );
 });

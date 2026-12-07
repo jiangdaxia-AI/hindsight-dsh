@@ -52,6 +52,7 @@ import {
 
 import {
   RECALL_BUDGETS,
+  RECALL_CHANNEL_DEPTHS,
   RECALL_TYPE_COMBOS,
   SECRET_FIELD,
   appliedChoice,
@@ -69,7 +70,10 @@ type ValueFieldName =
   | "bankIdTemplate"
   | "injectTimeoutMs"
   | "autoRecallMaxTokens"
-  | "recallToolMaxTokens";
+  | "recallToolMaxTokens"
+  | "syncRecallMaxTokens"
+  | "backgroundPromptMaxTokens"
+  | "backgroundAssistantMaxTokens";
 
 /** The page's copy reader, which substitutes `{name}` placeholders. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -1095,6 +1099,9 @@ function StatusCard({
     return <EffectiveRow field={field} label={t(field)} origin={origin}
       value={unknown ? t("unknownValue") : value + (applies ? "" : ` · ${t("effectiveNotApplicable")}`)} />;
   };
+  /** A legacy value that is preserved but no longer decides a channel, said in place. */
+  const marker = (field: string, value: string): string =>
+    (eff.supersededRecallKeys ?? []).includes(field) ? `${value} · ${t("superseded")}` : value;
   const toggle = (on: boolean) => t(on ? "switchOn" : "switchOff");
   const dot = eff.enabled ? "done" : "warning";
   const endpoint = eff.serverMode === "daemon" ? `127.0.0.1:${eff.apiPort}` : eff.apiUrl;
@@ -1124,11 +1131,29 @@ function StatusCard({
         {row("enabled", toggle(eff.enabled))}
         {row("autoInject", t(`autoInject.${eff.autoInject}`))}
         {row("autoInjectEveryTurn", toggle(eff.autoInjectEveryTurn), eff.enabled && ["pages", "recall"].includes(eff.autoInject))}
-        {row("backgroundRecall", toggle(eff.backgroundRecall), eff.enabled && eff.autoInject === "recall")}
+        {row("backgroundRecall", marker("backgroundRecall", toggle(eff.backgroundRecall)), eff.enabled && eff.autoInject === "recall")}
         {row("injectTimeoutMs", `${eff.injectTimeoutMs} ms`)}
         {row("autoRecallTypes", t(`recallTypes.${eff.autoRecallTypes}`))}
-        {row("autoRecallBudget", t(`recallBudget.${eff.autoRecallBudget}`))}
-        {row("autoRecallMaxTokens", String(eff.autoRecallMaxTokens))}
+        {row("autoRecallBudget", marker("autoRecallBudget", t(`recallBudget.${eff.autoRecallBudget}`)))}
+        {row("autoRecallMaxTokens", marker("autoRecallMaxTokens", String(eff.autoRecallMaxTokens)))}
+        {row(
+          "syncRecallDepth",
+          eff.syncRecallDepth ? t(`channelDepth.${eff.syncRecallDepth}`) : t("unknownValue"),
+          eff.enabled && eff.autoInject !== "none"
+        )}
+        {row("syncRecallMaxTokens", String(eff.syncRecallMaxTokens), eff.enabled && eff.autoInject !== "none")}
+        {row(
+          "backgroundPromptDepth",
+          eff.backgroundPromptDepth ? t(`channelDepth.${eff.backgroundPromptDepth}`) : t("unknownValue"),
+          eff.enabled && eff.autoInject !== "none"
+        )}
+        {row("backgroundPromptMaxTokens", String(eff.backgroundPromptMaxTokens), eff.enabled && eff.autoInject !== "none")}
+        {row(
+          "backgroundAssistantDepth",
+          eff.backgroundAssistantDepth ? t(`channelDepth.${eff.backgroundAssistantDepth}`) : t("unknownValue"),
+          eff.enabled && eff.autoInject !== "none"
+        )}
+        {row("backgroundAssistantMaxTokens", String(eff.backgroundAssistantMaxTokens), eff.enabled && eff.autoInject !== "none")}
         {row("recallToolBudget", t(`recallBudget.${eff.recallToolBudget}`))}
         {row("recallToolMaxTokens", String(eff.recallToolMaxTokens))}
         {row("retainSessions", toggle(eff.retainSessions), eff.enabled)}
@@ -1262,6 +1287,10 @@ export function HindsightSection(props: SectionProps) {
   // the host's Settings dialog unmounts this section on every close path, so an effect here would
   // drop the guard exactly while the controller still holds the draft. See `watchDirty`.
   const disabled = !state.writable || state.saving;
+  // The channel selectors need a source to act on; `none` is still the explicit "no automatic
+  // memory", so the controls explain that instead of pretending a depth would apply.
+  const channelsApply = state.enabled && state.autoInject !== "none";
+  const superseded = state.effective?.supersededRecallKeys ?? [];
   const daemon = state.serverMode === "daemon";
   const eff = state.effective;
   const effRecord = eff as unknown as Record<string, unknown> | undefined;
@@ -1446,12 +1475,78 @@ export function HindsightSection(props: SectionProps) {
               props.resetStagedField("autoInjectEveryTurn");
             }}
           />
+          <p style={{ ...hintStyle, margin: "2px 0 10px" }}>{t("channelsIntro")}</p>
+          <SelectRow
+            t={t}
+            state={state}
+            name="sync-recall-depth"
+            id="hindsight-sync-recall-depth"
+            label={t("syncRecallDepth")}
+            hint={t(channelsApply ? "syncRecallDepthHint" : "channelsNotApplicable")}
+            value={state.syncRecallDepth}
+            options={RECALL_CHANNEL_DEPTHS}
+            optionLabel={(option) => t(`channelDepth.${option}`)}
+            disabled={disabled || !channelsApply}
+            onChange={(next) => {
+              props.stage("syncRecallDepth", next);
+            }}
+            onReset={() => {
+              props.resetStagedField("syncRecallDepth");
+            }}
+          />
+          {valueField("sync-recall-cap", "syncRecallMaxTokens", state.syncRecallMaxTokens, true)}
+          <SelectRow
+            t={t}
+            state={state}
+            name="background-prompt-depth"
+            id="hindsight-background-prompt-depth"
+            label={t("backgroundPromptDepth")}
+            hint={t(channelsApply ? "backgroundPromptDepthHint" : "channelsNotApplicable")}
+            value={state.backgroundPromptDepth}
+            options={RECALL_CHANNEL_DEPTHS}
+            optionLabel={(option) => t(`channelDepth.${option}`)}
+            disabled={disabled || !channelsApply}
+            onChange={(next) => {
+              props.stage("backgroundPromptDepth", next);
+            }}
+            onReset={() => {
+              props.resetStagedField("backgroundPromptDepth");
+            }}
+          />
+          {valueField("background-prompt-cap", "backgroundPromptMaxTokens", state.backgroundPromptMaxTokens, true)}
+          <SelectRow
+            t={t}
+            state={state}
+            name="background-assistant-depth"
+            id="hindsight-background-assistant-depth"
+            label={t("backgroundAssistantDepth")}
+            hint={t(channelsApply ? "backgroundAssistantDepthHint" : "channelsNotApplicable")}
+            value={state.backgroundAssistantDepth}
+            options={RECALL_CHANNEL_DEPTHS}
+            optionLabel={(option) => t(`channelDepth.${option}`)}
+            disabled={disabled || !channelsApply}
+            onChange={(next) => {
+              props.stage("backgroundAssistantDepth", next);
+            }}
+            onReset={() => {
+              props.resetStagedField("backgroundAssistantDepth");
+            }}
+          />
+          {valueField("background-assistant-cap", "backgroundAssistantMaxTokens", state.backgroundAssistantMaxTokens, true)}
+          {/* The 0.3.1 controls stay editable and keep their values; an explicit channel supersedes
+              them, and the hint says so rather than hiding the fact. */}
           <SwitchRow
             t={t}
             state={state}
             name="backgroundRecall"
             label={t("backgroundRecall")}
-            hint={t(state.autoInject === "recall" ? "backgroundRecallHint" : "backgroundNotApplicable")}
+            hint={t(
+              superseded.includes("backgroundRecall")
+                ? "backgroundRecallSuperseded"
+                : state.autoInject === "recall"
+                  ? "backgroundRecallHint"
+                  : "backgroundNotApplicable"
+            )}
             checked={state.backgroundRecall}
             disabled={disabled || state.autoInject !== "recall"}
             onChange={(next) => {
@@ -1483,7 +1578,9 @@ export function HindsightSection(props: SectionProps) {
             name="auto-recall-budget"
             id="hindsight-auto-recall-budget"
             label={t("autoRecallBudget")}
-            hint={t("autoRecallBudgetHint")}
+            hint={t(
+              superseded.includes("autoRecallBudget") ? "autoRecallBudgetSuperseded" : "autoRecallBudgetHint"
+            )}
             value={state.autoRecallBudget}
             options={RECALL_BUDGETS}
             optionLabel={(option) => t(`recallBudget.${option}`)}

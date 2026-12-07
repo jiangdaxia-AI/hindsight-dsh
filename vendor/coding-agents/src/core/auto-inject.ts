@@ -109,6 +109,23 @@ export interface AutoInjectDelivery {
    * goal is by definition this step's prompt.
    */
   goal?: string;
+  /**
+   * The individual facts the body was rendered from, when the source returns facts (the raw recall
+   * channels). The caller uses them for cross-channel dedup: the same fact recalled by A and then B
+   * is one fact the model should read once. Absent for prose (a synthesis) and for page hits, which
+   * are not facts.
+   */
+  facts?: string[];
+  /**
+   * This step was a cold-bank deferral: the first synthesis was deliberately not attempted because
+   * the bank is new and the tool-guide preamble goes first.
+   *
+   * Reported as a value rather than only a diag line because the caller may already have started
+   * work for this step — dsh fires its background prompt recall BEFORE this awaited call, so it
+   * cancels that request when the step turns out to be a deferral. Without the field the cancel
+   * could only be inferred from `source: "none"`, which every ordinary empty step also reports.
+   */
+  deferred?: boolean;
 }
 
 /**
@@ -145,6 +162,12 @@ export function boundRecallQuery(prompt: string): string {
   return prompt.slice(0, end);
 }
 
+/** One retrieval answer: the rendered body, plus the facts it was rendered from when it has any. */
+interface Retrieval {
+  body: string;
+  facts?: string[];
+}
+
 /** Knowledge-page search for the prompt, formatted for injection. `null` = it ran and nothing
  *  matched (an answer); `undefined` = it FAILED (recorded as `${event}_failed`) and is worth
  *  retrying. The two used to be one value, which cached a transient failure as "this session has no
@@ -156,13 +179,13 @@ async function injectPages(
   timeoutMs: number,
   event: string,
   lead?: string
-): Promise<string | null | undefined> {
+): Promise<Retrieval | null | undefined> {
   const t0 = Date.now();
   try {
     // The search query rides in a GET query string; the goal's opening carries its keywords.
     const hits = await client.searchKnowledgePages(prompt.slice(0, 500), { timeoutMs });
     diag(harness, event, { ms: Date.now() - t0, count: hits.length });
-    return hits.length ? formatPageFallback(hits, lead) : null;
+    return hits.length ? { body: formatPageFallback(hits, lead) } : null;
   } catch (e) {
     diag(harness, `${event}_failed`, { ms: Date.now() - t0, error: describeError(e) });
     return undefined;
@@ -170,7 +193,7 @@ async function injectPages(
 }
 
 /** Raw recall over the bank (what it asks for is the client's `recallOptions`), formatted for
- *  injection; same contract as `injectPages`. Never throws. */
+ *  injection; same contract as `injectPages`, plus the facts for cross-channel dedup. Never throws. */
 async function injectRecall(
   harness: string,
   prompt: string,
@@ -178,12 +201,14 @@ async function injectRecall(
   timeoutMs: number,
   event: string,
   lead?: string
-): Promise<string | null | undefined> {
+): Promise<Retrieval | null | undefined> {
   const t0 = Date.now();
   try {
     const observations = await client.recallObservations(boundRecallQuery(prompt), { timeoutMs });
     diag(harness, event, { ms: Date.now() - t0, count: observations.length });
-    return observations.length ? formatRecallFallback(observations, lead) : null;
+    return observations.length
+      ? { body: formatRecallFallback(observations, lead), facts: observations }
+      : null;
   } catch (e) {
     diag(harness, `${event}_failed`, { ms: Date.now() - t0, error: describeError(e) });
     return undefined;
@@ -200,8 +225,8 @@ async function injectRecall(
  * Returns the answer to cache — a body, or `""` for "resolved with nothing to inject" — or
  * `undefined` for "unresolved, worth another attempt".
  */
-function resolveRetrieval(got: string | null | undefined, attempts: number): string | undefined {
-  if (got != null) return got;
+function resolveRetrieval(got: Retrieval | null | undefined, attempts: number): string | undefined {
+  if (got != null) return got.body;
   const budget = got === null ? RETRIEVAL_EMPTY_ATTEMPTS : SYNTHESIS_FAILED_ATTEMPTS;
   return attempts >= budget ? "" : undefined;
 }
@@ -282,6 +307,11 @@ export class AutoInject {
   ): Promise<AutoInjectDelivery> {
     const st = this.stateFor(req);
 
+    // (0) Explicit all-off is "no automatic memory": not a lower cap, and not a channel at a time.
+    // The synthesis is skipped too — a reflect is an automatic memory call, so leaving it running
+    // would contradict the one setting that says the user does not want one.
+    if (req.cfg.recallChannels.allOff) return { source: "none", failed: false };
+
     // (1) Whatever step this is, take a synthesis that no step has collected yet. This is the whole
     // delivery channel for an answer that missed its step's wait, and it is why a tool continuation
     // (prompt === undefined) must still call here: the block is NOT already in the history it sends,
@@ -303,7 +333,7 @@ export class AutoInject {
     // goes in first; the marker is consumed here, exactly once, so the NEXT turn stays eligible.
     if (this.consumeDefer(req)) {
       diag(req.harness, "reflect_deferred_new_bank", { query: prompt.slice(0, 80) });
-      return { source: "none", failed: false };
+      return { source: "none", failed: false, deferred: true };
     }
     if (st.cacheResolved && !everyTurn) return { source: "none", failed: false };
     if (req.cfg.autoInject === "none") return { source: "none", failed: false };
@@ -325,17 +355,19 @@ export class AutoInject {
           session: req.sessionId,
           source: req.cfg.autoInject,
           answered: got != null,
-          chars: got?.length ?? 0,
+          chars: got?.body.length ?? 0,
         });
         return got
-          ? { body: got, source: "source", failed: false }
+          ? { body: got.body, source: "source", failed: false, ...(got.facts ? { facts: got.facts } : {}) }
           : { source: "none", failed: got === undefined };
       }
       st.attempts += 1;
       const got = await this.retrievalSource(req, prompt, req.cfg.autoInject);
       const answer = resolveRetrieval(got, st.attempts);
       this.record(req, st, answer);
-      if (answer) return { body: answer, source: "source", failed: false };
+      if (answer) {
+        return { body: answer, source: "source", failed: false, ...(got?.facts ? { facts: got.facts } : {}) };
+      }
       // A failed REQUEST is worth saying out loud; an empty bank is not (there is no error to report
       // and the agent has the tools to look for itself).
       return { source: "none", failed: got === undefined };
@@ -360,8 +392,8 @@ export class AutoInject {
         ? await this.reflectFallback(req, prompt)
         : undefined;
       if (got) {
-        this.record(req, st, got);
-        return { body: got, source: "fallback", failed: false };
+        this.record(req, st, got.body);
+        return { body: got.body, source: "fallback", failed: false, ...(got.facts ? { facts: got.facts } : {}) };
       }
       return { source: "none", failed: true };
     }
@@ -382,7 +414,7 @@ export class AutoInject {
     });
     const got = await this.reflectFallback(req, prompt);
     return got
-      ? { body: got, source: "fallback", failed: false }
+      ? { body: got.body, source: "fallback", failed: false, ...(got.facts ? { facts: got.facts } : {}) }
       : { source: "none", failed: false };
   }
 
@@ -577,7 +609,12 @@ export class AutoInject {
     req: AutoInjectInputs,
     prompt: string,
     mode: "pages" | "recall"
-  ): Promise<string | null | undefined> {
+  ): Promise<Retrieval | null | undefined> {
+    // A synchronous depth of `off` is a choice not to run the RAW channel. It is an empty answer,
+    // not a failure: the caller must not report "memory failed" for a channel the user disabled.
+    if (mode === "recall" && req.cfg.recallChannels.configured && req.cfg.recallChannels.sync.depth === "off") {
+      return Promise.resolve(null);
+    }
     return mode === "pages"
       ? injectPages(
           req.harness,
@@ -612,7 +649,7 @@ export class AutoInject {
   private async reflectFallback(
     req: AutoInjectInputs,
     prompt: string
-  ): Promise<string | null | undefined> {
+  ): Promise<Retrieval | null | undefined> {
     const deadline = Date.now() + req.cfg.injectTimeoutMs;
     const remaining = () => Math.max(deadline - Date.now(), 1);
     return (
@@ -625,13 +662,17 @@ export class AutoInject {
       )) ??
       // Event name predates the `injectRecall` rename and is kept: it is a logged contract that
       // other tools read, so renaming it would silently break them.
-      (await injectRecall(
-        req.harness,
-        prompt,
-        req.client,
-        remaining(),
-        "reflect_fallback_observations"
-      ))
+      // A synchronous depth of `off` disables the recall half of the fallback too, and stops there
+      // rather than reaching for a channel the user turned off.
+      (req.cfg.recallChannels.configured && req.cfg.recallChannels.sync.depth === "off"
+        ? null
+        : await injectRecall(
+            req.harness,
+            prompt,
+            req.client,
+            remaining(),
+            "reflect_fallback_observations"
+          ))
     );
   }
 }

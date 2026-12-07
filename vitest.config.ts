@@ -18,5 +18,12 @@ export default defineConfig({
     // runtime this package OWNS, so its tests live beside the modules they cover.
     include: ["src/**/*.test.ts", "vendor/**/*.test.ts", "scripts/**/*.test.mjs"],
     environment: "node",
+    // The suite runs inside whatever host started it, and a DSH host exports its own settings layer
+    // through HINDSIGHT_HOST_OVERRIDES (core/config.ts) for the children it spawns. Inheriting it
+    // makes resolution depend on the developer's live configuration — one test asserting a file
+    // value went red only under a host that happened to override `recallOptions.types`. Blank means
+    // "no layer" (see `readHostOverrides`), so the suite is hermetic; a test that needs the variable
+    // sets its own value and restores it.
+    env: { HINDSIGHT_HOST_OVERRIDES: "" },
   },
 });

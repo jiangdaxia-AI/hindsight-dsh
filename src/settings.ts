@@ -25,6 +25,7 @@ import {
   parseOwnedFields,
   parseRecallOptionsBase,
   RECALL_BUDGETS,
+  RECALL_CHANNEL_DEPTHS,
   RECALL_TYPE_COMBOS,
   recallTypesOf,
   REHYDRATE_MODES,
@@ -202,6 +203,48 @@ const Config = z.object({
     .description(
       "Depth of an explicit hindsight_recall_facts call (mid by default). Independent of automatic recall: a deliberate search may go deeper than a hook can afford."
     ),
+  syncRecallDepth: enumOf(RECALL_CHANNEL_DEPTHS)
+    .default(DEFAULT_SETTINGS.syncRecallDepth)
+    .volatile()
+    .description(
+      "Depth of the synchronous recall before a step's first model call, or off to leave that step to the background channels. Independent of both background depths."
+    ),
+  syncRecallMaxTokens: z
+    .number()
+    .step(1)
+    .min(0)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .default(DEFAULT_SETTINGS.syncRecallMaxTokens)
+    .volatile()
+    .description("Cap on the synchronous channel's fact text, in tokens (0 sends no cap; the server default applies)."),
+  backgroundPromptDepth: enumOf(RECALL_CHANNEL_DEPTHS)
+    .default(DEFAULT_SETTINGS.backgroundPromptDepth)
+    .volatile()
+    .description(
+      "Depth of the background prompt channel — the same user prompt asked without holding the step, delivered on a later step of that turn. Independent of the synchronous depth."
+    ),
+  backgroundPromptMaxTokens: z
+    .number()
+    .step(1)
+    .min(0)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .default(DEFAULT_SETTINGS.backgroundPromptMaxTokens)
+    .volatile()
+    .description("Cap on the background prompt channel's fact text, in tokens (0 sends no cap)."),
+  backgroundAssistantDepth: enumOf(RECALL_CHANNEL_DEPTHS)
+    .default(DEFAULT_SETTINGS.backgroundAssistantDepth)
+    .volatile()
+    .description(
+      "Depth of the background assistant channel — committed intermediate tool-call text of the same turn, delivered on a later step. Independent of the other two."
+    ),
+  backgroundAssistantMaxTokens: z
+    .number()
+    .step(1)
+    .min(0)
+    .max(MAX_RECALL_TOOL_TOKENS)
+    .default(DEFAULT_SETTINGS.backgroundAssistantMaxTokens)
+    .volatile()
+    .description("Cap on the background assistant channel's fact text, in tokens (0 sends no cap)."),
   recallToolMaxTokens: z
     .number()
     .step(1)
@@ -384,6 +427,49 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
     value.recallToolMaxTokens <= MAX_RECALL_TOOL_TOKENS
   ) {
     raw.recallToolMaxTokens = value.recallToolMaxTokens;
+  }
+  // ── the three independent channels ───────────────────────────────────────────
+  // Each key is its own scalar on the wire (`syncRecallDepth`, …), so the group-claim machinery
+  // above is deliberately NOT reused here: naming one channel must never claim or carry another.
+  //
+  // `adopted` CANNOT claim these. That marker means "a document an OLDER build saved as a whole",
+  // and a document written before these keys existed carries their SCHEMA DEFAULTS — the Loader
+  // fills every default in, so presence proves nothing. Projecting those defaults would switch a
+  // legacy profile into channel mode on an unrelated save: A reset to `low`, B/C off, every cap
+  // 2000, and a file that opted into a background channel silently losing it. The per-field
+  // manifest is the only honest claim, because it records what THIS build's page wrote.
+  //
+  // `off` travels as the value it is. `0` on a cap ALSO travels: the runtime reads it as "omit
+  // max_tokens", not as "not set", and dropping it would silently restore the legacy cap.
+  const channelDepths = [
+    ["syncRecallDepth", value.syncRecallDepth],
+    ["backgroundPromptDepth", value.backgroundPromptDepth],
+    ["backgroundAssistantDepth", value.backgroundAssistantDepth],
+  ] as const;
+  for (const [key, depth] of channelDepths) {
+    if (
+      owned.has(key) &&
+      typeof depth === "string" &&
+      (RECALL_CHANNEL_DEPTHS as readonly string[]).includes(depth)
+    ) {
+      raw[key] = depth as DshSettings[typeof key];
+    }
+  }
+  const channelCaps = [
+    ["syncRecallMaxTokens", value.syncRecallMaxTokens],
+    ["backgroundPromptMaxTokens", value.backgroundPromptMaxTokens],
+    ["backgroundAssistantMaxTokens", value.backgroundAssistantMaxTokens],
+  ] as const;
+  for (const [key, cap] of channelCaps) {
+    if (
+      owned.has(key) &&
+      typeof cap === "number" &&
+      Number.isInteger(cap) &&
+      cap >= 0 &&
+      cap <= MAX_RECALL_TOOL_TOKENS
+    ) {
+      raw[key] = cap;
+    }
   }
   return raw;
 }

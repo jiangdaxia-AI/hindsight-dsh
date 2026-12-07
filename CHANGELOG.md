@@ -1,5 +1,80 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Three independent recall channels, each with its own depth and cap.** `syncRecallDepth`,
+  `backgroundPromptDepth` and `backgroundAssistantDepth` take `off|low|mid|high`, with
+  `syncRecallMaxTokens`, `backgroundPromptMaxTokens` and `backgroundAssistantMaxTokens` capping
+  each channel's fact text (`0` sends no `max_tokens`). Setting one never changes another. Channel
+  A is the awaited retrieval before a step's first model call; B asks the bank for the same user
+  prompt without holding that step; C asks about committed intermediate tool-call text of the same
+  turn. B and C share one PHYSICAL flight per session (B first): an abort does not settle a
+  transport, so a request that arrives while another is still landing is coalesced (latest wins)
+  and starts when the slot frees, never as a second socket — but only while the host pool has room.
+  At the four-transport bound EVERY request is skipped, never queued, whichever session it belongs
+  to; and a session closed and reopened under the same persistent id waits for its old transport to
+  settle before asking again. C coalesces to the latest text and keeps at most two unread results.
+  Delivery is only on a later natural step of the same turn — no extra inference and no
+  turn-stopping wait.
+- **Cross-channel fact dedup.** Facts delivered on one session-turn are deduplicated across A/B/C
+  by trimmed, whitespace-collapsed, NFC-normalized text; a wholly duplicate answer reports
+  `skipped`/`duplicate` instead of being injected again. A partially duplicate A keeps its new
+  facts and drops only the repeated ones, and the ledger records a fact only once the step's block
+  is actually delivered.
+- **Settings page: three depth selectors with their own caps**, effective values from the resolved
+  config, an explanation of when each channel applies, and the legacy `backgroundRecall` /
+  automatic depth / cap controls kept visible and marked superseded (EN and ZH).
+
+### Fixed
+
+- A `max_tokens` of 0 now survives the real client constructor: the body carries no `max_tokens`
+  at all instead of the client's default 2000 (`recallOmit`).
+- A legacy whole-page settings document (`adopted: true`) no longer claims the six new keys. It
+  carries their schema defaults, so projecting them reset A to `low`, turned B/C off and capped
+  everything at 2000 on the first unrelated save; only this build's per-field manifest claims a
+  channel key now.
+- Channel keys in a `banks.<id>` or `paths` section are applied. They resolve into
+  `recallChannels`/`recallOptions`, so the generic per-field override loop could not carry them.
+- A scoped section that REPLACES `recallOptions` now records the values it set as that scope's
+  legacy policy. It was passed the body instead of the raw envelope, so it recorded the defaults
+  `low/2000`; the next partial resolve then rebuilt every channel the scope did not name from that
+  record, and the effective view showed budgets the bank was not using.
+- A `banks.<id>`/`paths` section that sets `backgroundRecall` or `backgroundRecallFromAssistant`
+  now re-derives its channel depths from that opt-in. Only channel and `recallOptions` patches used
+  to trigger the recalculation, and it read the global booleans, so a bank could say
+  `backgroundRecall: true` and still resolve B to `off`.
+- A disposed session keeps its PHYSICAL background flight until the transport really settles, so
+  closing and reopening the same persistent session id cannot open a second socket over the first.
+- A partially duplicate channel-A answer drops only the repeated facts and keeps the new ones; a
+  wholly duplicate one no longer takes the knowledge-page preamble/roster it was joined to, and a
+  fact is marked delivered only after the block actually goes in.
+- With none of the six keys present, the background channels send the configured
+  `recallOptions` body again instead of being forced to `budget: "low"`.
+- The effective view reports the file's legacy budget/cap (not the rewritten synchronous body), and
+  marks a legacy key superseded only when no channel still inherits it.
+- A ready C result is appended beside channel A instead of replacing it, so a late synthesis that
+  AutoInject already marked delivered is not lost; A is also filtered through the per-turn ledger,
+  so a steer inside one turn does not re-inject facts that turn already carries.
+- B is cancelled by the host's step signal and by a `turn/end` event, not only by
+  `agent/turn-stopping`/disposal, so an error or cancelled turn does not hold a transport.
+- A cold-bank deferral is reported to the adapter (`AutoInjectDelivery.deferred`), so the B fired
+  before the awaited A is cancelled instead of landing on a turn that asked for no memory.
+
+### Compatibility
+
+- **A configuration that carries none of the six keys keeps 0.3.1's depths, caps and channel
+  topology**: depths and caps come from `recallOptions`, and the two background booleans decide
+  B/C. The shared scheduler rules (one physical request per session, skip at the bound,
+  abort/`turn/end` cancellation, A/B/C dedup) apply in that mode too, so only its topology — not
+  its overlap timing — is unchanged. A key that is present overrides only its own channel; an
+  explicit `off` is preserved, all three off disables automatic memory, and `autoInject: "none"`
+  keeps its meaning.
+- Any channel key also opts that configuration into independent channel scheduling: A runs
+  alongside B, and B no longer substitutes it. The background channels' own depths/caps are
+  unchanged by this; it is the same switch that makes the new keys meaningful.
+
 ## 0.3.1 — 2026-12-07
 
 ### Fixed

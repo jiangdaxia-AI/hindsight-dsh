@@ -187,6 +187,37 @@ const en = {
   autoRecallMaxTokens: "Automatic recall cap (tokens)",
   autoRecallMaxTokensHint:
     "Cap on the fact text automatic recall injects (2000 by default). 0 sends no cap and lets the server decide.",
+  autoRecallBudgetSuperseded:
+    "Superseded: the synchronous channel depth above now decides this. The value is kept on the page, but no channel reads it any more.",
+  backgroundRecallSuperseded:
+    "Superseded by the two background channel depths below. The value is kept, but it no longer turns either background channel on or off.",
+  syncRecallDepth: "Synchronous recall (before the first model step)",
+  syncRecallDepthHint:
+    "Applies to recalled memories and to the retrieval fallback after a reflect timeout. Off leaves the step to the background channels — it does not turn memory off.",
+  syncRecallMaxTokens: "Synchronous recall cap (tokens)",
+  syncRecallMaxTokensHint:
+    "Fact-text cap for the synchronous channel. 0 sends no cap and lets the server decide; blank inherits the automatic cap.",
+  backgroundPromptDepth: "Background recall of the prompt",
+  backgroundPromptDepthHint:
+    "Asks the bank for the same user prompt without holding the step, and delivers the answer on a later step of that turn. Runs beside synchronous recall, not instead of it.",
+  backgroundPromptMaxTokens: "Background prompt cap (tokens)",
+  backgroundPromptMaxTokensHint:
+    "Fact-text cap for the prompt channel. 0 sends no cap; blank inherits the automatic cap.",
+  backgroundAssistantDepth: "Background recall of assistant text",
+  backgroundAssistantDepthHint:
+    "Asks the bank about the tool-call text the model has already committed in this turn. Same one-flight-per-session budget as the prompt channel, and its answer also lands on a later step.",
+  backgroundAssistantMaxTokens: "Background assistant cap (tokens)",
+  backgroundAssistantMaxTokensHint:
+    "Fact-text cap for the assistant channel. 0 sends no cap; blank inherits the automatic cap.",
+  channelsNotApplicable:
+    "Automatic memory is off for this source, so this channel will not run. The saved value is kept.",
+  channelsIntro:
+    "Three independent paths can deliver memory: before the first model step, in the background for the same prompt, and in the background for the assistant's own tool-call text. Each has its own depth and cap; setting one never changes another. All three off turns automatic memory off.",
+  superseded: "superseded",
+  "channelDepth.off": "Off",
+  "channelDepth.low": "Low",
+  "channelDepth.mid": "Medium",
+  "channelDepth.high": "High",
   explicitRecall: "Explicit recall tool",
   explicitRecallHint:
     "How a deliberate hindsight_recall_facts call searches. Independent of the automatic knobs above: a search the model is waiting on may go deeper than a hook window allows. A per-call argument still wins.",
@@ -458,6 +489,33 @@ const zh: typeof en = {
   autoRecallBudgetHint: "自动召回的搜索深度。low 是适配钩子窗口的默认值；记忆库较大时可以调高。",
   autoRecallMaxTokens: "自动召回上限（token）",
   autoRecallMaxTokensHint: "自动召回注入的事实文本上限（默认 2000）。0 表示不设上限，交给服务端决定。",
+  autoRecallBudgetSuperseded:
+    "已被取代：上方「同步召回深度」现在决定此项。值仍保留在页面上，但已没有通道读取它。",
+  backgroundRecallSuperseded:
+    "已被下方两个后台通道深度取代。值会保留，但它不再打开或关闭任何一个后台通道。",
+  syncRecallDepth: "同步召回（模型第一步之前）",
+  syncRecallDepthHint:
+    "作用于「召回的记忆」以及 reflect 超时后的兜底检索。关闭只是把这个通道交给后台通道，并不等于关闭记忆。",
+  syncRecallMaxTokens: "同步召回上限（token）",
+  syncRecallMaxTokensHint: "同步通道的事实文本上限。0 表示不发送上限；留空则沿用自动召回上限。",
+  backgroundPromptDepth: "按提问后台召回",
+  backgroundPromptDepthHint:
+    "不阻塞当前步骤，用同一个用户提问向记忆库发起检索，并在同一轮的后续步骤投递结果。与同步召回并行，而不是替代它。",
+  backgroundPromptMaxTokens: "后台提问通道上限（token）",
+  backgroundPromptMaxTokensHint: "提问通道的事实文本上限。0 表示不发送上限；留空沿用自动召回上限。",
+  backgroundAssistantDepth: "按助手文本后台召回",
+  backgroundAssistantDepthHint:
+    "用本回合模型已经提交的工具调用文本向记忆库检索。与提问通道共用「每个会话同一时刻只有一个请求」的预算，结果同样在后续步骤投递。",
+  backgroundAssistantMaxTokens: "后台助手通道上限（token）",
+  backgroundAssistantMaxTokensHint: "助手通道的事实文本上限。0 表示不发送上限；留空沿用自动召回上限。",
+  channelsNotApplicable: "当前来源未启用自动记忆，此通道不会运行。已保存的值会保留。",
+  channelsIntro:
+    "记忆可以由三条彼此独立的路径投递：模型第一步之前、针对同一提问的后台检索、针对助手工具调用文本的后台检索。每条路径有自己的深度和上限，设置其中一条不会改变另一条。三条全部关闭即关闭自动记忆。",
+  superseded: "已被取代",
+  "channelDepth.off": "关闭",
+  "channelDepth.low": "低",
+  "channelDepth.mid": "中",
+  "channelDepth.high": "高",
   explicitRecall: "显式召回工具",
   explicitRecallHint:
     "模型主动调用 hindsight_recall_facts 时的策略。与上面的自动召回彼此独立：有人在等的搜索可以比钩子窗口允许的更深。单次调用传入的参数仍然优先。",
