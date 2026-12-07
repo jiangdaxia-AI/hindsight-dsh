@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.1 — 2026-12-07
+
+### Fixed
+
+- **The recall caps save as bounded integers, and a blank field removes the override.** `-1`, `1.5`,
+  `not a number` or `1000001` used to be saved; the page now refuses the write, names the field and
+  marks it `aria-invalid`, before any mutation. `0` stays what it always meant on the page — send no
+  cap — which is not the same fact as "the runtime will not send `max_tokens`", and the docs now say
+  so rather than making the two agree silently.
+- **A change to the planned memory target is confirmed after normalization.** A fixed bank replaced
+  by a template, or the reverse, changes what every session resolves to; the dialog now compares the
+  resolved target instead of the raw field text, and cancelling leaves the configuration untouched.
+- **A control that does not apply is disabled and explained, without clearing its saved value.** A
+  cadence set before switching the automatic source away still applies when the source returns;
+  inapplicable is not the same as unset.
+- **Deduplicated background context is reported separately from a new delivery.** A block skipped
+  because a live copy is still in the model-visible surface was reported as `injected`; it now
+  reports `duplicate`, and the every-turn cadence keeps searching.
+
+### Changed
+
+- **The effective-configuration card shows more of the profile and names where each value comes
+  from.** Provenance is read from the actual projected layer rather than inferred by comparing
+  values to defaults, a field the response did not carry reads as unknown rather than `false`, and
+  `apiUrl` is reduced to its origin so credentials in a URL never reach a page that gets pasted into
+  bug reports. The confirmation dialog's fallback target gets the same treatment.
+
+### Experimental
+
+- **`assistantRecall`: complete the recall from finished assistant text** (off by default, no
+  persisted-data or configuration change). With it on, a completed assistant message carrying a tool
+  call is the text a later natural step recalls against, read in order: up to two unread results per
+  session, one active search, only the latest waiting text, and a new search waits while both result
+  slots are full. Results are injected only on a later natural step of the **same** turn; ending the
+  turn or disposing the agent discards unread and pending work, and no extra model step is added.
+  Still an experiment, not a contract: it was not re-verified against a real DSH loop after its own
+  follow-up, and the synchronous path remains the default.
+
 ## 0.3.0 — 2026-12-04
 
 ### Added
