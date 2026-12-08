@@ -629,19 +629,33 @@ export function apply(ctx: HostContext, config?: unknown): void {
      * when it has adopted one — so the answer is what a session started now would use, not what the
      * settings document happens to store. Read at call time: a save a second ago is in force.
      */
-    const configViewDeps = (): ConfigViewDeps => ({
-      adopted: () => readSettings(config).adopted === true,
-      cfg: () => loadConfig({ harness: HARNESS, overrides: toRuntimeConfig(readSettings(config)) }),
-      targetFallback: () => {
-        const fallback = loadConfig({ harness: HARNESS, overrides: {} });
-        let apiUrl = "";
-        try { apiUrl = new URL(fallback.apiUrl).origin; } catch { /* do not expose malformed URLs */ }
-        return { apiUrl, bankId: fallback.bankId ?? "", bankIdTemplate: fallback.bankIdTemplate ?? "",
-          dynamicBankId: fallback.dynamicBankId };
-      },
-      pageFields: (resolved) => pageFieldsOf(toRuntimeConfig(readSettings(config)))
-        .filter((key) => key !== "apiUrl" || resolved.serverMode !== "daemon"),
-    });
+    const configViewDeps = (): ConfigViewDeps => {
+      /**
+       * Resolved ONCE per request: the card and its scope must describe the SAME context, and that
+       * context is this process's directory — the one the library card and every session resolve
+       * (`resolveHostMemory` = loadConfig + deriveBankId + applyBankConfig). A bare `loadConfig`
+       * here answered with the global file, so a `banks.<id>`/`paths` section that moves the
+       * endpoint or switches memory off was invisible to the card that claims to show the
+       * configuration IN FORCE.
+       */
+      let resolved: ReturnType<typeof resolveHostMemory> | undefined;
+      const memory = (): ReturnType<typeof resolveHostMemory> =>
+        (resolved ??= resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config))));
+      return {
+        adopted: () => readSettings(config).adopted === true,
+        cfg: () => memory().cfg,
+        scope: () => ({ bankId: memory().bankId, directory: process.cwd() }),
+        targetFallback: () => {
+          const fallback = loadConfig({ harness: HARNESS, overrides: {} });
+          let apiUrl = "";
+          try { apiUrl = new URL(fallback.apiUrl).origin; } catch { /* do not expose malformed URLs */ }
+          return { apiUrl, bankId: fallback.bankId ?? "", bankIdTemplate: fallback.bankIdTemplate ?? "",
+            dynamicBankId: fallback.dynamicBankId };
+        },
+        pageFields: (resolvedCfg) => pageFieldsOf(toRuntimeConfig(readSettings(config)))
+          .filter((key) => key !== "apiUrl" || resolvedCfg.serverMode !== "daemon"),
+      };
+    };
 
     // WHERE THE PAGE ASKS ABOUT ITS LIBRARIES. The settings document carries CONFIGURATION and this
     // is not configuration: a refresh would have to write a bank list into the profile's own config
