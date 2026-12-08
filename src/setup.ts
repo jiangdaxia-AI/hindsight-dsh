@@ -103,6 +103,25 @@ function modelKey(model: { provider?: string; model?: string } | undefined): str
 }
 
 /**
+ * The endpoint part of a model's identity, stripped of everything that must not be persisted.
+ *
+ * A gateway's route lives in the path, so the path is kept; credentials (`user:pass@`), the query
+ * string and the fragment are dropped, so nothing secret can reach the settings document. An
+ * unparseable or non-HTTP value yields `undefined` and the comparison falls back to provider/model.
+ */
+function endpointIdentity(baseUrl: string | undefined): string | undefined {
+  const raw = baseUrl?.trim();
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Whether a RUNNING service must be restarted to use `model`.
  *
  * The daemon takes its model from the environment at startup, and the starter only starts when the
@@ -112,11 +131,17 @@ function modelKey(model: { provider?: string; model?: string } | undefined): str
  * (a daemon this plugin never started is left alone).
  */
 export function needsRestartFor(
-  applied: { provider?: string; model?: string } | undefined,
-  model: { provider?: string; model?: string }
+  applied: { provider?: string; model?: string; baseUrl?: string } | undefined,
+  model: { provider?: string; model?: string; baseUrl?: string }
 ): boolean {
   if (!applied) return false;
-  return modelKey(applied) !== modelKey(model);
+  if (modelKey(applied) !== modelKey(model)) return true;
+  // A record written before endpoints were tracked has no baseUrl: fail open, never a spurious
+  // restart. Otherwise the endpoint is part of what the running daemon was started with.
+  if (applied.baseUrl === undefined) return false;
+  const appliedEndpoint = endpointIdentity(applied.baseUrl);
+  if (appliedEndpoint === undefined) return false;
+  return appliedEndpoint !== endpointIdentity(model.baseUrl);
 }
 
 /**
@@ -356,6 +381,7 @@ export async function runSetup(deps: SetupDeps): Promise<SetupStatus> {
         step("service", true, restart ? `restarted on ${target.apiUrl}` : `started on port ${target.port}`)
       );
     }
+    const endpoint = endpointIdentity(model.baseUrl);
     return emit({
       phase: "ok",
       code: "ok",
@@ -364,6 +390,7 @@ export async function runSetup(deps: SetupDeps): Promise<SetupStatus> {
         url: target.apiUrl,
         provider: model.provider,
         ...(model.model ? { model: model.model } : {}),
+        ...(endpoint ? { baseUrl: endpoint } : {}),
         source: model.source,
       },
     });
