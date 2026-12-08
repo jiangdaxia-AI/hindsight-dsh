@@ -358,7 +358,7 @@ describe("the overview", () => {
     const text = formatOverview(await collectOverview(deps({ api })));
     expect(text).toContain("daemon NOT answering");
     expect(text).toContain("— (the server did not answer)");
-    expect(text).toContain("records   0 facts · 0 documents · 0 knowledge pages");
+    expect(text).toContain("records   — facts · — documents · — knowledge pages · last write —");
   });
 
   it("says memory is off where no bank resolved", async () => {
