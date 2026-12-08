@@ -519,9 +519,59 @@ export function apply(ctx: HostContext, config?: unknown): void {
       };
     };
 
+    /**
+     * Acknowledge a setup request this process will not run, and retire a dead run's status.
+     *
+     * `apply` adopts a nonce that is already in the document into `lastRequest`, which deliberately
+     * means it is never run on boot. But the acknowledgement contract is "clearing the request IS
+     * the acknowledgement": leaving it there saved the nonce into the profile for ever, and a
+     * `setupStatus` that still says `running` kept the page showing a run whose process is gone.
+     * Both are reconciled here, once, when the settings service arrives -- without starting anything.
+     */
+    const reconcileSetupAtBoot = (service: SettingsServiceLike | undefined): void => {
+      if (!service) return;
+      const current = readSettings(config);
+      const request = current.setupRequest?.trim() ?? "";
+      // A non-empty value equal to the one we adopted is a request a previous process never
+      // acknowledged; it is not ours to run (the no-replay test pins that).
+      if (request !== "" && request === lastRequest) {
+        void settleSettingsWrite(
+          () => service.mutate?.(NAMESPACE, [{ op: "unset", path: ["setupRequest"] }]) ?? Promise.resolve(),
+          "acknowledge stale setupRequest"
+        );
+      }
+      const saved = parseSetupStatus(current.setupStatus);
+      if (saved?.phase === "running") {
+        // No run of ours is in flight at bind, so a saved "running" is a corpse. Replace it with a
+        // terminal status the page can stop rendering as an in-progress setup.
+        void settleSettingsWrite(
+          () =>
+            service.update?.(NAMESPACE, {
+              setupStatus: serializeSetupStatus({
+                at: Date.now(),
+                phase: "failed",
+                code: "error",
+                detail: "the previous run was interrupted",
+                steps: saved.steps ?? [],
+              }),
+            }) ?? Promise.resolve(),
+          "retire interrupted setupStatus"
+        );
+      }
+    };
+
     /** Accept one page request and run the setup for it. */
     const acceptRequest = (): void => {
-      if (running) return;
+      if (running) {
+        // A click during a run is still a request, and clearing it is the acknowledgement the page
+        // expects. Do not start a second setup; without the clear, the nonce was consumed as
+        // "seen" and left in the profile.
+        void settleSettingsWrite(
+          () => settingsService?.mutate?.(NAMESPACE, [{ op: "unset", path: ["setupRequest"] }]) ?? Promise.resolve(),
+          "acknowledge busy setupRequest"
+        );
+        return;
+      }
       running = true;
       // Clearing the request IS the acknowledgement, and it keeps a nonce out of the saved profile.
       // Issued through the retrying writer: this runs inside the Host's volatile-update, whose own
@@ -538,6 +588,12 @@ export function apply(ctx: HostContext, config?: unknown): void {
         });
       });
     };
+
+    // Reconcile the document at bind. Waits for the settings service alone: acknowledging a request
+    // needs no model facts, so a composition without credentials/llm still keeps the profile honest.
+    ctx.inject?.(["settings"], (child) => {
+      reconcileSetupAtBoot(serviceOf<SettingsServiceLike>((child ?? ctx) as never, "settings"));
+    });
 
     // The settings service is optional in the same way the tools registry is: a composition without
     // it loses the page's progress reporting, not memory. `configure({auto:false})` is this plugin's
