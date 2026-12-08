@@ -69,7 +69,7 @@ const PAGE = { id: "kp-1", name: "The architecture page", snippet: "a snippet" }
 
 function makeCore(
   raw: Partial<RawConfig>,
-  opts: { reflect: () => Promise<string>; recall?: (query: string) => Promise<string[]> }
+  opts: { reflect: () => Promise<string>; recall?: (query: string) => Promise<string[]>; pages?: unknown[] }
 ) {
   seq += 1;
   // No real session can be named this, and the cache file is removed after the test: a rerun must
@@ -88,10 +88,10 @@ function makeCore(
       calls.reflect += 1;
       return opts.reflect();
     },
-    async listPages(opts?: { timeoutMs?: number }) {
+    async listPages(listOpts?: { timeoutMs?: number }) {
       calls.listPages += 1;
-      calls.pageListBudgets.push(opts?.timeoutMs);
-      return [];
+      calls.pageListBudgets.push(listOpts?.timeoutMs);
+      return { items: opts.pages ?? [] };
     },
     async searchKnowledgePages() {
       return [PAGE];
@@ -210,6 +210,38 @@ describe("stepContext", () => {
     expect(calls.recall).toBe(2); // a continuation asks nothing
     expect(continuation.context).toBeUndefined();
     expect(calls.reflect).toBe(0);
+  });
+
+  /**
+   * R3: the runtime used to report the WHOLE joined step context as `recall`. The DSH adapter
+   * filters duplicate facts out of `recall`, so that also took the knowledge-page preamble/roster
+   * with it. The producer's memory-only fragment is now the value, and it must never contain the
+   * roster that `context` joins around it.
+   */
+  it("reports the memory block alone, not the roster joined into the context", async () => {
+    const { core, sessionId } = makeCore(
+      { autoInject: "recall", autoInjectEveryTurn: true, pageRefreshEveryTurns: 1 },
+      { reflect: async () => "NEVER USED", recall: async () => ["same"], pages: [PAGE] }
+    );
+    const step = await core.stepContext(sessionId, "hello");
+    expect(step.context).toContain("<hindsight_knowledge_refresh>");
+    expect(step.recall).toBeDefined();
+    expect(step.recall).toContain("<hindsight_memory>");
+    expect(step.recall).toContain("- same");
+    expect(step.recall).not.toContain("<hindsight_knowledge_refresh>");
+    // The facts are rendered from the memory block, so they imply it.
+    expect(step.facts).toEqual(["same"]);
+  });
+
+  it("keeps a roster-only withoutMemory step free of recall and facts", async () => {
+    const { core, sessionId } = makeCore(
+      { autoInject: "recall", autoInjectEveryTurn: true, pageRefreshEveryTurns: 1 },
+      { reflect: async () => "NEVER USED", pages: [PAGE] }
+    );
+    const step = await core.stepContext(sessionId, "hello", { withoutMemory: true });
+    expect(step.context).toContain("<hindsight_knowledge_refresh>");
+    expect(step.recall).toBeUndefined();
+    expect(step.facts).toBeUndefined();
   });
 
   it("resets the cache's turn counter with the in-memory one on dispose", async () => {

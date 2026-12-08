@@ -36,6 +36,8 @@ export type ConfigView = Pick<
   | "recallOptions"
   | "recallToolBudget"
   | "recallToolMaxTokens"
+  | "recallChannels"
+  | "legacyRecall"
   | "retainSessions"
   | "compactionAware"
   | "autoSeed"
@@ -61,6 +63,54 @@ function safeConfigError(error: unknown): string {
  */
 export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): EffectiveConfig {
   const recall = recallViewOf(cfg.recallOptions ?? {});
+  // Defensive: a caller holding only the fields an older view carried (or a test's partial object)
+  // gets the legacy policy derived from `recallOptions`/`backgroundRecall`, never a throw inside a
+  // render. The real host always supplies `recallChannels` and `legacyRecall`.
+  const channels = cfg.recallChannels ?? {
+    configured: false,
+    allOff: false,
+    sync: { depth: recall.budget, maxTokens: recall.maxTokens, explicit: false, depthExplicit: false, capExplicit: false },
+    backgroundPrompt: {
+      depth: cfg.backgroundRecall === true ? ("low" as const) : ("off" as const),
+      maxTokens: recall.maxTokens,
+      explicit: false,
+      depthExplicit: false,
+      capExplicit: false,
+    },
+    backgroundAssistant: {
+      depth: "off" as const,
+      maxTokens: recall.maxTokens,
+      explicit: false,
+      depthExplicit: false,
+      capExplicit: false,
+    },
+  };
+  // The PRE-channel values the file still describes. `cfg.recallOptions` is NOT that: resolving
+  // the synchronous channel rewrites it, which is why the runtime keeps `legacyRecall` beside it.
+  const legacy = cfg.legacyRecall ?? {
+    budget: recall.budget,
+    ...(recall.maxTokens === undefined ? {} : { maxTokens: recall.maxTokens }),
+  };
+  // The legacy keys an explicit channel key has taken over. Values are still reported (the page
+  // keeps showing them); this list only says which ones no longer decide anything.
+  //
+  // PER KEY, not per channel: the legacy cap is what an unset channel still INHERITS, so it stays
+  // in force until every channel has its own cap. Marking it superseded on a sync-depth change
+  // told the page a cap was dead while three channels were still reading it.
+  const superseded: string[] = [];
+  if (channels.sync.depthExplicit) superseded.push("autoRecallBudget");
+  if (channels.sync.capExplicit && channels.backgroundPrompt.capExplicit && channels.backgroundAssistant.capExplicit) {
+    superseded.push("autoRecallMaxTokens");
+  }
+  if (channels.backgroundPrompt.depthExplicit && channels.backgroundAssistant.depthExplicit) {
+    superseded.push("backgroundRecall");
+  }
+  // What the page carries through a save: the body's non-rendered keys. The rendered three are
+  // written from the controls, and the RESOLVED budget/cap must not be copied back as if the file
+  // had chosen them.
+  const baseOptions: Record<string, unknown> = { ...(cfg.recallOptions ?? {}) };
+  delete baseOptions.budget;
+  delete baseOptions.max_tokens;
   return {
     source,
     serverMode: cfg.serverMode,
@@ -73,11 +123,19 @@ export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): Effect
     backgroundRecall: cfg.backgroundRecall === true,
     injectTimeoutMs: cfg.injectTimeoutMs,
     autoRecallTypes: recall.types,
-    autoRecallBudget: recall.budget,
-    autoRecallMaxTokens: recall.maxTokens,
-    recallOptions: recall.options,
+    autoRecallBudget: legacy.budget,
+    autoRecallMaxTokens: legacy.maxTokens ?? 0,
+    recallOptions: baseOptions,
     recallToolBudget: cfg.recallToolBudget,
     recallToolMaxTokens: cfg.recallToolMaxTokens ?? 0,
+    recallChannelsConfigured: channels.configured,
+    syncRecallDepth: channels.sync.depth,
+    syncRecallMaxTokens: channels.sync.maxTokens ?? 0,
+    backgroundPromptDepth: channels.backgroundPrompt.depth,
+    backgroundPromptMaxTokens: channels.backgroundPrompt.maxTokens ?? 0,
+    backgroundAssistantDepth: channels.backgroundAssistant.depth,
+    backgroundAssistantMaxTokens: channels.backgroundAssistant.maxTokens ?? 0,
+    supersededRecallKeys: superseded,
     retainSessions: cfg.retainSessions,
     compactionAware: cfg.compactionAware,
     autoSeed: cfg.autoSeed,

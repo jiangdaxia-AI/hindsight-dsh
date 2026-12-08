@@ -84,6 +84,20 @@ export function recallComboOf(types: unknown): RecallTypeCombo {
 export const RECALL_BUDGETS = ["low", "mid", "high"] as const;
 export type RecallBudget = (typeof RECALL_BUDGETS)[number];
 
+/**
+ * The three-channel depth scale.
+ *
+ * `off` is a member and not a missing value: turning ONE channel off is a choice, and all three off
+ * is the explicit "no automatic memory". `RECALL_BUDGETS` deliberately keeps its three members,
+ * because the explicit tool and the legacy automatic body still use it.
+ */
+export const RECALL_CHANNEL_DEPTHS = ["off", "low", "mid", "high"] as const;
+export type RecallChannelDepth = (typeof RECALL_CHANNEL_DEPTHS)[number];
+
+/** The three channels the page renders, in the order a turn reaches them. */
+export const RECALL_CHANNELS = ["sync", "backgroundPrompt", "backgroundAssistant"] as const;
+export type RecallChannel = (typeof RECALL_CHANNELS)[number];
+
 /** Engineering ceiling on the explicit cap — mirrors `MAX_RECALL_TOOL_TOKENS` in the runtime. */
 export const MAX_RECALL_TOOL_TOKENS = 1_000_000;
 /** The automatic recall defaults, mirroring `DEFAULT_RECALL_OPTIONS` in the runtime. */
@@ -241,6 +255,23 @@ export interface DshSettings {
   recallToolBudget: RecallBudget;
   /** Explicit cap in tokens — the runtime's `recallToolMaxTokens`. `0` = send none. */
   recallToolMaxTokens: number;
+  /**
+   * The SYNCHRONOUS channel's depth. Absent (never saved by this page) keeps `autoRecallBudget`.
+   *
+   * The three depths are independent by construction: each is its own settings key and its own raw
+   * config key, so no page interaction can move two at once.
+   */
+  syncRecallDepth: RecallChannelDepth;
+  /** Synchronous channel cap in tokens; `0` = send no `max_tokens` (the server default applies). */
+  syncRecallMaxTokens: number;
+  /** The background PROMPT channel's depth (the same user prompt, asked without holding the step). */
+  backgroundPromptDepth: RecallChannelDepth;
+  /** Background prompt cap in tokens; `0` = send no `max_tokens`. */
+  backgroundPromptMaxTokens: number;
+  /** The background ASSISTANT channel's depth (committed intermediate tool-call text). */
+  backgroundAssistantDepth: RecallChannelDepth;
+  /** Background assistant cap in tokens; `0` = send no `max_tokens`. */
+  backgroundAssistantMaxTokens: number;
   retainSessions: boolean;
   compactionAware: boolean;
   rehydrateMode: RehydrateMode;
@@ -284,6 +315,15 @@ export const DEFAULT_SETTINGS: DshSettings = {
   recallPolicyOwned: false,
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
+  // The channel defaults ARE 0.3.1: the synchronous recall low with the automatic 2000-token cap,
+  // and both background transports off (they were opt-in booleans). A document that never carries
+  // these keys projects none of them; these values describe what "inherit" means in the page.
+  syncRecallDepth: "low",
+  syncRecallMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
+  backgroundPromptDepth: "off",
+  backgroundPromptMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
+  backgroundAssistantDepth: "off",
+  backgroundAssistantMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
   retainSessions: true,
   compactionAware: true,
   rehydrateMode: "handle",
@@ -309,6 +349,9 @@ export const NUMBER_FIELDS = [
   "injectTimeoutMs",
   "autoRecallMaxTokens",
   "recallToolMaxTokens",
+  "syncRecallMaxTokens",
+  "backgroundPromptMaxTokens",
+  "backgroundAssistantMaxTokens",
 ] as const;
 /** Fields written through a select control, with the members they offer. */
 export const SELECT_FIELDS = {
@@ -319,6 +362,9 @@ export const SELECT_FIELDS = {
   autoRecallTypes: RECALL_TYPE_COMBOS,
   autoRecallBudget: RECALL_BUDGETS,
   recallToolBudget: RECALL_BUDGETS,
+  syncRecallDepth: RECALL_CHANNEL_DEPTHS,
+  backgroundPromptDepth: RECALL_CHANNEL_DEPTHS,
+  backgroundAssistantDepth: RECALL_CHANNEL_DEPTHS,
 } as const;
 /** Fields written through a switch. */
 export const SWITCH_FIELDS = [
@@ -333,6 +379,22 @@ export const SWITCH_FIELDS = [
 ] as const;
 /** The Hindsight bearer token, written through a secret control. */
 export const SECRET_FIELD = "apiToken";
+
+/**
+ * The six recall-channel keys, as one list.
+ *
+ * Shared because three places must agree that these are the keys an `adopted` legacy document may
+ * NOT claim: the host projection, the page's "who supplies this" check, and the controller that
+ * writes the manifest. A channel key is the page's only when the manifest names it.
+ */
+export const RECALL_CHANNEL_FIELDS = [
+  "syncRecallDepth",
+  "syncRecallMaxTokens",
+  "backgroundPromptDepth",
+  "backgroundPromptMaxTokens",
+  "backgroundAssistantDepth",
+  "backgroundAssistantMaxTokens",
+] as const;
 
 /** Serialize one offered model the way llmChoice spells it. */
 export function llmChoiceKey(choice: { route: string; model?: string }): string {
@@ -395,6 +457,12 @@ export const RUNTIME_KEYS = [
   "autoRecallMaxTokens",
   "recallToolBudget",
   "recallToolMaxTokens",
+  "syncRecallDepth",
+  "syncRecallMaxTokens",
+  "backgroundPromptDepth",
+  "backgroundPromptMaxTokens",
+  "backgroundAssistantDepth",
+  "backgroundAssistantMaxTokens",
   "retainSessions",
   "compactionAware",
   "rehydrateMode",

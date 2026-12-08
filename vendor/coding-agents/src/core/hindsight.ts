@@ -121,6 +121,10 @@ export interface ClientOpts {
   /** Recall-body overrides, merged key-by-key over `DEFAULT_RECALL_OPTIONS`. Passed through to
    *  the API as given (`types`, `max_tokens`, `budget`, …); `query` is never overridable. */
   recallOptions?: Record<string, unknown>;
+  /** Keys `recallOptions` deliberately does not carry, removed AFTER the default merge. This is
+   *  how a channel configured with `max_tokens: 0` reaches the wire with no `max_tokens` at all
+   *  instead of the default 2000 — absence in `recallOptions` alone cannot express that. */
+  recallOmit?: readonly string[];
   /** Re-read the bearer token from the LIVE config, for hosts that outlive their credential.
    *  `apiToken` alone is a construction-time snapshot: a long-lived host (dsh, Cline, Kilo, the
    *  MCP server, any persistent plugin) kept signing with it forever, so enabling auth or rotating
@@ -401,8 +405,10 @@ export class HindsightClient {
     this.pageSearchLimit = o.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT;
     // Merged once here, not per call, and copied rather than aliased: the default is a
     // module-level object, and handing every client the same reference makes one caller's
-    // mutation everyone's.
+    // mutation everyone's. `recallOmit` is applied AFTER the merge because "this key is absent"
+    // cannot override a default that carries it — a channel cap of 0 must not become 2000.
     this.recallOptions = { ...DEFAULT_RECALL_OPTIONS, ...o.recallOptions };
+    for (const key of o.recallOmit ?? []) delete this.recallOptions[key];
     this.rateLimitPatienceMs = o.rateLimitPatienceMs ?? 0;
   }
 

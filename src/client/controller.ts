@@ -32,6 +32,7 @@ import {
   llmChoiceKey,
   parseLlmChoice,
   recallOptionsBaseOf,
+  RECALL_CHANNEL_FIELDS,
   serializeOwnedFields,
 } from "../fields";
 import {
@@ -119,6 +120,13 @@ export interface CardState extends FormShell {
   /** Explicit `hindsight_recall_facts` policy — independent of the automatic knobs above. */
   recallToolBudget: string;
   recallToolMaxTokens: FieldState;
+  /** The three independent automatic channels: their depths and their own caps. */
+  syncRecallDepth: string;
+  syncRecallMaxTokens: FieldState;
+  backgroundPromptDepth: string;
+  backgroundPromptMaxTokens: FieldState;
+  backgroundAssistantDepth: string;
+  backgroundAssistantMaxTokens: FieldState;
   /**
    * The configuration memory is ACTUALLY using, read from the host's resolved config.
    *
@@ -253,6 +261,9 @@ const STAGED_FIELDS = [
   "autoRecallTypes",
   "autoRecallBudget",
   "recallToolBudget",
+  "syncRecallDepth",
+  "backgroundPromptDepth",
+  "backgroundAssistantDepth",
   "rehydrateMode",
   "logLevel",
   "llmChoice",
@@ -285,6 +296,9 @@ const FORM_FIELDS = [
   "injectTimeoutMs",
   "autoRecallMaxTokens",
   "recallToolMaxTokens",
+  "syncRecallMaxTokens",
+  "backgroundPromptMaxTokens",
+  "backgroundAssistantMaxTokens",
 ] as const;
 
 /**
@@ -415,6 +429,9 @@ export class HindsightCardController {
         settingsNumberField("injectTimeoutMs"),
         settingsNumberField("autoRecallMaxTokens"),
         settingsNumberField("recallToolMaxTokens"),
+        settingsNumberField("syncRecallMaxTokens"),
+        settingsNumberField("backgroundPromptMaxTokens"),
+        settingsNumberField("backgroundAssistantMaxTokens"),
       ],
       // The token is never read back to a browser, so it is written through its own callback rather
       // than riding the section write. A blank draft plans no write at all (see the form model's
@@ -1226,17 +1243,25 @@ export class HindsightCardController {
    * means "every field this document carries", and rewriting it here would change its meaning, so
    * the legacy document is left alone.
    *
+   * EXCEPT the six channel keys. They postdate that marker, and the validated document always
+   * carries their schema defaults, so `adopted` must not claim them (see the projection). Writing
+   * one on such a document is therefore real consent and has to be recorded in the manifest, or the
+   * value would be saved and never used.
+   *
    * @param ops - the value ops of this one write.
    * @returns the manifest op (absent when the manifest does not change) and the keys it adds.
    */
   private ownershipOp(ops: readonly SettingsOp[]): { op?: SettingsOp; added: string[] } {
     const value = this.scope.getSnapshot().value;
-    if (value?.adopted === true) return { added: [] };
+    const adopted = value?.adopted === true;
     const current: Set<string> = parseOwnedFields(value?.ownedFields);
     const next = new Set<string>(current);
     for (const op of ops) {
       const key = op.path[0];
       if (typeof key !== "string" || !isRuntimeKey(key)) continue;
+      // A legacy whole-page document keeps deciding every key it predates; only a channel key
+      // needs the explicit manifest. (An `unset` of a key the manifest never named is a no-op.)
+      if (adopted && !(RECALL_CHANNEL_FIELDS as readonly string[]).includes(key)) continue;
       if (op.op === "set") next.add(key);
       else next.delete(key);
     }
@@ -1513,9 +1538,17 @@ export class HindsightCardController {
    *
    * Two ways, mirroring the projection: the manifest names it, or the document was saved by an
    * older build that adopted the whole page (`adopted: true`).
+   *
+   * The six recall-channel keys are the exception — deliberately NOT covered by `adopted`. That
+   * marker predates them, and the validated document always carries their schema defaults, so an
+   * older whole-page document would otherwise "own" values nobody chose and the page would render
+   * (and later save) defaults over a hand-configured file.
    */
   private pageOwns(field: string): boolean {
     const value = this.scope.getSnapshot().value;
+    if ((RECALL_CHANNEL_FIELDS as readonly string[]).includes(field)) {
+      return parseOwnedFields(value?.ownedFields).has(field as (typeof RECALL_CHANNEL_FIELDS)[number]);
+    }
     return value?.adopted === true || (isRuntimeKey(field) && parseOwnedFields(value?.ownedFields).has(field));
   }
 
@@ -1575,6 +1608,14 @@ export class HindsightCardController {
       autoRecallMaxTokens: this.form.field("autoRecallMaxTokens"),
       recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
       recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
+      syncRecallDepth: String(this.effective("syncRecallDepth") ?? DEFAULT_SETTINGS.syncRecallDepth),
+      syncRecallMaxTokens: this.form.field("syncRecallMaxTokens"),
+      backgroundPromptDepth: String(this.effective("backgroundPromptDepth") ?? DEFAULT_SETTINGS.backgroundPromptDepth),
+      backgroundPromptMaxTokens: this.form.field("backgroundPromptMaxTokens"),
+      backgroundAssistantDepth: String(
+        this.effective("backgroundAssistantDepth") ?? DEFAULT_SETTINGS.backgroundAssistantDepth
+      ),
+      backgroundAssistantMaxTokens: this.form.field("backgroundAssistantMaxTokens"),
       effective: this.effectiveConfig,
       factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,
       factoryResets: [...this.factoryResets],

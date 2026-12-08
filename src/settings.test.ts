@@ -264,3 +264,75 @@ describe("recall policy in toRuntimeConfig", () => {
     expect(toRuntimeConfig({ adopted: true, retainSessions: false })).toEqual({ retainSessions: false });
   });
 });
+
+/**
+ * The three channel keys through the settings projection.
+ *
+ * Two properties, because both are ways this could go wrong silently:
+ *  - each key is projected INDEPENDENTLY: naming one channel must not carry (or claim) another;
+ *  - a document that never carried them projects NONE of them, so a 0.3.1 profile is untouched —
+ *    while an explicit `off` IS sent, because absence and "off" are different decisions.
+ */
+describe("recall channels in toRuntimeConfig", () => {
+  it("projects nothing when the six keys are absent", () => {
+    expect(toRuntimeConfig({ adopted: true, recallPolicyOwned: true, autoRecallBudget: "mid" })).toEqual({
+      recallOptions: { budget: "mid" },
+    });
+    expect(toRuntimeConfig({ ownedFields: JSON.stringify(["retainSessions"]), retainSessions: false })).toEqual({
+      retainSessions: false,
+    });
+  });
+
+  it("projects one channel without claiming the others", () => {
+    const raw = toRuntimeConfig({
+      ownedFields: JSON.stringify(["syncRecallDepth"]),
+      syncRecallDepth: "high",
+    });
+    expect(raw.syncRecallDepth).toBe("high");
+    expect("backgroundPromptDepth" in raw).toBe(false);
+    expect("backgroundAssistantDepth" in raw).toBe(false);
+    expect("recallOptions" in raw).toBe(false);
+  });
+
+  it("sends an explicit off instead of dropping it", () => {
+    const raw = toRuntimeConfig({
+      ownedFields: JSON.stringify(["syncRecallDepth", "backgroundPromptDepth"]),
+      syncRecallDepth: "off",
+      backgroundPromptDepth: "off",
+    });
+    expect(raw.syncRecallDepth).toBe("off");
+    expect(raw.backgroundPromptDepth).toBe("off");
+  });
+
+  it("projects each cap, keeping 0 as 'omit max_tokens'", () => {
+    const raw = toRuntimeConfig({
+      ownedFields: JSON.stringify(["syncRecallMaxTokens", "backgroundAssistantMaxTokens"]),
+      syncRecallMaxTokens: 0,
+      backgroundAssistantMaxTokens: 512,
+    });
+    expect(raw.syncRecallMaxTokens).toBe(0);
+    expect(raw.backgroundAssistantMaxTokens).toBe(512);
+  });
+
+  it("refuses a cap the wire cannot carry", () => {
+    for (const value of [-1, 1.5, 1_000_001, Number.NaN]) {
+      expect(
+        toRuntimeConfig({
+          ownedFields: JSON.stringify(["backgroundPromptMaxTokens"]),
+          backgroundPromptMaxTokens: value,
+        })
+      ).toEqual({});
+    }
+  });
+
+  it("keeps the legacy automatic-recall projection while the sync channel is unowned", () => {
+    const raw = toRuntimeConfig({
+      adopted: true,
+      recallPolicyOwned: true,
+      autoRecallBudget: "mid",
+      autoRecallMaxTokens: 4096,
+    });
+    expect(raw.recallOptions).toEqual({ budget: "mid", max_tokens: 4096 });
+    expect("syncRecallDepth" in raw).toBe(false);
+  });
+});
