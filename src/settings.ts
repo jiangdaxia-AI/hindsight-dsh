@@ -412,6 +412,12 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
       options.max_tokens = value.autoRecallMaxTokens;
     }
     raw.recallOptions = options;
+    // ...and the cap of 0 has to be STATED, because it is written as an ABSENT key: a sentinel 0
+    // would be a zero-token recall, which the API does not have. Absence alone is not enough —
+    // a file that never configured a cap keeps sending the default 2000 — so the page names the
+    // omission and the runtime keeps the client from merging its own 2000 back over it. Without
+    // this, "0 sends no cap" held only where a channel key happened to rewrite the body.
+    if (value.autoRecallMaxTokens === 0) raw.recallOmit = ["max_tokens"];
   }
 
   if (claimsTool("recallToolBudget") && value.recallToolBudget !== undefined) {

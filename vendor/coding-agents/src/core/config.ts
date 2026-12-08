@@ -301,6 +301,21 @@ export interface RawConfig {
    *  back empty on it: those set `{"types": ["world", "experience"]}`, or `{"types": null}` for
    *  every type. */
   recallOptions?: Record<string, unknown>;
+  /**
+   * Keys this LAYER's automatic recall body deliberately does NOT carry — the same fact the
+   * resolved `Config.recallOmit` records, stated by the layer that made the choice.
+   *
+   * WHY IT HAS TO EXIST. A cap of 0 is this plugin's "send no `max_tokens`, let the server
+   * decide" (fields.ts, README, the settings schema). It cannot travel as a value — the recall API
+   * has no zero-token request — and it must not travel as a sentinel 0 either: the settings page
+   * writes an ABSENT key for it, deliberately (see `toRuntimeConfig`). But absence on its own is
+   * ambiguous: a file that never configured a cap must still send the default 2000. Only the layer
+   * that cleared the cap can tell the two apart, and this is where it says so.
+   *
+   * Honored only for keys the resolved body actually omits: a value that IS present wins, so a
+   * stale declaration can never delete a cap the body carries.
+   */
+  recallOmit?: string[];
   /** Your own guidance for how the agent should treat memory, added AFTER the built-in tool guide
    *  (SessionStart and every refresh) and after the crediting note that comes back with
    *  `hindsight_search_knowledge_pages` results. It adds to the built-in text, never replaces it,
@@ -928,16 +943,32 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     raw.recallOptions && typeof raw.recallOptions === "object" && !Array.isArray(raw.recallOptions)
       ? { ...raw.recallOptions }
       : {};
+  // A cap of 0 is this plugin's documented "send no `max_tokens`, the server decides" (fields.ts,
+  // README, the settings schema) — and the recall API has no zero-token request, so the VALUE must
+  // not travel either. It is dropped from the body; an explicit 0 otherwise reached the wire as a
+  // literal `"max_tokens": 0`.
+  const zeroCap = baseRecallOptions.max_tokens === 0;
+  if (zeroCap) delete baseRecallOptions.max_tokens;
   const recallOptions =
     recallChannels.configured && recallChannels.sync.depth !== "off"
       ? channelRecallOptions(baseRecallOptions, recallChannels.sync)
       : baseRecallOptions;
-  // A cap of 0 means "omit max_tokens", and the client cannot express that by an ABSENT key —
-  // it merges its own default 2000 over the body. `recallOmit` is what it deletes after that merge.
-  const recallOmit =
-    recallChannels.configured && recallChannels.sync.depth !== "off" && !("max_tokens" in recallOptions)
-      ? ["max_tokens"]
-      : [];
+  // A key the body does not carry is only "no cap" when something CHOSE that: a 0 in this layer, a
+  // layer that states the omission (the settings page, whose "no cap" is an absent key and nothing
+  // else), or the synchronous channel's own cap of 0. An absent key nobody cleared is the
+  // documented default — the client's 2000 — and must keep sending it.
+  //
+  // The old condition was the channel branch alone, where the synchronous channel happened to
+  // rewrite the body. Every profile WITHOUT a channel key — every profile that predates 0.4.0 —
+  // therefore sent the client's 2000 for a cap the settings page had deliberately cleared, so the
+  // changelog's "0 survives the client constructor" held in exactly one mode.
+  const declaredOmit = Array.isArray(raw.recallOmit)
+    ? raw.recallOmit.filter((key): key is string => typeof key === "string")
+    : [];
+  const omitsCap =
+    !("max_tokens" in recallOptions) &&
+    (zeroCap || declaredOmit.includes("max_tokens") || (recallChannels.configured && recallChannels.sync.depth !== "off"));
+  const recallOmit = omitsCap ? ["max_tokens"] : [];
   return {
     serverMode,
     // Daemon mode resolves the URL HERE rather than at each call site: every entry point already
@@ -1424,6 +1455,9 @@ function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
   if (
     touched.length > 0 ||
     "recallOptions" in patch ||
+    // A layer that states an omission (the settings page's "no cap") has to re-derive the body too,
+    // or the generic copy below would carry the omission alone and leave the outer cap in place.
+    "recallOmit" in patch ||
     "backgroundRecall" in patch ||
     "backgroundRecallFromAssistant" in patch
   ) {
@@ -1456,12 +1490,14 @@ function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
     // The legacy base this bank resolves against: the patch's own automatic body when it names
     // one (a bank section REPLACES that object, as it always has), otherwise the file's pre-channel
     // values — the only place they survive, because resolving A rewrote `cfg.recallOptions`.
+    // `undefined` in the record means the file or the page DELIBERATELY cleared the cap (a raw 0),
+    // and it is carried as that 0: `legacyRecallPolicyOf` reads 0 as "no cap", while an ABSENT key
+    // means the default 2000. Omitting the key here rebuilt the section's inherited cap as 2000,
+    // which is the merge path's own version of "the cleared cap comes back" — every channel that
+    // did not name its own cap then sent it.
     const legacyOptions: Record<string, unknown> = patchOptions
       ? { ...patchOptions }
-      : {
-          budget: cfg.legacyRecall.budget,
-          ...(cfg.legacyRecall.maxTokens === undefined ? {} : { max_tokens: cfg.legacyRecall.maxTokens }),
-        };
+      : { budget: cfg.legacyRecall.budget, max_tokens: cfg.legacyRecall.maxTokens ?? 0 };
     // The two legacy booleans are part of the SAME legacy layer as the automatic body: a section may
     // switch its own background channel on (or off) and that choice is what its inherited channel
     // depths must come from. Only a boolean the patch NAMES wins; an absent one stays global.
@@ -1494,6 +1530,11 @@ function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
     const body: Record<string, unknown> = patchOptions
       ? { ...patchOptions }
       : { ...cfg.recallOptions };
+    // A cap of 0 means the same thing in a section as in the file: send none. The API has no
+    // zero-token request, so the value is dropped here exactly as `resolveConfig` drops it — a
+    // section that only re-derived a channel must not put a literal 0 on the wire.
+    const zeroCap = body.max_tokens === 0;
+    if (zeroCap) delete body.max_tokens;
     if (merged.configured) {
       delete body.budget;
       delete body.max_tokens;
@@ -1501,10 +1542,22 @@ function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
     const recallOptions =
       merged.configured && merged.sync.depth !== "off" ? channelRecallOptions(body, merged.sync) : body;
     out.recallOptions = recallOptions;
-    out.recallOmit =
-      merged.configured && merged.sync.depth !== "off" && !("max_tokens" in recallOptions)
-        ? ["max_tokens"]
-        : [];
+    // The same rule as `resolveConfig`, and it has to be stated here too: a section whose body
+    // carries no cap must not fall back to the client's default 2000 when the omission was a
+    // choice. That choice is either this section's own (`max_tokens: 0`, or a stated omission) or
+    // the outer config's, which a section that does NOT replace the body inherits — the body it
+    // inherits already lost the key, so its absence is all this merge can see.
+    const declaredOmit = Array.isArray(patch.recallOmit)
+      ? patch.recallOmit.filter((key): key is string => typeof key === "string")
+      : [];
+    const inheritedOmit = patchOptions === undefined && cfg.recallOmit.includes("max_tokens");
+    const omitsCap =
+      !("max_tokens" in recallOptions) &&
+      (zeroCap ||
+        declaredOmit.includes("max_tokens") ||
+        inheritedOmit ||
+        (merged.configured && merged.sync.depth !== "off"));
+    out.recallOmit = omitsCap ? ["max_tokens"] : [];
   }
   // The legacy key resolves into a differently-named field, so the loop above can't carry it.
   if ("autoReflect" in patch && !("autoInject" in patch)) out.autoInject = full.autoInject;
