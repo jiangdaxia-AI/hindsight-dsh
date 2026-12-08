@@ -32,6 +32,7 @@ import {
   llmChoiceKey,
   parseLlmChoice,
   recallOptionsBaseOf,
+  recallTypesExpressible,
   RECALL_CHANNEL_FIELDS,
   serializeOwnedFields,
 } from "../fields";
@@ -1185,9 +1186,17 @@ export class HindsightCardController {
     // An older build already owns these through its own marker; naming them again would be
     // redundant, and would change what a legacy document means.
     if (this.scope.getSnapshot().value?.recallPolicyOwned === true) return [];
+    // A `types` this page's closed combo list cannot spell is NOT claimed. Claiming it wrote the
+    // list's approximation over the file — `["observation","world","procedure"]` was saved back as
+    // two classes, and `["procedure"]` as `["observation"]`, a class the file never asked for. The
+    // original array therefore rides `recallOptionsBase`, and only a user who picks a combo in this
+    // save makes the control authoritative again (that save names the field itself).
+    const rawTypes = this.effectiveConfig?.recallOptions?.types;
+    const typesOpaque = rawTypes !== undefined && !recallTypesExpressible(rawTypes);
     const extra: SettingsOp[] = [];
     for (const field of RECALL_AUTO_FIELDS) {
       if (touched(field) || (field === "autoRecallMaxTokens" && this.draftEdits.get(field)?.trim() === "")) continue;
+      if (field === "autoRecallTypes" && typesOpaque) continue;
       const inForce = this.effective(field);
       if (inForce === undefined) continue;
       extra.push({ op: "set", path: [field], value: inForce });
@@ -1196,7 +1205,9 @@ export class HindsightCardController {
     extra.push({
       op: "set",
       path: ["recallOptionsBase"],
-      value: recallOptionsBaseOf(this.effectiveConfig?.recallOptions),
+      value: recallOptionsBaseOf(this.effectiveConfig?.recallOptions, {
+        claimTypes: touched("autoRecallTypes"),
+      }),
     });
     return extra;
   }
