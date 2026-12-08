@@ -336,6 +336,23 @@ export function resetDaemonLlmInstallForTest(): void {
 }
 
 /**
+ * Whether a non-zero `profile remove-env` means there was simply nothing to remove.
+ *
+ * `hindsight-embed profile remove-env <profile> <KEY>` exits 1 for a key the profile does not
+ * carry (`Error: Key '<KEY>' not found in profile '<NAME>'`) and for a profile that does not exist
+ * (`Error: Profile '<NAME>' does not exist.`). Both are the ordinary case for a pick that never
+ * wrote every one of the four keys; neither is a failure of the cleanup, so the loop continues.
+ * An exit 1 with anything else on stderr -- or nothing at all -- stays a failure.
+ */
+function isNothingToRemove(stderr: string | undefined, profile: string, name: string): boolean {
+  if (!stderr) return false;
+  return (
+    stderr.includes(`Key '${name}' not found in profile '${profile}'`) ||
+    stderr.includes(`Profile '${profile}' does not exist.`)
+  );
+}
+
+/**
  * Remove this plugin's model pins from the daemon profile's persisted `.env`.
  *
  * WHY THIS EXISTS. `installDaemonLlmEnv(undefined)` cleans the ENVIRONMENT of one process — but the
@@ -367,6 +384,14 @@ export function unpinDaemonLlmProfile(
     try {
       const result = spawnSync("uvx", [pkg, "profile", "remove-env", profile, name]);
       if (result.status !== 0) {
+        // A key the profile does not carry (or a profile that does not exist) is the ordinary
+        // "already clean" case: the plugin only ever wrote the values the resolved model had, and
+        // `remove-env` reports both as exit 1. Walking past it is what lets the remaining keys be
+        // taken back; any other non-zero -- including a bare exit 1 -- stopped the cleanup.
+        if (result.status === 1 && isNothingToRemove(result.stderr, profile, name)) {
+          log.debug(LOG_SCOPE, "profile remove-env: nothing to remove", { profile, name });
+          continue;
+        }
         log.debug(LOG_SCOPE, "profile remove-env failed", { profile, name, status: result.status });
         return false;
       }
