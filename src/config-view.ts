@@ -10,7 +10,7 @@
  * and the page's own layer for the fields the page supplies (a per-field manifest; `source` is
  * `page` only for a document an older build adopted as a whole). Nothing here mutates state.
  */
-import type { Config, RawConfig } from "../vendor/coding-agents/src/core/config";
+import { resolveConfig, type Config, type RawConfig } from "../vendor/coding-agents/src/core/config";
 import {
   DEFAULT_AUTO_RECALL,
   RUNTIME_KEYS,
@@ -116,6 +116,9 @@ export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): Effect
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
     apiUrl: publicEndpoint(cfg.apiUrl),
+    // The same resolution with NO layer naming a URL: when the two agree, the value above is only
+    // the mode's default and must not be read as an endpoint somebody chose.
+    apiUrlExplicit: (cfg.apiUrl ?? "") !== resolveConfig({ serverMode: cfg.serverMode, apiPort: cfg.apiPort }).apiUrl,
     bankId: cfg.bankId ?? "",
     bankIdTemplate: cfg.bankIdTemplate ?? "",
     autoInject: cfg.autoInject,
