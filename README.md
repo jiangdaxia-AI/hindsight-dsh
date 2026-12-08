@@ -356,13 +356,15 @@ hindsight status · /Users/me/work/api
   repo      coding-agent::api
   memory    available
   policy    recall · first prompt · types observation · budget low · cap 2000 tokens
+  channels  sync low, cap 2000 · background prompt off · background assistant off
   facts     observations 42 · world 6 · experience —
   records   documents 7 · pending 0 · last write 2026-10-14 15:01
 ```
 
 `status` is the one report that answers "is memory working HERE" rather than "what is in the bank":
-it prints the resolved automatic policy (source, cadence, fact types, depth and token cap), then one
-bounded `GET` of the current bank's counters. It never lists other banks, never accepts a bank
+it prints the resolved automatic policy (source, cadence, fact types, depth and token cap), then each
+recall channel's own depth and cap (`all off` when no channel runs), then one bounded `GET` of the
+current bank's counters. It never lists other banks, never accepts a bank
 selector, and prints a counter the server did not report as `—` — a zero it did report stays `0`. An
 opted-out directory, a disabled bank and a bank that has never been written to are three different
 lines, not one empty scoreboard. `hindsight-dsh status --json` emits the same report as data.

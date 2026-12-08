@@ -20,6 +20,7 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { CONFIG_PATH, type Config } from "../vendor/coding-agents/src/core/config";
 import { DEFAULT_RECALL_OPTIONS } from "../vendor/coding-agents/src/core/hindsight";
+import type { RecallChannelDepth } from "../vendor/coding-agents/src/core/recall-channels";
 import { diagFilePath } from "../vendor/coding-agents/src/core/diag";
 import { logFilePath, logsDir } from "../vendor/coding-agents/src/core/log";
 import { syncStatus, type StatusClient, type SyncStatus } from "../vendor/coding-agents/src/core/status";
@@ -475,6 +476,39 @@ export interface StatusPolicy {
   maxTokens: number | null | "unknown";
 }
 
+/** One delivery path's resolved depth and cap. */
+export interface StatusChannel {
+  /** `off` means this path never runs — an explicit choice, not a missing value. */
+  depth: RecallChannelDepth;
+  /** `null` = no `max_tokens` is sent at all, so the server's own default applies. */
+  maxTokens: number | null;
+}
+
+/**
+ * The three recall channels, as the runtime resolved them.
+ *
+ * WHY THIS EXISTS. Since 0.4.0 the automatic policy is not ONE body: three paths deliver memory
+ * (the awaited pre-step retrieval, the unheld background prompt, the background assistant text)
+ * and each has its own depth, which may be `off`. This report used to answer "is memory working?"
+ * from `recallOptions`/`autoInjectEveryTurn` alone, so a profile with every channel off and one
+ * with the background prompt channel on printed the BYTE-IDENTICAL policy line, and `--json` had
+ * no field that could carry `backgroundPrompt: "low"` at all. That is the one question this
+ * command exists for, so the channels travel as their own data.
+ *
+ * It is a SIBLING of `policy`, never folded into it: `policy` is the pre-channel automatic body
+ * (what A sends when no channel key is set, and what an unconfigured file still describes), and
+ * merging the two is exactly how the report started claiming a budget no channel was using.
+ */
+export interface StatusChannels {
+  /** At least one of the six channel keys was present in the resolved config. */
+  configured: boolean;
+  /** Every channel resolved to `off`: explicit "no automatic memory". */
+  allOff: boolean;
+  sync: StatusChannel;
+  backgroundPrompt: StatusChannel;
+  backgroundAssistant: StatusChannel;
+}
+
 /** `status`: what this directory's memory is configured to do, and what the current bank reports.
  *
  *  `state` is the server half only. `disabled`/`no-bank` describe a context that never asked (no
@@ -488,6 +522,8 @@ export interface MemoryStatusReport {
   endpoint: string;
   serverMode: Config["serverMode"];
   policy: StatusPolicy;
+  /** The three delivery paths; the half `policy` alone cannot describe. */
+  channels: StatusChannels;
   bank: BankStats | null;
 }
 
@@ -666,6 +702,9 @@ export async function collectStatus(deps: InspectDeps): Promise<MemoryStatusRepo
     endpoint: deps.cfg.apiUrl,
     serverMode: deps.cfg.serverMode,
     policy,
+    // Resolved beside the legacy body, never derived from it: an all-off channel set and a
+    // pre-channel profile can print the same body while behaving differently.
+    channels: statusChannelsOf(deps.cfg),
     bank: null,
   } as const;
   // BEFORE any request: the two contexts where nothing may be asked at all. `bankId` is empty for
@@ -700,8 +739,22 @@ export function statusPolicyOf(cfg: Config): StatusPolicy {
       : "unknown";
 
   const capRaw = raw.max_tokens === undefined ? fallback.max_tokens : raw.max_tokens;
+  // A cap of 0 is a CHOICE this plugin documents ("send no `max_tokens`, the server decides"), so it
+  // prints as `none`; only a value that cannot be a cap is `unknown`. The same rule the settings
+  // page's projection uses, so the two front doors cannot disagree about a deliberate 0.
+  //
+  // An ABSENT key is `none` only when the resolved config says the omission was chosen
+  // (`recallOmit` — the page's "no cap" is written as an absent key, and a channel cap of 0 arms
+  // the same list). Falling back to the runtime default there would print a 2000-token cap the
+  // automatic recall deliberately does not send, which is this report's own failure mode.
   const maxTokens =
-    typeof capRaw === "number" && Number.isInteger(capRaw) && capRaw > 0 ? capRaw : capRaw === null ? null : "unknown";
+    raw.max_tokens === undefined && cfg.recallOmit?.includes("max_tokens") === true
+      ? null
+      : typeof capRaw === "number" && Number.isInteger(capRaw) && capRaw > 0
+        ? capRaw
+        : capRaw === null || capRaw === 0
+          ? null
+          : "unknown";
 
   return {
     autoInject: cfg.autoInject,
@@ -710,6 +763,55 @@ export function statusPolicyOf(cfg: Config): StatusPolicy {
     budget,
     maxTokens,
   };
+}
+
+/** One channel's row, from a resolved policy; an absent cap is `null` (nothing is sent). */
+function statusChannelOf(policy: { depth: RecallChannelDepth; maxTokens?: number }): StatusChannel {
+  return { depth: policy.depth, maxTokens: policy.maxTokens ?? null };
+}
+
+/**
+ * The three channels of a resolved config. See {@link StatusChannels}.
+ *
+ * `resolveConfig` always supplies `recallChannels`. The fallback is here because this report is
+ * assembled in front of a network call and must never be the thing that throws: a caller holding
+ * only the pre-channel fields (an older host, a partial fixture) gets the topology those fields
+ * describe, which is exactly the 0.3.1 behaviour.
+ */
+export function statusChannelsOf(cfg: Config): StatusChannels {
+  const channels = cfg.recallChannels;
+  if (channels) {
+    return {
+      configured: channels.configured,
+      allOff: channels.allOff,
+      sync: statusChannelOf(channels.sync),
+      backgroundPrompt: statusChannelOf(channels.backgroundPrompt),
+      backgroundAssistant: statusChannelOf(channels.backgroundAssistant),
+    };
+  }
+  const raw = cfg.recallOptions ?? {};
+  const depth: RecallChannelDepth =
+    typeof raw.budget === "string" && RECALL_BUDGETS.has(raw.budget) ? (raw.budget as RecallChannelDepth) : "low";
+  const cap =
+    typeof raw.max_tokens === "number" && Number.isInteger(raw.max_tokens) && raw.max_tokens > 0 ? raw.max_tokens : null;
+  const promptOn = cfg.backgroundRecall === true;
+  const assistantOn = promptOn && cfg.backgroundRecallFromAssistant === true;
+  return {
+    configured: false,
+    allOff: false,
+    sync: { depth, maxTokens: cap },
+    // B and C REPLACE each other in the pre-channel topology: opting into the assistant text is not
+    // also opting into the prompt one, which is why C's opt-in resolves B to `off`.
+    backgroundPrompt: { depth: promptOn && !assistantOn ? "low" : "off", maxTokens: cap },
+    backgroundAssistant: { depth: assistantOn ? "low" : "off", maxTokens: cap },
+  };
+}
+
+/** One channel as a word, for the text report: depth plus cap, or the fact that it does not run. */
+function channelText(label: string, channel: StatusChannel): string {
+  return channel.depth === "off"
+    ? `${label} off`
+    : `${label} ${channel.depth}, ${channel.maxTokens === null ? "cap none" : `cap ${channel.maxTokens}`}`;
 }
 
 export function formatStatus(report: MemoryStatusReport): string {
@@ -730,11 +832,20 @@ export function formatStatus(report: MemoryStatusReport): string {
         ? "types all"
         : `types ${policy.types.join("+")}`;
   const cap = policy.maxTokens === "unknown" ? "cap unknown" : policy.maxTokens === null ? "cap none" : `cap ${policy.maxTokens} tokens`;
+  const channels = report.channels;
+  // With channel A off NOTHING is sent, so the legacy body below is the file's record rather than a
+  // policy in force: a budget printed beside "all channels off" would be the same lie this line
+  // exists to end.
+  const policyNote = channels.configured && channels.sync.depth === "off" ? " · channel A off, not sent" : "";
+  const channelsLine = channels.allOff
+    ? "  channels  all off — automatic memory off"
+    : `  channels  ${channelText("sync", channels.sync)} · ${channelText("background prompt", channels.backgroundPrompt)} · ${channelText("background assistant", channels.backgroundAssistant)}`;
   const lines = [
     `hindsight status · ${report.directory}`,
     `  repo      ${target}`,
     `  memory    ${state}`,
-    `  policy    ${policy.autoInject}${policy.everyTurn ? " · every message" : " · first prompt"} · ${types} · budget ${policy.budget} · ${cap}`,
+    `  policy    ${policy.autoInject}${policy.everyTurn ? " · every message" : " · first prompt"} · ${types} · budget ${policy.budget} · ${cap}${policyNote}`,
+    channelsLine,
   ];
   if (report.bank) {
     const count = (value: number | null) => (value === null ? "—" : String(value));
