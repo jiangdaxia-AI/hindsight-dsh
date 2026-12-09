@@ -44,6 +44,15 @@ export interface EffectiveConfig {
   enabled: boolean;
   /** Non-empty in self-hosted/cloud mode: the server a session would talk to. */
   apiUrl: string;
+  /**
+   * Whether some layer NAMED `apiUrl`, as opposed to the value being the mode's built-in default.
+   *
+   * `apiUrl` alone cannot answer this: with nothing naming one, the resolved value IS the Cloud
+   * default (or the daemon's derived URL), so a page that treats a non-empty string as "the user
+   * has an endpoint" lets a "self-hosted" save fall through to Cloud. Optional: an older host half
+   * omits it, and the page then keeps its previous behaviour.
+   */
+  apiUrlExplicit?: boolean;
   /** Empty when the bank is derived per repository. */
   bankId: string;
   bankIdTemplate: string;
@@ -184,6 +193,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     ok: true,
     ...(targetFallback && { targetFallback }),
     missing,
+    ...(typeof raw.apiUrlExplicit === "boolean" ? { apiUrlExplicit: raw.apiUrlExplicit } : {}),
     ...(Array.isArray(raw.pageFields) && { pageFields: raw.pageFields.filter((key): key is string => typeof key === "string") }),
     source: raw.source === "page" ? "page" : "file",
     serverMode: text("serverMode") || "daemon",

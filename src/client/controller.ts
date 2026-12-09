@@ -1082,9 +1082,24 @@ export class HindsightCardController {
 
     // Self-hosted with no URL would silently fall through to Cloud, which is a different server and
     // a different account. Refuse instead of saving a configuration nobody meant (G-19).
+    //
+    // The RESOLVED endpoint is not evidence of a choice: with nothing naming one it IS the mode's
+    // built-in default (the Cloud URL, or the daemon's derived one), so the old `endpoint === ""`
+    // test never fired. What counts is a URL the user typed now, one this page already saved, or a
+    // host that says some layer names one (`apiUrlExplicit`).
     const mode = String(this.effective("serverMode") ?? "");
-    const endpoint = this.form.field("apiUrl").text.trim() || String(this.inForce("apiUrl") ?? "").trim();
-    if (mode === "self-hosted" && endpoint === "") {
+    const typedUrl = this.form.field("apiUrl").text.trim();
+    const pageUrl = String(this.scope.getSnapshot().value?.apiUrl ?? "").trim();
+    const clearsPageUrl = typedUrl === "" && this.pageOwns("apiUrl");
+    const namesAnEndpoint =
+      typedUrl !== "" ||
+      (!clearsPageUrl && (pageUrl !== "" || this.effectiveConfig?.apiUrlExplicit === true));
+    // A host that ANSWERED the question blocks the save on the answer. An older host half does not
+    // carry `apiUrlExplicit`, and there the only evidence left is an empty resolved URL — the
+    // previous, weaker test. A page must not refuse a save on a guess either way.
+    const canJudgeEndpoint = typeof this.effectiveConfig?.apiUrlExplicit === "boolean";
+    const noEndpointAtAll = String(this.effectiveConfig?.apiUrl ?? "").trim() === "";
+    if (mode === "self-hosted" && !namesAnEndpoint && (canJudgeEndpoint || noEndpointAtAll)) {
       this.saveBlocked = "endpoint";
       this.publish();
       return;

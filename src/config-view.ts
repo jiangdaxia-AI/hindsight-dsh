@@ -10,7 +10,7 @@
  * and the page's own layer for the fields the page supplies (a per-field manifest; `source` is
  * `page` only for a document an older build adopted as a whole). Nothing here mutates state.
  */
-import type { Config, RawConfig } from "../vendor/coding-agents/src/core/config";
+import { resolveConfig, type Config, type RawConfig } from "../vendor/coding-agents/src/core/config";
 import {
   DEFAULT_AUTO_RECALL,
   RUNTIME_KEYS,
@@ -126,6 +126,12 @@ export function effectiveConfigOf(
     // The RESOLVED id when the caller resolved one (a `banks.<id>.bank` rename included); the raw
     // field is only what the file names, and is empty for the per-repository default.
     bankId: scope?.bankId ?? cfg.bankId ?? "",
+    // The same resolution with NO layer naming a URL: when the two agree, the value above is only
+    // the mode's default and must not be read as an endpoint somebody chose. `cfg` here is the
+    // SCOPED config (#24), so a `banks.<id>` / `paths` section that moves the endpoint counts as a
+    // layer naming one — which is what #25 wants, since that is the URL the bank's sessions use.
+    apiUrlExplicit:
+      (cfg.apiUrl ?? "") !== resolveConfig({ serverMode: cfg.serverMode, apiPort: cfg.apiPort }).apiUrl,
     bankIdTemplate: cfg.bankIdTemplate ?? "",
     autoInject: cfg.autoInject,
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
