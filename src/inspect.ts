@@ -767,7 +767,11 @@ export function statusPolicyOf(cfg: Config): StatusPolicy {
 
   return {
     autoInject: cfg.autoInject,
-    everyTurn: cfg.autoInjectEveryTurn === true,
+    // The runtime re-asks a RETRIEVAL source only; `reflect` and `none` keep their once-per-session
+    // slot whatever the saved flag says (see the gate in auto-inject.ts, and the page marks the row
+    // not applicable for them). Copying the raw flag claimed a per-message retrieval that cannot run.
+    everyTurn:
+      cfg.autoInjectEveryTurn === true && (cfg.autoInject === "pages" || cfg.autoInject === "recall"),
     types,
     budget,
     maxTokens,
