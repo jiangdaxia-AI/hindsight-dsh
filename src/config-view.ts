@@ -60,8 +60,15 @@ function safeConfigError(error: unknown): string {
  *
  * @param cfg - the config a session would actually use.
  * @param source - `page` when this plugin's saved settings are in force, `file` when they are not.
+ * @param scope - the context `cfg` was resolved FOR: the directory this process serves and the bank
+ *   it derives. Without it the card describes the global file, which is not what a session in that
+ *   directory uses whenever a `banks.<id>`/`paths` section applies.
  */
-export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): EffectiveConfig {
+export function effectiveConfigOf(
+  cfg: ConfigView,
+  source: ConfigSource,
+  scope?: { bankId?: string; directory?: string },
+): EffectiveConfig {
   const recall = recallViewOf(cfg.recallOptions ?? {});
   // Defensive: a caller holding only the fields an older view carried (or a test's partial object)
   // gets the legacy policy derived from `recallOptions`/`backgroundRecall`, never a throw inside a
@@ -116,7 +123,9 @@ export function effectiveConfigOf(cfg: ConfigView, source: ConfigSource): Effect
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
     apiUrl: publicEndpoint(cfg.apiUrl),
-    bankId: cfg.bankId ?? "",
+    // The RESOLVED id when the caller resolved one (a `banks.<id>.bank` rename included); the raw
+    // field is only what the file names, and is empty for the per-repository default.
+    bankId: scope?.bankId ?? cfg.bankId ?? "",
     bankIdTemplate: cfg.bankIdTemplate ?? "",
     autoInject: cfg.autoInject,
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
@@ -203,6 +212,8 @@ export function pageFieldsOf(raw: RawConfig): string[] {
 export interface ConfigViewDeps {
   /** The config a session started now would use. */
   cfg(): ConfigView;
+  /** The directory that config was resolved for and the bank it derived, when the caller knows. */
+  scope?(): { bankId?: string; directory?: string };
   /** Whether this plugin's own saved settings are the layer in force. */
   adopted(): boolean;
   targetFallback?(): TargetFallback;
@@ -231,7 +242,7 @@ export function handleConfigRequest(request: Request, deps: ConfigViewDeps): Res
     const cfg = deps.cfg();
     return json({
       ok: true,
-      ...effectiveConfigOf(cfg, adopted ? "page" : "file"),
+      ...effectiveConfigOf(cfg, adopted ? "page" : "file", deps.scope?.()),
       // #14: what the target would be with the page's layer removed — the confirmation dialog's
       // "before" side. #16: which keys the page's projection actually supplies. Two independent
       // answers to two different questions, both optional so an older host half can omit them.
