@@ -37,6 +37,10 @@ export interface SetupServiceFacts {
   url: string;
   provider?: string;
   model?: string;
+  /** The endpoint identity the model was reached through: `scheme://host[:port]/path` with
+   *  userinfo, query and fragment stripped. Lets a later run tell two gateways apart without ever
+   *  carrying a credential into the settings document. */
+  baseUrl?: string;
   /** Where the model came from, e.g. `dsh 当前模型` / `OPENAI_API_KEY`. Shown to the user. */
   source?: string;
 }
