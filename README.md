@@ -129,8 +129,16 @@ Open **Settings → Hindsight**. The first card sets up local memory with one bu
 3. **Service** — the detached starter is launched, and `/health` is polled until it answers.
 
 The card then reports what happened: ready, with the service URL and the model it chose; or failed,
-with the reason and a retry. A profile pointed at `self-hosted` or `cloud` shows the same card with a
-button that switches to the local service and sets it up.
+with the reason and a retry. A profile pointed at `self-hosted` or `cloud` offers **Check** for the
+configured server — it is never silently moved to the local service.
+
+The section has four views over one unsaved draft: **Overview** (the status projection, the project
+libraries, and a short snapshot of the configuration in force), **Memory** (delivery, the three
+recall channels and their caps, write-back), **Connection** (mode, endpoint, bank, the local model)
+and **Diagnostics** (manual reachability plus the technical values). Switching a view keeps the
+draft; Save is the same form footer in every view. When the host resolves all three recall channels
+to `off`, Overview and Memory say so explicitly: automatic memory will not add anything to the
+prompt, even though the first-prompt setting still reads "Recalled memories".
 
 > **Use a flash model.** Fact extraction and consolidation are frequent, short-context calls, so a
 > cheap, fast **flash-series** model is the right choice — `qwen3.8-flash`, `hy4-flash`, and the
@@ -150,7 +158,7 @@ every session of that profile.
 | API token | — | Bearer token when the server wants one. Stored in the profile config, never sent back to a browser; blank keeps the stored one. |
 | Daemon port | 9077 | The local daemon's port. A healthy server already there is adopted. |
 | uv directory | — | Where `uv`/`uvx` live, when dsh cannot find them. Blank searches the usual install locations. |
-| Provider / Base URL / Model / API key | — | The model the **local** server extracts facts with, when you would rather name it than let the one-click setup resolve it. |
+| Local service model | Follow dsh | Which of dsh's already-configured models the **local** service extracts facts with. It reuses that model's endpoint and key; there is no separate provider/base-URL/key to maintain. |
 | First prompt receives | A reflect synthesis | `reflect`, `pages`, `recall` or `nothing`. |
 | Retrieval on every turn (`autoInjectEveryTurn`) | off | Repeats `pages` or raw `recall` for each user turn; `reflect` and `none` ignore it. The saved value survives changing modes. |
 | Automatic retrieval timeout (`injectTimeoutMs`) | 7000 ms | Deadline for automatic retrieval, including a background request. Reflect synthesis has its own budgets below. |

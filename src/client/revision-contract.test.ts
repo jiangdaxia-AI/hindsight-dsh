@@ -241,6 +241,58 @@ describe("planned memory target", () => {
   });
 });
 
+describe("a cancelled move confirmation", () => {
+  it("does not fence the next edit to the cancelled draft's revision", async () => {
+    serveConfig();
+    const scope = new RevisionScope({ adopted: true, bankId: IN_FORCE.bankId });
+    const { face } = controllerFor(scope);
+    await settle();
+
+    // The whole draft is this one target change; cancelling it leaves nothing staged.
+    face.edit("bankId", "typo-bank");
+    await face.save();
+    expect(face.hooks.hindsightCard.getSnapshot().pending).toMatchObject({ field: "bankId" });
+    face.cancelPending();
+    expect(face.hooks.hindsightCard.getSnapshot().pending).toBeUndefined();
+
+    // Another writer lands before the next deliberate edit. That edit is based on the revision it
+    // was actually made against, so Save writes instead of surfacing a spurious conflict.
+    scope.revision += 1;
+    face.stage("logLevel", "debug");
+    await face.save();
+
+    expect(scope.attempts).toHaveLength(1);
+    expect(scope.attempts[0]!.expectedRevision).toBe(2);
+    expect(scope.accepted).toHaveLength(1);
+    expect(scope.value.logLevel).toBe("debug");
+    expect(face.hooks.hindsightCard.getSnapshot().saveConflict).toBeUndefined();
+  });
+
+  it("keeps a surviving draft's base revision when the confirmation is cancelled", async () => {
+    serveConfig();
+    const scope = new RevisionScope({ adopted: true, bankId: IN_FORCE.bankId });
+    const { face } = controllerFor(scope);
+    await settle();
+
+    face.stage("logLevel", "debug");
+    face.edit("bankId", "other-bank");
+    await face.save();
+    expect(face.hooks.hindsightCard.getSnapshot().pending).toMatchObject({ field: "bankId" });
+    face.cancelPending();
+
+    // The unrelated edit survives — and still carries the revision its first edit was based on.
+    const state = face.hooks.hindsightCard.getSnapshot();
+    expect(state.logLevel).toBe("debug");
+    expect(state.bankId.text).toBe(IN_FORCE.bankId);
+    await face.save();
+    expect(scope.attempts).toHaveLength(1);
+    expect(scope.attempts[0]!.expectedRevision).toBe(1);
+    expect(scope.accepted).toHaveLength(1);
+    expect(scope.value.logLevel).toBe("debug");
+    expect(scope.value.bankId).toBe(IN_FORCE.bankId);
+  });
+});
+
 describe("one Save, one mutation", () => {
   it("one save performs at most one successful mutation, and retries with a fresh revision", async () => {
     serveConfig();
@@ -255,10 +307,12 @@ describe("one Save, one mutation", () => {
     face.confirmPending();
     await face.save();
 
-    // Four things the user changed, ONE write that landed, and no attempt carrying a stale fence.
+    // Four things the user changed, ONE write that landed, and the write carries the revision the
+    // first edit was based on — the base revision, not an absent one.
     expect(scope.accepted.length).toBe(1);
     expect(scope.attempts.length).toBe(1);
-    expect(scope.attempts[0]!.expectedRevision).toBeUndefined();
+    const firstBase = scope.attempts[0]!.expectedRevision;
+    expect(firstBase).toBe(1);
     const ops = scope.accepted[0]!;
     expect(ops.filter((op) => op.op === "set").length).toBeGreaterThanOrEqual(2);
 
@@ -266,11 +320,44 @@ describe("one Save, one mutation", () => {
     card.stage("logLevel", "debug");
     await face.save();
     expect(scope.accepted.length).toBe(2);
-    // The retry is built from the SAME page state, so it cannot carry the previous revision: the
-    // controller never captures one.
-    expect(scope.attempts[1]!.expectedRevision).toBeUndefined();
+    // The next edit is based on the revision the first save produced, so the second write names
+    // that revision — a fresh one, never the stale one from before the first write.
+    expect(scope.attempts[1]!.expectedRevision).toBe(revisionAfterFirst);
     expect(scope.revision).toBe(revisionAfterFirst + 1);
     expect(scope.value.logLevel).toBe("debug");
+  });
+
+  it("keeps the draft and shows a conflict only when the document really moved", async () => {
+    serveConfig();
+    const scope = new RevisionScope({ adopted: true });
+    const { face } = controllerFor(scope);
+    await settle();
+
+    face.edit("bankIdTemplate", "custom::{gitProject}");
+    expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(true);
+    // Another writer lands a change between this page's edit and its Save. The host's revision
+    // fence refuses the write; that is the ONLY signal the page has, and it must not be silently
+    // relabeled as a generic failure.
+    scope.revision += 1;
+    await face.save();
+    const conflicted = face.hooks.hindsightCard.getSnapshot();
+    expect(conflicted.failed).toBe(true);
+    expect(conflicted.saveBlocked).toBe("conflict");
+    expect(conflicted.saveConflict?.baseRevision).toBe(1);
+    expect(conflicted.saveConflict?.currentRevision).toBe(2);
+    expect(conflicted.bankIdTemplate.text).toBe("custom::{gitProject}");
+    expect(conflicted.dirty).toBe(true);
+
+    // The review action is a read, not a write: the draft stays, consent starts empty, and the
+    // next Save builds a fresh plan against the revision that is now live.
+    face.reviewConflict();
+    const reviewed = face.hooks.hindsightCard.getSnapshot();
+    expect(reviewed.saveConflict).toBeUndefined();
+    expect(reviewed.saveBlocked).toBeUndefined();
+    expect(reviewed.bankIdTemplate.text).toBe("custom::{gitProject}");
+    await face.save();
+    expect(scope.attempts.at(-1)!.expectedRevision).toBe(2);
+    expect(scope.value.bankIdTemplate).toBe("custom::{gitProject}");
   });
 
   it("the first save does not move the daemon port or bank template", async () => {
@@ -305,6 +392,10 @@ describe("one Save, one mutation", () => {
     scope.refuseNext = true;
     await face.save();
     expect(face.hooks.hindsightCard.getSnapshot().failed).toBe(true);
+    // A refusal with no revision movement is NOT a conflict: the page says "the host did not
+    // accept this" and keeps the draft; it does not accuse another writer.
+    expect(face.hooks.hindsightCard.getSnapshot().saveConflict).toBeUndefined();
+    expect(face.hooks.hindsightCard.getSnapshot().saveBlocked).toBeUndefined();
     expect(scope.value.bankIdTemplate).toBeUndefined();
 
     await face.save();

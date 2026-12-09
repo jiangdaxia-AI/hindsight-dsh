@@ -144,6 +144,10 @@ export function effectiveConfigOf(
     recallToolBudget: cfg.recallToolBudget,
     recallToolMaxTokens: cfg.recallToolMaxTokens ?? 0,
     recallChannelsConfigured: channels.configured,
+    // The host's own answer to "does automatic memory deliver anything at all" — resolved from the
+    // channels, not from the three select values the page could see. Tri-state on the wire: absent
+    // for an older host half, never coerced to `false` there.
+    recallChannelsAllOff: channels.allOff === true,
     syncRecallDepth: channels.sync.depth,
     syncRecallMaxTokens: channels.sync.maxTokens ?? 0,
     backgroundPromptDepth: channels.backgroundPrompt.depth,

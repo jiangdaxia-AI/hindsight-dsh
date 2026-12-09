@@ -179,6 +179,8 @@ export function Button(props: {
   className?: string;
   type?: "button" | "submit" | "reset";
   disabled?: boolean;
+  /** The host modal focuses this control first when it opens the dialog. */
+  "data-modal-autofocus"?: string;
   title?: string;
   "aria-label"?: string;
   onClick?: (event: unknown) => void;

@@ -148,6 +148,10 @@ export interface CardState extends FormShell {
   rehydrateMode: string;
   logLevel: string;
   enabled: boolean;
+  /** The master switch as the configuration in force has it, ignoring the draft. */
+  enabledInForce: boolean;
+  /** True when the user staged the switch off and has not saved it yet. */
+  enabledStagedOff: boolean;
   retainSessions: boolean;
   compactionAware: boolean;
   codeFactEnabled: boolean;
@@ -205,7 +209,11 @@ export interface CardState extends FormShell {
    */
   saveNote: "saved" | "no-change" | undefined;
   /** Why Save is refusing right now: an unanswered move, or a field outside its bounds. */
-  saveBlocked: "pending" | "invalid" | "readonly" | "endpoint" | undefined;
+  saveBlocked: "pending" | "invalid" | "readonly" | "endpoint" | "stale" | "conflict" | undefined;
+  /** A confirmed revision conflict, with the comparison the user must review. */
+  saveConflict: SaveConflict | undefined;
+  /** True between an accepted save and the fresh effective read that confirms it. */
+  effectiveStale: boolean;
   /** Fields whose text is outside its schema bounds; named so the control can mark itself. */
   invalidFields: string[];
   /**
@@ -253,6 +261,30 @@ export interface PendingSwitch {
   to: string;
   /** Other target dimensions changing in the same write (display-safe). */
   also?: { field: Exclude<PendingSwitch["field"], "optInOnly">; from: string; to: string }[];
+}
+
+/** One affected field in a revision-conflict comparison: staged, typed or reset. */
+export interface SaveConflictRow {
+  field: string;
+  /** The value the page showed when the first edit was made. */
+  before: unknown;
+  /** The value the saved document holds now (the effective read is refreshed in parallel). */
+  now: unknown;
+  /** The user's unsaved value. */
+  draft: unknown;
+}
+
+/**
+ * A CONFIRMED revision mismatch — never a plain refusal.
+ *
+ * `scope.mutate` returns a boolean, so the page can only name a conflict when it also sees the
+ * document's revision move away from the one its first edit was based on. The draft is kept; the
+ * two actions are reads (re-read / discard), never a silent rebase.
+ */
+export interface SaveConflict {
+  baseRevision?: number;
+  currentRevision?: number;
+  rows: SaveConflictRow[];
 }
 
 /** Booleans and enums, whose values are plain scalars this page stages itself. */
@@ -388,11 +420,24 @@ export class HindsightCardController {
   /** What that save did — see `CardState.saveNote`. */
   private saveNote: "saved" | "no-change" | undefined;
   /** Why Save refuses right now — see `CardState.saveBlocked`. */
-  private saveBlocked: "pending" | "invalid" | "readonly" | "endpoint" | undefined;
+  private saveBlocked: "pending" | "invalid" | "readonly" | "endpoint" | "stale" | "conflict" | undefined;
   /** Fields outside their bounds, as of the last validation. */
   private invalidFields: string[] = [];
   /** How far the effective read has got; starts loading so the first frame is not an error. */
   private effectiveRead: "loading" | "ready" | "older-host" | "unreadable" | "unknown" = "loading";
+  /** True while the last accepted save has not yet been confirmed by a fresh effective read. */
+  private effectiveStale = false;
+  /**
+   * The revision the FIRST unsaved edit was based on.
+   *
+   * Captured once per draft and passed to `scope.mutate(ops, expectedRevision)`. It is what turns
+   * a refused write into a nameable conflict when (and only when) the live revision has moved on.
+   */
+  private baseRevision: number | undefined;
+  /** The value each edited field was in force at the time of its first edit, for the compare. */
+  private readonly editBase = new Map<string, unknown>();
+  /** A confirmed revision mismatch; cleared by review, discard, or a successful save. */
+  private saveConflict: SaveConflict | undefined;
   /** Whether unsaved edits were restored from an earlier page load. */
   private draftRestored = false;
   /** Whether the last save made this page the authoritative layer. */
@@ -557,6 +602,7 @@ export class HindsightCardController {
     this.effectiveFailures = 0;
     this.effectiveConfig = parsed;
     this.effectiveRead = "ready";
+    this.effectiveStale = false;
     this.publish();
   }
 
@@ -588,6 +634,7 @@ export class HindsightCardController {
    */
   resetField(field: string): void {
     if (!(FORM_FIELDS as readonly string[]).includes(field)) return;
+    this.noteEdit(field);
     const factory = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field];
     const text = typeof factory === "number" ? String(factory) : typeof factory === "string" ? factory : "";
     this.factoryResets.add(field);
@@ -613,6 +660,7 @@ export class HindsightCardController {
    */
   stage(field: string, value: unknown): void {
     if (!(STAGED_FIELDS as readonly string[]).includes(field)) return;
+    this.noteEdit(field);
     this.staged.set(field, value);
     this.factoryResets.delete(field);
     this.failed = false;
@@ -631,6 +679,7 @@ export class HindsightCardController {
    */
   resetStagedField(field: string): void {
     if (!(STAGED_FIELDS as readonly string[]).includes(field)) return;
+    this.noteEdit(field);
     const factory = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field];
     this.staged.set(field, factory);
     this.factoryResets.add(field);
@@ -641,8 +690,87 @@ export class HindsightCardController {
     this.publish();
   }
 
+  /** True while unsaved edits exist (staged, typed or reset). */
+  private draftAlive(): boolean {
+    return this.staged.size > 0 || this.draftEdits.size > 0 || this.factoryResets.size > 0;
+  }
+
   /**
-   * Remove the stored token.
+   * Remember the base revision (once per draft) and the value in force (once per field).
+    *
+    * Called by every edit path before it mutates staging. The revision is what Save passes to
+    * `scope.mutate(ops, expectedRevision)`; the per-field value is the "Before" column if the host
+    * refuses because someone else wrote the same document meanwhile.
+    */
+   private noteEdit(field: string): void {
+     if (this.baseRevision === undefined) this.baseRevision = this.scope.getSnapshot().revision;
+     if (!this.editBase.has(field)) this.editBase.set(field, this.inForce(field));
+   }
+
+   /**
+    * Review a confirmed conflict WITHOUT writing.
+    *
+    * The draft stays exactly as typed; the base revision moves to what is live now, so the next
+    * Save is an ordinary deliberate save against the document the user just re-read. Consent for a
+    * target move is cleared: if the target still changes, Save asks again.
+    */
+   reviewConflict(): void {
+     this.saveConflict = undefined;
+     this.baseRevision = this.scope.getSnapshot().revision;
+     this.confirmedTarget = undefined;
+     this.pendingTarget = undefined;
+     this.confirmedFlags.clear();
+     this.pending = undefined;
+     this.saveBlocked = undefined;
+     this.failed = false;
+     this.effectiveRequested = false;
+     this.effectiveFailures = 0;
+     if (this.effectiveTimer !== undefined) {
+       clearTimeout(this.effectiveTimer);
+       this.effectiveTimer = undefined;
+     }
+     void this.loadEffective();
+     this.publish();
+   }
+
+   /** Build the Before / Now / Draft comparison for the fields this draft touches. */
+   private buildConflict(baseRevision: number, currentRevision: number): SaveConflict {
+     const fields = new Set<string>([
+       ...this.staged.keys(),
+       ...this.draftEdits.keys(),
+       ...this.factoryResets,
+     ]);
+     const rows: SaveConflictRow[] = [];
+     for (const field of fields) {
+       if (!isRuntimeKey(field)) continue;
+       rows.push({
+         field,
+         before: this.editBase.has(field) ? this.editBase.get(field) : this.inForce(field),
+         now: this.currentSavedValue(field),
+         draft: this.draftValueOf(field),
+       });
+     }
+     return { baseRevision, currentRevision, rows };
+   }
+
+   /** The saved layer's value for one key, falling back to the last effective read. */
+   private currentSavedValue(field: string): unknown {
+     const value = this.scope.getSnapshot().value;
+     const eff = this.effectiveConfig as unknown as Record<string, unknown> | undefined;
+     if (this.pageOwns(field) && value?.[field] !== undefined) return value[field];
+     if (eff?.[field] !== undefined) return eff[field];
+     return value?.[field];
+   }
+
+   /** The value the draft would write for one key. */
+   private draftValueOf(field: string): unknown {
+     if ((FORM_FIELDS as readonly string[]).includes(field)) return this.form.field(field).text;
+     if (this.staged.has(field)) return this.staged.get(field);
+     if (this.factoryResets.has(field)) return (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[field];
+     return undefined;
+   }
+
+   /** Remove the stored token.
    *
    * An explicit action rather than an inference from a blank field: a blank secret field has always
    * meant "leave the stored one alone", and reading it as "delete" would let a stray Save wipe a
@@ -658,11 +786,13 @@ export class HindsightCardController {
       const ops: SettingsOp[] = [{ op: "unset", path: [SECRET_FIELD] }];
       const ownership = this.ownershipOp(ops);
       if (ownership.op !== undefined) ops.push(ownership.op);
-      const landed = await this.scope.mutate(ops);
+      const landed = await this.scope.mutate(ops, this.scope.getSnapshot().revision);
       if (landed) {
         this.secretConfigured.set(SECRET_FIELD, false);
         this.savedAt = Date.now();
         this.saveNote = "saved";
+        // A token removal is this page's write; a surviving draft now belongs to the new revision.
+        this.baseRevision = this.draftAlive() ? this.scope.getSnapshot().revision : undefined;
       } else {
         this.failed = true;
       }
@@ -683,6 +813,7 @@ export class HindsightCardController {
    * refuses until the confirmation is answered.
    */
   requestStage(field: "serverMode" | "bankId" | "apiUrl", value: string): void {
+    this.noteEdit(field);
     // The mode is one of this page's own controls, so the pick is staged and the select shows it.
     // The bank is a form field the user is already typing into; nothing is staged there.
     if (field === "serverMode") this.staged.set("serverMode", value);
@@ -717,13 +848,27 @@ export class HindsightCardController {
     this.pending = undefined;
     if (pending && pending.field !== "optInOnly") {
       this.staged.delete("serverMode");
-      for (const field of ["bankId", "bankIdTemplate", "apiUrl"]) this.restoreFormField(field);
+      // The reverted fields are no longer part of the draft, so their stale "Before" values must
+      // not leak into a conflict for a LATER edit of the same field.
+      this.editBase.delete("serverMode");
+      for (const field of ["bankId", "bankIdTemplate", "apiUrl"]) {
+        this.restoreFormField(field);
+        this.editBase.delete(field);
+      }
       this.confirmedTarget = undefined;
     }
     this.pendingTarget = undefined;
     if (pending?.field === "optInOnly") {
       this.staged.delete("optInOnly");
+      this.editBase.delete("optInOnly");
       this.confirmedFlags.delete("optInOnly");
+    }
+    // A cancelled confirmation must not pin the revision fence when it was the WHOLE draft: a
+    // later edit would then be fenced to a revision that is no longer live and its Save would be
+    // misreported as a conflict. A surviving draft still owns the revision of its first edit.
+    if (!this.draftAlive()) {
+      this.baseRevision = undefined;
+      this.editBase.clear();
     }
     this.saveBlocked = undefined;
     this.persistDraft();
@@ -769,6 +914,7 @@ export class HindsightCardController {
     // single change that can take memory off a shared server, so it needs the intent that only the
     // card's "switch to local" button carries — an idle page or a stray click gets no write at all.
     if (this.effective("serverMode") !== "daemon" && !switchToLocal) return;
+    const expectedRevision = this.scope.getSnapshot().revision;
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     this.setupRequestedAt = Date.now();
     this.setupWriteFailed = false;
@@ -799,7 +945,7 @@ export class HindsightCardController {
     if (mayEnable) this.staged.delete("enabled");
     this.publish();
     try {
-      const landed = await this.scope.mutate(ops);
+      const landed = await this.scope.mutate(ops, expectedRevision);
       // A host half from before this feature has no such field and refuses the write. That is not a
       // failure of the setup but of the upgrade, and it has one remedy: restart the harness.
       if (!landed) {
@@ -809,6 +955,9 @@ export class HindsightCardController {
         // The click made this page supply a field the file used to: say so, once.
         this.adoptedNow = true;
       }
+      // This run is the PAGE's own write, not another writer: a draft that survives it is based on
+      // the revision the run produced, so the next Save does not accuse the user of a conflict.
+      if (landed) this.baseRevision = this.draftAlive() ? this.scope.getSnapshot().revision : undefined;
     } catch {
       this.setupWriteFailed = true;
       this.setupRequestedAt = undefined;
@@ -840,6 +989,7 @@ export class HindsightCardController {
       hooks: { hindsightCard: this.store },
       edit: (field: string, text: string) => {
         // Typing replaces a factory reset: the field is the user's value again, not the default.
+        this.noteEdit(field);
         this.factoryResets.delete(field);
         // Only the page's own form fields are a restorable draft; the token never enters it.
         if ((FORM_FIELDS as readonly string[]).includes(field)) this.draftEdits.set(field, text);
@@ -873,6 +1023,9 @@ export class HindsightCardController {
       },
       cancelPending: () => {
         this.cancelPending();
+      },
+      reviewConflict: () => {
+        this.reviewConflict();
       },
       checkEndpoint: (): Promise<void> => this.checkEndpoint(),
       refreshLibraries: (): Promise<void> => this.loadLibraries(),
@@ -915,6 +1068,9 @@ export class HindsightCardController {
 
   /** Open the delete confirmation for one bank. Nothing is sent until it is confirmed. */
   private askRemove(bankId: string): void {
+    // A delete against a listing from before the last save may remove a bank the new target no
+    // longer names; wait for the fresh snapshot instead.
+    if (this.effectiveStale) return;
     // The row's own `canDelete` is the host's answer to "would this be refused?"; the card already
     // renders no control for a read-only bank, and this makes a programmatic ask a no-op too.
     if (this.libraries.rows.find((row) => row.bankId === bankId)?.canDelete !== true) return;
@@ -1106,6 +1262,13 @@ export class HindsightCardController {
     }
 
     const plan = this.planOps();
+    // A target-sensitive Save waits for the fresh snapshot: the last accepted write may have moved
+    // the bank/endpoint, and saving a second target against the old one would move it twice.
+    if (this.effectiveStale && plan.ops.some((op) => TARGET_FIELDS.some((key) => op.path[0] === key))) {
+      this.saveBlocked = "stale";
+      this.publish();
+      return;
+    }
     const move = this.moveNeedingConfirmation(plan.ops);
     if (move !== undefined) {
       this.pending = move;
@@ -1135,10 +1298,27 @@ export class HindsightCardController {
       this.effective("serverMode") === "daemon" &&
       String(this.staged.get("llmChoice") ?? "").trim() !== "";
     const adopting = plan.added.length > 0;
+    // The revision the first edit was based on. Captured once per draft and never silently
+    // refreshed: a refused write with a moved revision is a conflict, not a retry with a new fence.
+    const expectedRevision = this.baseRevision;
     try {
-      const landed = await this.scope.mutate(plan.ops);
+      const landed = await this.scope.mutate(plan.ops, expectedRevision);
       if (!landed) {
         this.failed = true;
+        const liveRevision = this.scope.getSnapshot().revision;
+        if (expectedRevision !== undefined && liveRevision !== undefined && liveRevision !== expectedRevision) {
+          // The document really moved. Keep the draft, name the conflict, and refresh the snapshot
+          // so the "Now" column can settle; nothing is written.
+          this.saveConflict = this.buildConflict(expectedRevision, liveRevision);
+          this.saveBlocked = "conflict";
+          this.effectiveRequested = false;
+          this.effectiveFailures = 0;
+          if (this.effectiveTimer !== undefined) {
+            clearTimeout(this.effectiveTimer);
+            this.effectiveTimer = undefined;
+          }
+          void this.loadEffective();
+        }
         return;
       }
       // The value is in the document, so the form's staging is now just a copy of it. Clearing it
@@ -1153,9 +1333,14 @@ export class HindsightCardController {
       this.confirmedFlags.clear();
       this.draftEdits.clear();
       this.factoryResets.clear();
+      this.editBase.clear();
+      this.baseRevision = undefined;
+      this.saveConflict = undefined;
       clearDraft();
       // The saved layer is now the one in force, so the "where these values come from" line is
-      // stale until it is read again; a save is also a fresh reason to ask.
+      // stale until it is read again; a save is also a fresh reason to ask. Until that read lands,
+      // a target change and a delete are refused rather than applied against the old snapshot.
+      this.effectiveStale = true;
       this.effectiveRequested = false;
       this.effectiveFailures = 0;
       // A pending retry would otherwise fire a second GET next to this fresh read.
@@ -1402,6 +1587,9 @@ export class HindsightCardController {
     this.pending = undefined;
     this.draftEdits.clear();
     this.factoryResets.clear();
+    this.editBase.clear();
+    this.baseRevision = undefined;
+    this.saveConflict = undefined;
     this.failed = false;
     this.form.actions().discard();
     clearDraft();
@@ -1502,6 +1690,12 @@ export class HindsightCardController {
     }
     for (const field of draft.resets) this.factoryResets.add(field);
     if (draft.staged.length || draft.edits.length) {
+      // The restored draft is based on THIS document's revision: the fingerprint already proved it
+      // belongs here, and the first Save must name the revision it was actually restored against.
+      this.baseRevision = this.scope.getSnapshot().revision;
+      for (const field of [...draft.staged.map(([field]) => field), ...draft.edits.map(([field]) => field)]) {
+        if (!this.editBase.has(field)) this.editBase.set(field, this.inForce(field));
+      }
       this.draftRestored = true;
       this.publish();
     }
@@ -1648,6 +1842,8 @@ export class HindsightCardController {
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
       enabled: boolean("enabled"),
+      enabledInForce: this.inForce("enabled") === true,
+      enabledStagedOff: this.staged.get("enabled") === false,
       retainSessions: boolean("retainSessions"),
       compactionAware: boolean("compactionAware"),
       codeFactEnabled: boolean("codeFactEnabled"),
@@ -1682,6 +1878,8 @@ export class HindsightCardController {
       savedAt: this.savedAt,
       saveNote: this.saveNote,
       saveBlocked: this.saveBlocked,
+      saveConflict: this.saveConflict,
+      effectiveStale: this.effectiveStale,
       invalidFields: [...this.invalidFields],
       effectiveRead: this.effectiveRead,
       unknownEffective: this.effectiveConfig?.missing ?? [],

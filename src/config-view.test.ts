@@ -251,6 +251,35 @@ describe("the effective channel policy", () => {
     expect(eff.recallChannelsConfigured).toBe(true);
   });
 
+  it("carries the authoritative all-off fact, and keeps absent distinct from false", () => {
+    // UI-07: the page cannot infer "all three off" from three rendered selects alone — the legacy
+    // booleans and a partial older host make that guess unsafe. The host resolves it; the wire
+    // carries it as a tri-state (true / false / omitted by an older host).
+    const allOff = effectiveConfigOf(
+      cfgOf({
+        recallChannels: channels({
+          allOff: true,
+          sync: { depth: "off", maxTokens: 2000, explicit: true, depthExplicit: true, capExplicit: false },
+          backgroundPrompt: { depth: "off", maxTokens: 2000, explicit: true, depthExplicit: true, capExplicit: false },
+          backgroundAssistant: { depth: "off", maxTokens: 2000, explicit: true, depthExplicit: true, capExplicit: false },
+        }),
+      } as never),
+      "file"
+    );
+    expect(allOff.recallChannelsAllOff).toBe(true);
+    const parsed = parseEffectiveConfig({ ok: true, ...allOff });
+    expect(parsed?.recallChannelsAllOff).toBe(true);
+    expect(parsed?.missing).not.toContain("recallChannelsAllOff");
+
+    const mixed = effectiveConfigOf(cfgOf({ recallChannels: channels() } as never), "file");
+    expect(mixed.recallChannelsAllOff).toBe(false);
+    expect(parseEffectiveConfig({ ok: true, ...mixed })?.recallChannelsAllOff).toBe(false);
+
+    // An older host half omits the field entirely: absent is its own fact, never `false`.
+    const older = parseEffectiveConfig({ ok: true, serverMode: "daemon" });
+    expect(older?.recallChannelsAllOff).toBeUndefined();
+  });
+
   it("marks only the legacy knobs a channel really took over, without hiding their values", () => {
     const eff = effectiveConfigOf(
       cfgOf({ recallChannels: channels(), recallOptions: { budget: "high", max_tokens: 4096 } } as never),
