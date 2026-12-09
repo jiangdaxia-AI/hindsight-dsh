@@ -584,11 +584,16 @@ function readTail(path: string, maxBytes = LOG_TAIL_BYTES): string | undefined {
   }
 }
 
-/** The last line containing `needle`, or undefined. */
-function lastLineWith(text: string | undefined, needle: string): string | undefined {
+/** The last bind event in one tail: a load, or a failed load. */
+function lastBindEvent(text: string | undefined): { kind: "bound" | "failed"; line: string } | undefined {
   if (!text) return undefined;
-  const lines = text.split("\n").filter((line) => line.includes(needle));
-  return lines.at(-1);
+  let last: { kind: "bound" | "failed"; line: string } | undefined;
+  for (const line of text.split("\n")) {
+    // One scan, LAST match wins: the verdict is about the newest event, not about any event.
+    if (line.includes("the plugin failed to bind")) last = { kind: "failed", line };
+    else if (line.includes("memory plugin bound")) last = { kind: "bound", line };
+  }
+  return last;
 }
 
 /** The `ts` of the last parseable JSON line, with one field from it. */
@@ -927,8 +932,10 @@ export async function collectDocuments(
 export async function collectDoctor(deps: InspectDeps): Promise<DoctorReport> {
   const files = logFiles(deps);
   const pluginText = readTail(files.plugin);
-  const bindLine = lastLineWith(pluginText, "memory plugin bound");
-  const failureLine = lastLineWith(pluginText, "the plugin failed to bind");
+  // The LAST bind event, whatever its kind. A failure earlier in the tail (a test run shares this
+  // log, and so does every restart) says nothing about the plugin that is running NOW; the older
+  // code preferred any failure over a later success and reported a healthy plugin as "FAILED".
+  const bindEvent = lastBindEvent(pluginText);
   let logBytes: number | undefined;
   try {
     logBytes = statSync(files.plugin).size;
@@ -948,10 +955,10 @@ export async function collectDoctor(deps: InspectDeps): Promise<DoctorReport> {
       hostOverrides: (process.env.HINDSIGHT_HOST_OVERRIDES ?? "").trim() !== "",
     },
     daemonHealthy: await deps.api.health().catch(() => false),
-    bind: failureLine
-      ? { error: oneLine(failureLine.split("failed to bind:").at(-1), 160), logBytes }
-      : bindLine
-        ? { at: bindLine.match(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/)?.[0], logBytes }
+    bind: bindEvent?.kind === "failed"
+      ? { error: oneLine(bindEvent.line.split("failed to bind:").at(-1), 160), logBytes }
+      : bindEvent?.kind === "bound"
+        ? { at: bindEvent.line.match(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/)?.[0], logBytes }
         : { logBytes },
     diag: diag ? { at: diag.at, event: diag.value } : null,
     usage: usage ? { at: usage.at, bank: usage.value } : null,
