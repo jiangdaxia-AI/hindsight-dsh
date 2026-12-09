@@ -770,18 +770,20 @@ export class HindsightClient {
 
   /** Count of operations still ACTIVE on this bank — the list includes terminal ops (completed/
    *  failed/cancelled), so filter by status. Powers syncStatus's "extractions drained" check. */
-  async activeOperations(): Promise<number> {
+  async activeOperations(): Promise<number | null> {
     const r = await this.req("GET", this.bankUrl("/operations"));
+    let j: { operations?: unknown; items?: unknown };
     try {
-      const j = (await r.json()) as {
-        operations?: { status?: string }[];
-        items?: { status?: string }[];
-      };
-      const ops = j.operations ?? j.items ?? [];
-      return ops.filter((o) => !TERMINAL.has((o?.status || "").toLowerCase())).length;
+      j = (await r.json()) as typeof j;
     } catch {
-      return 0;
+      return null;
     }
+    const ops = Array.isArray(j.operations) ? j.operations : Array.isArray(j.items) ? j.items : undefined;
+    // No operation list is "the server can't report", which `SyncStatus.activeOps` spells as null
+    // and `synced` refuses to treat as a drained queue. Returning 0 here certified a drain nobody
+    // observed and made every consumer print "synced".
+    if (ops === undefined) return null;
+    return ops.filter((o) => !TERMINAL.has((((o as { status?: unknown })?.status as string) || "").toLowerCase())).length;
   }
 
   /**
