@@ -80,7 +80,8 @@ export { HELP_TEXT };
 /** A row of the bank listing, as the list endpoint already reports it: no extra request needed. */
 export interface BankRow {
   bankId: string;
-  factCount: number;
+  /** The listing's fact count, or `null` when that answer did not include it. */
+  factCount: number | null;
   createdAt?: string;
   lastWriteAt?: string;
   mission?: string;
@@ -140,7 +141,7 @@ export type BankStatsUnavailable = "not-found" | "rate-limited" | "unreadable";
 export interface InspectApi {
   banks(): Promise<BanksResponse>;
   /** How many documents the bank holds, for the summary lines. */
-  documentCount(bankId: string): Promise<number>;
+  documentCount(bankId: string): Promise<number | null>;
   documents(bankId: string, query?: DocumentQuery): Promise<DocumentsResponse>;
   pages(bankId: string): Promise<string[]>;
   activeOperations(bankId: string): Promise<number | null>;
@@ -169,11 +170,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Map one bank object from the API onto the report's row, dropping anything malformed. */
 function rowOf(value: unknown): BankRow | undefined {
   if (!isRecord(value) || typeof value.bank_id !== "string" || value.bank_id === "") return undefined;
-  const number = (key: string): number => (typeof value[key] === "number" ? (value[key] as number) : 0);
   const text = (key: string): string | undefined => (typeof value[key] === "string" ? (value[key] as string) : undefined);
   return {
     bankId: value.bank_id,
-    factCount: number("fact_count"),
+    // An ABSENT `fact_count` is a count the server did not answer — 0 is a real count. Coercing
+    // the omission to 0 presented a bank that never answered as empty.
+    factCount: typeof value.fact_count === "number" ? value.fact_count : null,
     createdAt: text("created_at"),
     lastWriteAt: text("last_write_at"),
     mission: text("mission"),
@@ -209,10 +211,11 @@ export function createInspectApi(transport: InspectTransport): InspectApi {
       return { total: typeof body.total === "number" ? body.total : banks.length, banks };
     },
 
-    async documentCount(bankId: string): Promise<number> {
-      // One document per pass, for the total the list endpoint does not report.
+    async documentCount(bankId: string): Promise<number | null> {
+      // One document per pass, for the total the list endpoint does not report. A body without a
+      // numeric `total` did not answer the question: null, not the 0 that reads as "empty bank".
       const body = await json<{ total?: unknown }>(bankUrl(bankId, "/documents?limit=1"));
-      return typeof body.total === "number" ? body.total : 0;
+      return typeof body.total === "number" ? body.total : null;
     },
 
     async documents(bankId: string, query: DocumentQuery = {}): Promise<DocumentsResponse> {
@@ -1002,7 +1005,7 @@ export function formatBanks(report: BanksReport): string {
   }
   const rows: string[][] = [["BANK", "FACTS", "CREATED", "LAST WRITE"]];
   for (const bank of report.shown) {
-    rows.push([bank.bankId, String(bank.factCount), stamp(bank.createdAt), stamp(bank.lastWriteAt)]);
+    rows.push([bank.bankId, bank.factCount === null ? "—" : String(bank.factCount), stamp(bank.createdAt), stamp(bank.lastWriteAt)]);
   }
   // A COUNT, not a listing and not a way to widen: the other banks on the server are other
   // profiles' memories, and this report can neither show them nor offer a flag that would.
