@@ -16,6 +16,7 @@ import {
   RUNTIME_KEYS,
   RECALL_BUDGETS,
   recallComboOf,
+  recallTypesExpressible,
   type RecallBudget,
   type RecallTypeCombo,
 } from "./fields";
@@ -70,6 +71,15 @@ export function effectiveConfigOf(
   scope?: { bankId?: string; directory?: string },
 ): EffectiveConfig {
   const recall = recallViewOf(cfg.recallOptions ?? {});
+  // An unreadable recall value is not a default. The status report spells the same file
+  // "unknown" (`inspect.statusPolicyOf`), and the page cannot write back a class its Select does
+  // not name (`fields.ts`); coercing to "observation"/"low" here made the card claim a fact class
+  // and depth the file never held, contradicting the report beside it.
+  const rawRecall = cfg.recallOptions ?? {};
+  const typesUnreadable = rawRecall.types !== undefined && !recallTypesExpressible(rawRecall.types);
+  const budgetUnreadable =
+    rawRecall.budget !== undefined &&
+    !(typeof rawRecall.budget === "string" && (RECALL_BUDGETS as readonly string[]).includes(rawRecall.budget));
   // Defensive: a caller holding only the fields an older view carried (or a test's partial object)
   // gets the legacy policy derived from `recallOptions`/`backgroundRecall`, never a throw inside a
   // render. The real host always supplies `recallChannels` and `legacyRecall`.
@@ -137,8 +147,8 @@ export function effectiveConfigOf(
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
     backgroundRecall: cfg.backgroundRecall === true,
     injectTimeoutMs: cfg.injectTimeoutMs,
-    autoRecallTypes: recall.types,
-    autoRecallBudget: legacy.budget,
+    autoRecallTypes: typesUnreadable ? "unknown" : recall.types,
+    autoRecallBudget: budgetUnreadable ? "unknown" : legacy.budget,
     autoRecallMaxTokens: legacy.maxTokens ?? 0,
     recallOptions: baseOptions,
     recallToolBudget: cfg.recallToolBudget,
