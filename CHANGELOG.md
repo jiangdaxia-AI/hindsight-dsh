@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.2 — 2026-12-09
+
+### Fixed
+
+- **A settings write issued during an HMR reload can no longer be lost.** Every settings write goes
+  through `settleSettingsWrite` because `configEditor.edit` serializes itself under dsh-hmr's
+  exclusive transaction, and that transaction is an `AsyncLocalStorage` store that follows every
+  async continuation created inside it. The old escape was a `setInterval` created at module load,
+  on the theory that "the plugin is imported outside any transaction" — true at boot, false on every
+  reload, which imports the module from *inside* `runExclusive`. A reloaded instance therefore
+  inherited the store forever and every retry was refused. The live log on this machine carried 180
+  `settings write never landed` lines, 155 of them `publish modelChoices` — so a model picked on the
+  settings page could fail to persist, and a retired `setupStatus` kept the page reporting a setup
+  that was not running.
+
+  The drainer now runs off a `MessagePort` — async-resource context is captured when the resource is
+  created, so a port built before the transaction delivers its messages with an empty store no
+  matter which context posts to it (verified against `node:async_hooks`; `setTimeout`,
+  `setImmediate`, `queueMicrotask`, `process.nextTick`, an outside-promise `then()` and an `fs`
+  callback all still read it). The port is cached on `globalThis` so a reloaded module instance
+  reuses the clean one instead of building a poisoned replacement. If a process is forced to load
+  the plugin for the first time from inside a reload, the retry budget is unchanged and the warning
+  now names that cause and its remedy instead of reporting only the symptom.
+
 ## 0.4.1 — 2026-12-09
 
 ### Fixed

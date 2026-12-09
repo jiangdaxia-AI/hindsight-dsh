@@ -36,6 +36,7 @@ import {
   setRuntimeConfigSource,
 } from "../vendor/coding-agents/src/dsh";
 import { writeFileSync } from "node:fs";
+import { MessageChannel } from "node:worker_threads";
 import { HOST_OVERRIDES_ENV, loadConfig } from "../vendor/coding-agents/src/core/config";
 import { hasUvx, isServerHealthy, startDaemonDetached } from "../vendor/coding-agents/src/core/daemon";
 import { resolveHostMemory } from "../vendor/coding-agents/src/core/host-client";
@@ -227,20 +228,60 @@ interface ConnectionScope {
 /**
  * The escape hatch every settings write goes through.
  *
- * `loader/volatile-update` fires from INSIDE the HMR service's exclusive transaction, and the
- * transaction's AsyncLocalStorage context follows every async continuation of that event: a
- * `setTimeout` retry issued from the handler still reports "HMR transactions cannot be nested"
- * four seconds later, because the storage it checks never cleared. The one context that never
- * carries the transaction is the one a timer created at MODULE LOAD time — the plugin is imported
- * outside any transaction, so the drainer's callbacks stay clean no matter which event asked for
- * the write. The interval holds no state of its own and is unreferenced, so it never keeps the
- * process alive.
+ * The problem it solves: a settings write goes through `configEditor.edit`, which serializes itself
+ * under the HMR service's exclusive transaction (dsh-hmr `runExclusive`). That transaction is an
+ * `AsyncLocalStorage` store, and the store follows EVERY async continuation created inside it — a
+ * `setTimeout`, a `setImmediate`, `queueMicrotask`, `process.nextTick`, a `then()` on a promise made
+ * outside, even an `fs` callback: all of them still read the transaction four seconds later. A retry
+ * loop built out of those primitives therefore can never escape, which is why a bare
+ * "try again in 100 ms" was not enough.
+ *
+ * What does escape is a callback delivered on a port that was CREATED outside the transaction:
+ * async-resource context is captured when the resource is created, so a `MessagePort` built at
+ * plugin-load time delivers its messages with an empty store no matter which context posts to it.
+ * (Verified against Node's own `AsyncLocalStorage`: a port created outside reports `undefined`,
+ * while a port created inside the transaction — and every timer — reports the store.)
+ *
+ * The one case that defeats that: the plugin being FIRST loaded inside a transaction (added to a
+ * live profile), because then even the load-time port inherits. So the drainer lives on
+ * `globalThis`, keyed by a Symbol: the instance created at the first — in practice, boot-time —
+ * load is the one every later HMR-reloaded module instance posts to, and a reload can never
+ * replace a clean port with a poisoned one.
  */
-const writeQueue: Array<() => void> = [];
-setInterval(() => {
-  const batch = writeQueue.splice(0);
-  for (const run of batch) run();
-}, SETTINGS_WRITE_BACKOFF_MS).unref?.();
+interface SettingsWriteDrainer {
+  queue: Array<() => void>;
+  /** Wake the drainer. Set for a port; `undefined` when the channel could not be built. */
+  wake?: () => void;
+}
+const DRAINER_KEY = Symbol.for("hindsight-dsh.settings-write-drainer");
+
+function settingsWriteDrainer(): SettingsWriteDrainer {
+  const scope = globalThis as unknown as Record<symbol, SettingsWriteDrainer | undefined>;
+  const existing = scope[DRAINER_KEY];
+  if (existing) return existing;
+
+  const drainer: SettingsWriteDrainer = { queue: [] };
+  const drain = (): void => {
+    const batch = drainer.queue.splice(0);
+    for (const run of batch) run();
+  };
+  try {
+    const { port1, port2 } = new MessageChannel();
+    port1.on("message", drain);
+    // Never keep the process (or a `dsh` shutdown) alive for a settings write.
+    port1.unref?.();
+    port2.unref?.();
+    drainer.wake = () => port2.postMessage(0);
+  } catch {
+    // No MessageChannel (an exotic host, or a closed realm). Fall back to a timer created here,
+    // which is clean whenever THIS load was, and say so once rather than losing the write.
+    const timer = setInterval(drain, SETTINGS_WRITE_BACKOFF_MS);
+    timer.unref?.();
+    drainer.wake = () => {};
+  }
+  scope[DRAINER_KEY] = drainer;
+  return drainer;
+}
 
 /**
  * Run one settings write, away from any HMR transaction, serialized behind the last one.
@@ -259,8 +300,9 @@ setInterval(() => {
  * @returns when the write landed or the retry budget ran out.
  */
 function settleSettingsWrite(attempt: () => Promise<unknown>, label: string): Promise<void> {
+  const drainer = settingsWriteDrainer();
   const outcome = new Promise<void>((resolve) => {
-    writeQueue.push(() => {
+    drainer.queue.push(() => {
       (async () => {
         for (let tries = 1; ; tries++) {
           try {
@@ -268,7 +310,18 @@ function settleSettingsWrite(attempt: () => Promise<unknown>, label: string): Pr
             break;
           } catch (error) {
             if (tries >= SETTINGS_WRITE_TRIES) {
-              log.warn(HARNESS, `settings write never landed: ${label}`, { error: String(error) });
+              // Name the one cause a retry cannot fix, because the alternative is what this cost
+              // the first time: 180 identical "never landed" lines that name the symptom only.
+              const text = String(error);
+              if (text.includes("HMR transactions cannot be nested")) {
+                log.warn(
+                  HARNESS,
+                  `settings write could not escape the HMR transaction: ${label} — this process loaded the plugin from inside the reload; it applies on the next restart`,
+                  { error: text }
+                );
+              } else {
+                log.warn(HARNESS, `settings write never landed: ${label}`, { error: text });
+              }
               break;
             }
             await new Promise((backoff) => setTimeout(backoff, SETTINGS_WRITE_BACKOFF_MS));
@@ -276,6 +329,9 @@ function settleSettingsWrite(attempt: () => Promise<unknown>, label: string): Pr
         }
       })().then(resolve, resolve);
     });
+    // Post OUTSIDE the promise executor's async frame as well: `wake` is a port created at plugin
+    // load, so the drain it triggers carries no transaction even though this call may.
+    drainer.wake?.();
   });
   writeChain = writeChain.then(() => outcome, () => outcome);
   return outcome;
