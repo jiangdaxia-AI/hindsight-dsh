@@ -20,6 +20,7 @@ import {
   AUTO_INJECT_MODES,
   DEFAULT_SETTINGS,
   type DshSettings,
+  FIELD_LIMITS,
   LOG_LEVELS,
   MAX_RECALL_TOOL_TOKENS,
   parseOwnedFields,
@@ -80,7 +81,11 @@ const Config = z.object({
   apiPort: z
     .number()
     .step(1)
-    .min(1)
+    .min(FIELD_LIMITS.apiPort.min)
+    // The page refuses a hand-typed port above this before it is written (FIELD_LIMITS is documented
+    // as the schema's own bounds). Without the same maximum here, the only validation a hand-edited
+    // profile passes accepted 70001 and resolved an endpoint `fetch` cannot even parse.
+    .max(FIELD_LIMITS.apiPort.max)
     .default(DEFAULT_SETTINGS.apiPort)
     .volatile()
     .description("Daemon mode: the port the local daemon listens on (9077 by default; a healthy server there is adopted)."),
