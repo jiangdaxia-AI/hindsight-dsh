@@ -37,7 +37,8 @@ import {
 } from "../vendor/coding-agents/src/dsh";
 import { writeFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
-import { HOST_OVERRIDES_ENV, loadConfig } from "../vendor/coding-agents/src/core/config";
+import { applyBankConfig, HOST_OVERRIDES_ENV, loadConfig } from "../vendor/coding-agents/src/core/config";
+import { deriveBankIdOrSkip } from "../vendor/coding-agents/src/core/bank";
 import { hasUvx, isServerHealthy, startDaemonDetached } from "../vendor/coding-agents/src/core/daemon";
 import { resolveHostMemory } from "../vendor/coding-agents/src/core/host-client";
 import { log } from "../vendor/coding-agents/src/core/log";
@@ -758,11 +759,24 @@ export function apply(ctx: HostContext, config?: unknown): void {
         cfg: () => memory().cfg,
         scope: () => ({ bankId: memory().bankId, directory: process.cwd() }),
         targetFallback: () => {
-          const fallback = loadConfig({ harness: HARNESS, overrides: {} });
+          // The confirmation dialog's BEFORE side, resolved like the card beside it: the file's own
+          // `banks.<id>` rename for the bank THIS directory derives, applied to the file's endpoint.
+          // A bare `loadConfig` answered with the global file and named no bank, so the dialog
+          // described a different move than the one that would happen. The raw `bankId` is kept
+          // unless a section actually renames it, because "the file names no bank" is a real answer
+          // the page renders.
+          const base = loadConfig({ harness: HARNESS, overrides: {} });
+          const derived = deriveBankIdOrSkip(base, process.cwd(), HARNESS);
+          const applied = derived === null ? { cfg: base, bankId: "" } : applyBankConfig(base, derived, process.cwd());
+          const renamed = derived !== null && applied.bankId !== "" && applied.bankId !== derived;
           let apiUrl = "";
-          try { apiUrl = new URL(fallback.apiUrl).origin; } catch { /* do not expose malformed URLs */ }
-          return { apiUrl, bankId: fallback.bankId ?? "", bankIdTemplate: fallback.bankIdTemplate ?? "",
-            dynamicBankId: fallback.dynamicBankId };
+          try { apiUrl = new URL(applied.cfg.apiUrl).origin; } catch { /* do not expose malformed URLs */ }
+          return {
+            apiUrl,
+            bankId: renamed ? applied.bankId : base.bankId ?? "",
+            bankIdTemplate: applied.cfg.bankIdTemplate ?? "",
+            dynamicBankId: applied.cfg.dynamicBankId,
+          };
         },
         pageFields: (resolvedCfg) => pageFieldsOf(toRuntimeConfig(readSettings(config)))
           .filter((key) => key !== "apiUrl" || resolvedCfg.serverMode !== "daemon"),
