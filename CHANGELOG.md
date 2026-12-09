@@ -1,19 +1,75 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-12-09
 
 ### Fixed
 
-- A cleared recall cap (`max_tokens: 0`) reaches the wire as NO `max_tokens` in every mode, not only
-  in channel mode. 0.4.0 dropped the key from the body and recorded the omission in `recallOmit`,
-  but armed that list inside the channel branch alone — where the synchronous channel happened to
-  rewrite the body. A profile with no channel key, which is every profile that predates 0.4.0,
-  therefore sent the client's default 2000 for a cap the settings page had deliberately cleared, and
-  a hand-written `"max_tokens": 0` went out as a literal zero-token cap. The omission is now stated
-  by the layer that chose it (`recallOmit` in the config layer; the settings page writes it for its
-  "no cap", whose projection omits the key rather than sending a sentinel), honoured in
-  `resolveConfig` and in the bank/path merge, and dropped from the body when it arrives as a 0. A
-  config that never chose a cap still sends the documented 2000.
+- **A cleared recall cap reaches the wire as NO `max_tokens` in every mode.** 0.4.0 dropped the key
+  from the body and recorded the omission in `recallOmit`, but armed that list inside the channel
+  branch alone — where the synchronous channel happened to rewrite the body. A profile with no
+  channel key, which is every profile that predates 0.4.0, therefore sent the client's default 2000
+  for a cap the settings page had deliberately cleared, and a hand-written `"max_tokens": 0` went
+  out as a literal zero-token cap. The omission is now stated by the layer that chose it and honoured
+  in `resolveConfig` and in the bank/path merge.
+- **`hindsight status` reports the three recall channels.** Since 0.4.0 the report was built only
+  from `recallOptions` / `autoInjectEveryTurn`, which describe ONE automatic body, so a profile with
+  all three channels off and one with a background depth printed the byte-identical policy line.
+  The resolved channels now have their own `channels` line and `--json` field, `max_tokens: 0`
+  prints `cap none` instead of `cap unknown`, and "all off" says so instead of printing a budget.
+- **The settings page keeps a recall `types` array it cannot spell.** The control is one closed
+  Select; the runtime accepts any subset of the fact classes. Because a save touching any automatic
+  recall control writes all three (they are one object on the wire), an unrelated edit rewrote
+  `types` with the Select's approximation — `["observation","world","procedure"]` lost `procedure`,
+  and `["procedure"]` was rewritten as `["observation"]`. An inexpressible array now rides through
+  the existing passthrough, and the key is claimed only when the user actually picks a combo.
+- **`hindsight doctor` reports the newest bind event, not any failure in the tail.** The verdict was
+  "FAILED" whenever the 256 KB tail contained any older `failed to bind` line, even when a later
+  `memory plugin bound` proved the plugin came up; the live log carried 224 stale failures against
+  3665 successful binds. A failure that comes after the last success is still reported.
+- **The configuration-in-force card resolves for this process's directory.** It called `loadConfig`
+  alone — the global file — while the library card on the same page and every session resolve
+  `loadConfig → deriveBankId → applyBankConfig`. A `banks.<id>` / `paths.<dir>` section that moved
+  the endpoint, renamed the bank or switched memory off was invisible to the card that claims to
+  show the configuration IN FORCE.
+- **A self-hosted save that names no endpoint is refused.** The guard compared the RESOLVED endpoint
+  with the empty string, and `resolveConfig` always returns a non-empty URL, so the branch was
+  unreachable: switching cloud → self-hosted without typing a URL saved `serverMode: self-hosted`
+  while the runtime kept the Cloud endpoint — a 401 without a token, or this profile's own server
+  token sent to someone else's server. The host now answers `apiUrlExplicit` explicitly, and the
+  page refuses only when it has that answer.
+- **`hidden` bank counts come from the server's total.** `collectBanks` derived it from the listing
+  window, so a 300-bank server answered one `limit=200` page and printed 199 where `bank-admin` —
+  on the same response — derived 299. The report contradicted its own header.
+- **Daemon unpinning walks past a key the profile never had.** `hindsight-embed profile remove-env`
+  exits 1 for a key the profile does not carry, which is the ordinary case for a subscription pick
+  that has no BASE_URL; the loop stopped there and left MODEL (and everything after it) pinned, so
+  the next daemon came back on the retired model while the page showed the new resolution. A real
+  failure still stops the loop.
+- **A setup request the host will not run is acknowledged.** A nonce already in the document at bind
+  was adopted into `lastRequest` and then neither re-run (deliberate) nor cleared, so after a crash
+  it survived in the saved profile as if it were a preference, and a `setupStatus` left at
+  `running` kept the page showing a run whose process was gone. One reconcile at bind clears the
+  stale nonce and retires the dead status; a click during a long run is now acknowledged instead of
+  swallowed.
+- **An unanswered count is reported as unknown, not zero.** `collectRecords` / `collectBank` used
+  `?? 0`, so a failed `GET /v1/default/banks` or a bank past the first page printed "0 facts" and
+  "documents 0" for a bank the report never read — in the same output as its own "the server did
+  not answer". A populated bank looked empty.
+- **The daemon endpoint is part of the model identity.** The restart comparison used
+  provider + model, and every custom endpoint reaches the daemon through the `openai` provider, so
+  two gateways advertising the same model id gave the same key: moving between them found the port
+  healthy, answered `needsRestart: false`, and left the daemon calling the old endpoint. The
+  recorded status now carries a sanitized endpoint identity (`scheme://host[:port]/path`, with
+  userinfo, query and fragment dropped), so no credential can reach the settings document; a status
+  written by an older version keeps the old fail-open behaviour.
+
+### Changed
+
+- **`hindsight inspect --json`: the record counters are `number | null`.** `facts`, `documents` and
+  `pages` (and the bank detail's counters) now carry `null` for "the server did not answer" instead
+  of a fabricated `0`. This is a shape change for shell consumers: a `jq` expression doing
+  arithmetic on these fields will see `null` where it used to see a wrong number. The text report
+  prints `—` for the same case, and an answered zero is still `0`.
 
 ## 0.4.0 — 2026-12-08
 
