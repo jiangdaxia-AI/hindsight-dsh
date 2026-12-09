@@ -637,6 +637,11 @@ export class HindsightCardController {
     this.failed = false;
     this.savedAt = undefined;
     this.saveNote = undefined;
+    // `saveBlocked` describes the save this page would make NOW. A reset is one of the three
+    // state-changing controls (with stage() and resetField()), so it must drop a refusal that was
+    // about the value it just replaced — otherwise the card keeps saying "Self-hosted needs an
+    // endpoint" after the user put the mode back to the factory default, and Save stays blocked.
+    this.saveBlocked = undefined;
     this.persistDraft();
     this.publish();
   }
