@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A cleared recall cap (`max_tokens: 0`) reaches the wire as NO `max_tokens` in every mode, not only
+  in channel mode. 0.4.0 dropped the key from the body and recorded the omission in `recallOmit`,
+  but armed that list inside the channel branch alone — where the synchronous channel happened to
+  rewrite the body. A profile with no channel key, which is every profile that predates 0.4.0,
+  therefore sent the client's default 2000 for a cap the settings page had deliberately cleared, and
+  a hand-written `"max_tokens": 0` went out as a literal zero-token cap. The omission is now stated
+  by the layer that chose it (`recallOmit` in the config layer; the settings page writes it for its
+  "no cap", whose projection omits the key rather than sending a sentinel), honoured in
+  `resolveConfig` and in the bank/path merge, and dropped from the body when it arrives as a 0. A
+  config that never chose a cap still sends the documented 2000.
+
 ## 0.4.0 — 2026-12-08
 
 ### Added
