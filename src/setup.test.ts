@@ -200,6 +200,7 @@ describe("one-click setup", () => {
 
   it("restarts an answering service when its model is no longer the one being applied", async () => {
     let started: { restart?: boolean } | undefined;
+    let probes = 0;
     const { deps } = harness({
       resolveChosenModel: async () => ({
         provider: "openai",
@@ -207,8 +208,13 @@ describe("one-click setup", () => {
         source: "choice: token::glm-5.3-flash",
       }),
       needsRestart: () => true,
-      // The port answers throughout: that is exactly the case the old code adopted as "done".
-      healthy: async () => true,
+      // The restart really stops the old process first (daemon-start.ts awaits server.stop()):
+      // the first probe now observes the outage, the second the new instance. A port that never
+      // goes down is the failure the regression below pins.
+      healthy: async () => {
+        probes += 1;
+        return probes > 1;
+      },
       startDaemon: (_model, opts) => {
         started = opts;
       },
