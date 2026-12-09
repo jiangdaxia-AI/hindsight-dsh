@@ -873,7 +873,10 @@ export async function collectBanks(deps: InspectDeps): Promise<BanksReport> {
   // this is where "what may I see" becomes "what is shown".
   const managed = listed.banks.filter((bank) => isBankAllowed(deps.policy, bank.bankId));
   const shown = managed.slice().sort((a, b) => (b.lastWriteAt ?? "").localeCompare(a.lastWriteAt ?? ""));
-  return { total: listed.total, shown, hidden: listed.banks.length - managed.length };
+  // `hidden` is the server's own total minus the rows this report can show. Using the listing
+  // window length would under-count every bank beyond the first page; `total` is already the
+  // number `formatBanks` prints, and the sibling library surface derives it the same way.
+  return { total: listed.total, shown, hidden: Math.max(0, listed.total - shown.length) };
 }
 
 export async function collectBank(deps: InspectDeps, bankId: string): Promise<BankDetail> {
