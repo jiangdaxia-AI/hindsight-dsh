@@ -53,14 +53,24 @@ import { nodeLaunch } from "./node-exec";
 export const DAEMON_WAIT_SESSION_START_MS = 12_000;
 export const DAEMON_WAIT_RETAIN_MS = 40_000;
 
-/** Probe a base URL's /health. Never throws — an unreachable server is just "not running". */
+/**
+ * Probe a base URL's /health. Never throws — an unreachable server is just "not running".
+ *
+ * A 2xx is NOT the answer: `/health` is answered by whatever holds the port, and Hindsight's own
+ * body carries the state. The report (`inspect.createInspectApi.health`) and doctor already require
+ * `{"status":"healthy"}`; this gate is asked the same question, so it must read the same body — a
+ * server that is `starting`/`degraded`, or not Hindsight at all, was adopted as "started/ok" while
+ * doctor reported the daemon down.
+ */
 export async function isServerHealthy(baseUrl: string, timeoutMs = 2_000): Promise<boolean> {
   try {
     const res = await fetch(`${baseUrl}/health`, {
       headers: { "User-Agent": USER_AGENT },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const body = (await res.json().catch(() => undefined)) as { status?: unknown } | undefined;
+    return body?.status === "healthy";
   } catch {
     return false;
   }
