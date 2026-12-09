@@ -648,7 +648,23 @@ export function apply(ctx: HostContext, config?: unknown): void {
     // Reconcile the document at bind. Waits for the settings service alone: acknowledging a request
     // needs no model facts, so a composition without credentials/llm still keeps the profile honest.
     ctx.inject?.(["settings"], (child) => {
-      reconcileSetupAtBoot(serviceOf<SettingsServiceLike>((child ?? ctx) as never, "settings"));
+      // `settingsService` is what `acceptRequest()` clears the nonce through and what `publish()`
+      // writes progress to — neither needs credentials or a model. Assigning it only in the trio
+      // inject left a settings-only composition (exactly the broken state this setup exists to fix)
+      // consuming the request into `lastRequest` and never acknowledging it: the button looked dead
+      // and the stale nonce was adopted as "already seen" by the next restart.
+      settingsService = serviceOf<SettingsServiceLike>((child ?? ctx) as never, "settings");
+      // Publishing needs the same service alone; without it a run in this composition would report
+      // nothing at all.
+      publish = (status) => {
+        void settleSettingsWrite(
+          () =>
+            settingsService?.update?.(NAMESPACE, { setupStatus: serializeSetupStatus(status) }) ??
+            Promise.resolve(),
+          "publish setupStatus"
+        );
+      };
+      reconcileSetupAtBoot(settingsService);
     });
 
     // The settings service is optional in the same way the tools registry is: a composition without
