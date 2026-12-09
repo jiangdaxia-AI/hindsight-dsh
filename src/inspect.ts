@@ -166,6 +166,56 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** A ceiling on pages read: a report nobody can read is not a report, and a broken server must not hang one. */
+const MAX_BANK_PAGES = 50;
+
+/**
+ * Read the server's bank listing across its documented pages.
+ *
+ * The list endpoint's `total` counts every bank and explicitly ignores `limit`/`offset` (Hindsight's
+ * own paging contract), so ONE `?limit=200` page cannot answer "which banks on this server are this
+ * profile's": every managed bank past the first page used to be subtracted from `total` and printed
+ * as another profile's memory. This reads the next page by `offset` until the reported total is
+ * covered, then both surfaces derive their count from the managed set actually read.
+ *
+ * Progress-safe by construction: the loop ends on a short page (the server's own last page), on the
+ * reported total, when a page adds no new bank id (a server that ignores `offset` must not spin),
+ * and at {@link MAX_BANK_PAGES}. The first request keeps the historical `?limit=200` URL.
+ *
+ * @param transport - the authenticated transport both listing surfaces share.
+ * @param map - the caller's row mapper; its `bankId` is the de-duplication key.
+ */
+export async function listBankRows<T extends { bankId: string }>(
+  transport: InspectTransport,
+  map: (value: unknown) => T | undefined,
+): Promise<{ total: number; rows: T[] }> {
+  const root = transport.apiUrl.replace(/\/+$/, "");
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (let page = 0, offset = 0; page < MAX_BANK_PAGES; page += 1) {
+    const query = offset === 0 ? `?limit=${BANK_LIST_LIMIT}` : `?limit=${BANK_LIST_LIMIT}&offset=${offset}`;
+    const body = (await (
+      await transport.req("GET", `${root}/v1/default/banks${query}`, undefined, [], REQUEST_TIMEOUT_MS)
+    ).json()) as { banks?: unknown[]; total?: unknown };
+    if (typeof body.total === "number" && Number.isFinite(body.total)) total = Math.max(total, body.total);
+    const raw = Array.isArray(body.banks) ? body.banks : [];
+    let fresh = 0;
+    for (const value of raw) {
+      const row = map(value);
+      if (row === undefined || seen.has(row.bankId)) continue;
+      seen.add(row.bankId);
+      rows.push(row);
+      fresh += 1;
+    }
+    if (raw.length < BANK_LIST_LIMIT) break;
+    if (total > 0 && rows.length >= total) break;
+    if (fresh === 0) break;
+    offset += raw.length;
+  }
+  return { total: total || rows.length, rows };
+}
+
 /** Map one bank object from the API onto the report's row, dropping anything malformed. */
 function rowOf(value: unknown): BankRow | undefined {
   if (!isRecord(value) || typeof value.bank_id !== "string" || value.bank_id === "") return undefined;
@@ -202,11 +252,8 @@ export function createInspectApi(transport: InspectTransport): InspectApi {
 
   return {
     async banks(): Promise<BanksResponse> {
-      const body = await json<{ banks?: unknown[]; total?: unknown }>(`${root}/v1/default/banks?limit=${BANK_LIST_LIMIT}`);
-      const banks = (Array.isArray(body.banks) ? body.banks : [])
-        .map(rowOf)
-        .filter((row): row is BankRow => row !== undefined);
-      return { total: typeof body.total === "number" ? body.total : banks.length, banks };
+      const listed = await listBankRows(transport, rowOf);
+      return { total: listed.total, banks: listed.rows };
     },
 
     async documentCount(bankId: string): Promise<number> {
