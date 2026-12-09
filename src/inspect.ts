@@ -91,8 +91,11 @@ export interface BanksResponse {
   banks: BankRow[];
 }
 
-export interface BankDetail extends BankRow {
-  documents: number;
+export interface BankDetail extends Omit<BankRow, "factCount"> {
+  /** The bank's fact count, or `null` when the listing did not answer or did not include it. */
+  factCount: number | null;
+  /** Document count, or `null` when that request did not answer. */
+  documents: number | null;
   pages: string[];
   /** Running extractions; `null` when the server could not be asked. */
   activeOps: number | null;
@@ -458,7 +461,7 @@ export interface Overview {
   daemonHealthy: boolean;
   directory: string;
   bankId: string;
-  records: { facts: number; documents: number; pages: number; lastWriteAt?: string } | null;
+  records: { facts: number | null; documents: number | null; pages: number | null; lastWriteAt?: string } | null;
   sync: SyncStatus | null;
   projects: { total: number; mine: number } | null;
   configFile: string;
@@ -660,10 +663,11 @@ async function collectRecords(
     deps.api.pages(deps.bankId).catch(() => null),
   ]);
   return {
-    facts: row?.factCount ?? 0,
+    // `null` means the server did not answer; 0 is a count the server did report.
+    facts: row ? row.factCount : null,
     lastWriteAt: row?.lastWriteAt,
-    documents: documents ?? 0,
-    pages: pages?.length ?? 0,
+    documents: documents ?? null,
+    pages: pages ? pages.length : null,
   };
 }
 
@@ -891,11 +895,12 @@ export async function collectBank(deps: InspectDeps, bankId: string): Promise<Ba
   ]);
   return {
     bankId,
-    factCount: row?.factCount ?? 0,
+    // The listing carries the fact count: no row means no answer, not an empty bank.
+    factCount: row ? row.factCount : null,
     createdAt: row?.createdAt,
     lastWriteAt: row?.lastWriteAt,
     mission: row?.mission,
-    documents: documents ?? 0,
+    documents: documents ?? null,
     pages: pages ?? [],
     activeOps,
   };
@@ -1015,9 +1020,10 @@ export function formatOverview(overview: Overview): string {
   lines.push(`  repo      ${overview.directory} → ${target}`);
   if (overview.records) {
     const sync = overview.sync;
+    const count = (value: number | null) => (value === null ? "—" : String(value));
     lines.push(
-      `  records   ${overview.records.facts} facts · ${overview.records.documents} documents · ` +
-        `${overview.records.pages} knowledge pages · last write ${stamp(overview.records.lastWriteAt)}`,
+      `  records   ${count(overview.records.facts)} facts · ${count(overview.records.documents)} documents · ` +
+        `${count(overview.records.pages)} knowledge pages · last write ${stamp(overview.records.lastWriteAt)}`,
     );
     if (sync) lines.push(`  sync      ${syncLine(sync)}`);
     else lines.push(`  sync      — (nothing answered; the session has not seeded this bank yet?)`);
@@ -1038,8 +1044,8 @@ export function formatBank(bank: BankDetail): string {
   const lines = [
     `bank       ${bank.bankId}`,
     `created    ${stamp(bank.createdAt)}`,
-    `written    ${stamp(bank.lastWriteAt)}   (${bank.factCount} facts)`,
-    `documents  ${bank.documents}`,
+    `written    ${stamp(bank.lastWriteAt)}   (${bank.factCount === null ? "—" : bank.factCount} facts)`,
+    `documents  ${bank.documents === null ? "—" : bank.documents}`,
     `operations ${bank.activeOps === null ? "— (the server did not answer)" : `${bank.activeOps} still running`}`,
   ];
   if (bank.pages.length === 0) lines.push(`pages      none yet`);
