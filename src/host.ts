@@ -438,7 +438,18 @@ export function apply(ctx: HostContext, config?: unknown): void {
      */
     let lastInstalledModel: { provider?: string; model?: string } | undefined;
 
+    /**
+     * Which refresh is current.
+     *
+     * Every refresh may await `credentials.resolve`, and settings writes can overlap: without a
+     * stamp, an OLDER revision resolving LAST re-installed its model into `process.env` — the model
+     * the next spawn persists — while the page and status showed the newer pick. The same guard the
+     * rest of this file uses for asynchronous refreshes.
+     */
+    let daemonModelGeneration = 0;
+
     const refreshDaemonModelEnv = (): void => {
+      const generation = ++daemonModelGeneration;
       void (async () => {
         try {
           await ensureDaemonProcessEnv();
@@ -448,6 +459,9 @@ export function apply(ctx: HostContext, config?: unknown): void {
         try {
           const model =
             (await modelFromChoice(readSettings(config), harnessFactsHere())) ?? (await harnessModel(harnessLookup()));
+          // A newer refresh started while this one was resolving: its pick is the one in force, and
+          // this write (or unpin) would re-pin the daemon to the retired model.
+          if (generation !== daemonModelGeneration) return;
           const previous = lastInstalledModel;
           installDaemonLlmEnv(model);
           lastInstalledModel = model ?? undefined;
