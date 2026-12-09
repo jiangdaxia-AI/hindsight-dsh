@@ -111,16 +111,55 @@ export const DEFAULT_AUTO_RECALL = {
 const RENDERED_RECALL_KEYS = ["types", "budget", "max_tokens"] as const;
 
 /**
+ * Whether this page's combo list can spell a `types` value EXACTLY.
+ *
+ * WHY THIS IS A QUESTION AT ALL. `types` is rendered as one closed Select ("observation+world", …),
+ * and a closed list can only ever spell its own members. A server (or a newer build, or a hand
+ * edit) may put classes in `types` this build has never named — `procedure` today — and a set the
+ * list cannot spell is not a set the control may write back: `recallComboOf` drops what it does not
+ * know, so saving would silently DELETE those classes; a single unreadable class would be written
+ * back as `observation`, a value the file never asked for.
+ *
+ * `null` is expressible: it is the list's own "all", and the page writes it back unchanged. Order
+ * and duplicates are not meaning: `["world","observation"]` is `observation+world`.
+ */
+export function recallTypesExpressible(types: unknown): boolean {
+  if (types === null) return true;
+  if (!Array.isArray(types) || types.length === 0) return false;
+  const unique = [...new Set(types)];
+  const known = unique.filter(
+    (value): value is RecallFactType => typeof value === "string" && (RECALL_FACT_TYPES as readonly string[]).includes(value)
+  );
+  // A repeated member, a non-string, or a class this build does not name: the Select cannot carry it.
+  if (unique.length !== types.length || known.length !== unique.length) return false;
+  const roundTrip = recallTypesOf(recallComboOf(types));
+  return (
+    roundTrip !== null &&
+    roundTrip.length === known.length &&
+    RECALL_FACT_TYPES.every((type) => roundTrip.includes(type) === known.includes(type))
+  );
+}
+
+/**
  * The non-rendered half of a resolved `recallOptions`, as the JSON the settings document carries.
  *
  * Round-trips through the page so a save cannot drop a key it does not show (`include`, a parameter
  * a newer server added). An unreadable object yields `""`, which projects nothing.
+ *
+ * `types` rides through here ONLY when the combo list cannot spell it (see
+ * {@link recallTypesExpressible}): the page then does not claim the key, and the projection leaves
+ * the original array in force. `opts.claimTypes` is the opposite — the user picked a combo in this
+ * save, so the control is authoritative and the passthrough must not carry the old array back.
  */
-export function recallOptionsBaseOf(options: Record<string, unknown> | undefined): string {
+export function recallOptionsBaseOf(
+  options: Record<string, unknown> | undefined,
+  opts: { claimTypes?: boolean } = {}
+): string {
   if (!options || typeof options !== "object" || Array.isArray(options)) return "";
   const rest: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(options)) {
     if (!(RENDERED_RECALL_KEYS as readonly string[]).includes(key)) rest[key] = value;
+    else if (key === "types" && opts.claimTypes !== true && !recallTypesExpressible(value)) rest[key] = value;
   }
   return Object.keys(rest).length ? JSON.stringify(rest) : "";
 }

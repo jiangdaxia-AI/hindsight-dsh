@@ -398,10 +398,17 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
     typeof value.autoRecallMaxTokens === "number";
   if (ownsAutoRecall && carriesAuto) {
     const options: Record<string, unknown> = parseRecallOptionsBase(value.recallOptionsBase);
-    delete options.types;
     delete options.budget;
     delete options.max_tokens;
-    if (value.autoRecallTypes !== undefined) options.types = recallTypesOf(value.autoRecallTypes);
+    // `types` is projected from the control only when the page CLAIMS it: `adopted` (a document an
+    // older build saved as a whole) or the manifest. The passthrough can carry an array this
+    // build's closed combo list cannot spell (a fact class a newer server added), and rewriting it
+    // from the control replaced real classes with the list's approximation — the one member inside
+    // a rendered key that `recallOptionsBaseOf` did not protect. The controller claims the key only
+    // when the user picks a combo, and that save also strips `types` from the passthrough.
+    if ((adopted || owned.has("autoRecallTypes")) && value.autoRecallTypes !== undefined) {
+      options.types = recallTypesOf(value.autoRecallTypes);
+    }
     if (value.autoRecallBudget !== undefined) options.budget = value.autoRecallBudget;
     // 0 is this page's explicit "send no max_tokens" — the server's own default then applies.
     if (
