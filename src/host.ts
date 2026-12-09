@@ -35,7 +35,7 @@ import {
   inject as runtimeInject,
   setRuntimeConfigSource,
 } from "../vendor/coding-agents/src/dsh";
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
 import { HOST_OVERRIDES_ENV, loadConfig } from "../vendor/coding-agents/src/core/config";
 import { hasUvx, isServerHealthy, startDaemonDetached } from "../vendor/coding-agents/src/core/daemon";
@@ -168,6 +168,10 @@ export function publishSpawnCredentials(apiToken: string | undefined): void {
   try {
     const body = apiToken === undefined ? "" : JSON.stringify({ apiToken });
     writeFileSync(SPAWN_CREDENTIALS_PATH, body, { mode: 0o600 });
+    // `mode` above only applies when the file is CREATED. A file left wider by an older build, a
+    // rotation or a manual touch kept that mode while receiving the live token; the 0600 promise
+    // this file exists for has to hold on every write.
+    chmodSync(SPAWN_CREDENTIALS_PATH, 0o600);
   } catch {
     /* best-effort: children fall back to the shared config file */
   }
