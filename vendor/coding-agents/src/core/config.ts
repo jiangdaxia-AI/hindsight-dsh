@@ -923,6 +923,11 @@ function positiveMs(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+/** A positive whole count, or the default — the same typo rule, for a number that is not a delay. */
+function positiveCount(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
 export function resolveConfig(raw: RawConfig = {}): Config {
   const serverMode = ["cloud", "self-hosted", "daemon"].includes(raw.serverMode as string)
     ? (raw.serverMode as "cloud" | "self-hosted" | "daemon")
@@ -1030,7 +1035,11 @@ export function resolveConfig(raw: RawConfig = {}): Config {
       Math.max(reflectTimeoutMs, DEFAULT_REFLECT_TOOL_TIMEOUT_MS)
     ),
     recallTimeoutMs: positiveMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
-    injectTimeoutMs: raw.injectTimeoutMs || DEFAULT_INJECT_TIMEOUT_MS,
+    // The SAME guard the two sibling deadlines use (see `positiveMs`): this is the deadline every
+    // automatic retrieval takes, and `AbortSignal.timeout()` throws on a negative or non-finite
+    // value — one hand-edited key turned every step's memory into "retrieve failed" instead of
+    // falling back. The settings schema's own floor is 500ms; the shared file bypasses that schema.
+    injectTimeoutMs: Math.max(500, positiveMs(raw.injectTimeoutMs, DEFAULT_INJECT_TIMEOUT_MS)),
     reflectBudget: resolveReflectBudget(raw),
     recallToolBudget: resolveRecallToolBudget(raw),
     recallToolMaxTokens: resolveRecallToolMaxTokens(raw),
@@ -1059,7 +1068,9 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     pages: resolvePages(raw.pages),
     customPages: resolveCustomPages(raw.customPages),
     autoSeed: raw.autoSeed ?? true,
-    seedLimit: raw.seedLimit || DEFAULT_SEED_LIMIT,
+    // Same unguarded-number family as `injectTimeoutMs`: a negative reaches `git log -n <negative>`,
+    // throws inside the seed's own try and makes the session-start seed silently never run.
+    seedLimit: positiveCount(raw.seedLimit, DEFAULT_SEED_LIMIT),
     codebaseSurvey: raw.codebaseSurvey ?? true,
     surveyModel: raw.surveyModel || "haiku",
     surveyBudgetUsd: raw.surveyBudgetUsd || 2,
