@@ -96,7 +96,8 @@ export interface BankDetail extends Omit<BankRow, "factCount"> {
   factCount: number | null;
   /** Document count, or `null` when that request did not answer. */
   documents: number | null;
-  pages: string[];
+  /** Page names in the bank's knowledge base; `null` when the tree read did not answer. */
+  pages: string[] | null;
   /** Running extractions; `null` when the server could not be asked. */
   activeOps: number | null;
 }
@@ -901,7 +902,9 @@ export async function collectBank(deps: InspectDeps, bankId: string): Promise<Ba
     lastWriteAt: row?.lastWriteAt,
     mission: row?.mission,
     documents: documents ?? null,
-    pages: pages ?? [],
+    // A rejected tree read is "could not ask", not "no pages": `[]` here printed "none yet" for a
+    // bank the report never read.
+    pages: pages ?? null,
     activeOps,
   };
 }
@@ -1048,7 +1051,8 @@ export function formatBank(bank: BankDetail): string {
     `documents  ${bank.documents === null ? "—" : bank.documents}`,
     `operations ${bank.activeOps === null ? "— (the server did not answer)" : `${bank.activeOps} still running`}`,
   ];
-  if (bank.pages.length === 0) lines.push(`pages      none yet`);
+  if (bank.pages === null) lines.push(`pages      — (the server did not answer)`);
+  else if (bank.pages.length === 0) lines.push(`pages      none yet`);
   else {
     const names = bank.pages.slice(0, 6).join(", ");
     lines.push(`pages      ${bank.pages.length} — ${names}${bank.pages.length > 6 ? ", …" : ""}`);
