@@ -475,6 +475,21 @@ export class HindsightClient {
       : " (no apiToken is configured, so no Authorization header was sent)";
   }
 
+  /**
+   * Response text with this client's own credential removed.
+   *
+   * A response body is UNTRUSTED input: a gateway or proxy may echo the request's
+   * `Authorization` header back in a 4xx, and this message becomes plugin.log, diag and a
+   * model-facing tool error. `apiToken` above promises the value is never reported, so it is
+   * replaced here — the bare token and the header spelling both — while the status and the
+   * server's own words survive.
+   */
+  private redactToken(text: string): string {
+    const token = this.token;
+    if (!token) return text;
+    return text.split(`Bearer ${token}`).join("Bearer [redacted]").split(token).join("[redacted]");
+  }
+
   bankUrl(suffix = ""): string {
     return `${this.apiUrl}/v1/default/banks/${encodeURIComponent(this.bank)}${suffix}`;
   }
@@ -508,7 +523,7 @@ export class HindsightClient {
     }
     if (!r.ok && r.status !== 404 && !tolerate.includes(r.status))
       throw new Error(
-        `${method} ${url} -> ${r.status} ${await r.text()}${this.authHint(r.status)}`
+        `${method} ${url} -> ${r.status} ${this.redactToken(await r.text())}${this.authHint(r.status)}`
       );
     return r;
   }
