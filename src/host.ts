@@ -899,11 +899,18 @@ export function apply(ctx: HostContext, config?: unknown): void {
     // settings document, whose unsaved fields are schema defaults (daemon, no URL). Printing those
     // made a profile configured in the shared file report "daemon" while memory talked to a
     // self-hosted server.
-    const bound = loadConfig({ harness: HARNESS, overrides: toRuntimeConfig(settings) });
+    //
+    // `resolveHostMemory`, NOT a bare `loadConfig`: the resolver is `loadConfig` + `deriveBankId` +
+    // `applyBankConfig` (see the config route's own note below), so a `banks.<id>` or `paths` section
+    // that renames the bank, moves the endpoint or switches memory off for THIS directory would be
+    // invisible to a bare read — and the line would restate the contradiction it exists to remove.
+    // `src/bind-line-scope.test.ts` drives this, and fails on a bare read.
+    const bound = resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(settings));
+    const boundCfg = bound.cfg;
     log.info("dsh", "memory plugin bound", {
-      mode: bound.serverMode,
-      enabled: bound.disabled !== true,
-      apiUrl: bound.apiUrl?.trim() || undefined,
+      mode: boundCfg.serverMode,
+      enabled: boundCfg.disabled !== true,
+      apiUrl: boundCfg.apiUrl?.trim() || undefined,
       uv: uv.added ? `found in ${uv.added}` : uv.alreadyOnPath ? "on PATH" : undefined,
       daemonModels: daemonModelCount || undefined,
     });
