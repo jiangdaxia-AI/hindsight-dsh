@@ -292,8 +292,10 @@ async function main() {
     // wait (bounded) for the bank to fully settle before declaring the run complete.
     const settleDeadline = Date.now() + 15 * 60 * 1000;
     for (;;) {
-      const active = await client.activeOperations().catch(() => 0);
-      if (active === 0) break;
+      const active = await client.activeOperations().catch(() => null);
+      // An unknown answer is not a drained queue, but it is also not worth a 15-minute wait: proceed
+      // (the log line below only names a count the server actually reported).
+      if (active === null || active === 0) break;
       if (Date.now() > settleDeadline) {
         log(`[deepen] ${active} server-side op(s) still active at settle timeout — proceeding`);
         break;
