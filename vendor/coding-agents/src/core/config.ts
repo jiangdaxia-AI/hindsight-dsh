@@ -1508,7 +1508,10 @@ function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
     // did not name its own cap then sent it.
     const legacyOptions: Record<string, unknown> = patchOptions
       ? { ...patchOptions }
-      : { budget: cfg.legacyRecall.budget, max_tokens: cfg.legacyRecall.maxTokens ?? 0 };
+      : {
+          budget: cfg.legacyRecall.rawBudget === undefined ? cfg.legacyRecall.budget : cfg.legacyRecall.rawBudget,
+          max_tokens: cfg.legacyRecall.maxTokens ?? 0,
+        };
     // The two legacy booleans are part of the SAME legacy layer as the automatic body: a section may
     // switch its own background channel on (or off) and that choice is what its inherited channel
     // depths must come from. Only a boolean the patch NAMES wins; an absent one stays global.

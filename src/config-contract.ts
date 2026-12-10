@@ -36,6 +36,8 @@ export interface TargetFallback {
 }
 
 export interface EffectiveConfig {
+  /** Values this build cannot faithfully represent; controls must not claim these on save. */
+  missing?: string[];
   source: ConfigSource;
   /** Keys supplied by the actual settings projection, not by comparing values to defaults. */
   pageFields?: string[];
@@ -192,7 +194,8 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   return {
     ok: true,
     ...(targetFallback && { targetFallback }),
-    missing,
+    missing: [...new Set([...missing, ...(Array.isArray(raw.missing)
+      ? raw.missing.filter((key): key is string => typeof key === "string") : [])])],
     ...(typeof raw.apiUrlExplicit === "boolean" ? { apiUrlExplicit: raw.apiUrlExplicit } : {}),
     ...(Array.isArray(raw.pageFields) && { pageFields: raw.pageFields.filter((key): key is string => typeof key === "string") }),
     source: raw.source === "page" ? "page" : "file",

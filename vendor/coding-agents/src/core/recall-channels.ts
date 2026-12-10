@@ -78,6 +78,8 @@ export interface RecallChannels {
 export interface LegacyRecallPolicy {
   /** `recallOptions.budget`, defaulting to the runtime's `low`. */
   budget: RecallChannelDepth;
+  /** Original legacy budget before channel resolution rewrites the request body. */
+  rawBudget?: unknown;
   /** `recallOptions.max_tokens`; `undefined` when the key is absent or not a usable integer. */
   maxTokens?: number;
   /** The depth `backgroundRecall` alone used to buy. */
@@ -133,6 +135,7 @@ export function legacyRecallPolicyOf(raw: RecallChannelRaw): LegacyRecallPolicy 
   const prompt = raw.backgroundRecall === true && raw.backgroundRecallFromAssistant !== true;
   return {
     budget,
+    ...(options.budget === undefined ? {} : { rawBudget: options.budget }),
     maxTokens,
     backgroundPrompt: prompt ? "low" : "off",
     backgroundAssistant: assistant ? "low" : "off",

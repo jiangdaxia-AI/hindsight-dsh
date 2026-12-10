@@ -28,8 +28,10 @@ describe("DSH-TM-12 the card does not invent recall values it cannot read", () =
     expect(recallTypesExpressible(unreadable.recallOptions.types)).toBe(false);
     expect(status.types).toBe("unknown");
     expect(status.budget).toBe("unknown");
-    expect(card.autoRecallTypes).toBe("unknown");
-    expect(card.autoRecallBudget).toBe("unknown");
+    expect(card.missing).toEqual(["autoRecallTypes", "autoRecallBudget"]);
+    // Valid control values plus unknown metadata, never a sentinel in a closed settings enum.
+    expect(card.autoRecallTypes).toBe("observation");
+    expect(card.autoRecallBudget).toBe("low");
   });
 
   it("keeps an unreadable value out of what a save would write back", () => {

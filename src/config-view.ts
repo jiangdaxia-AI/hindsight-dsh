@@ -78,9 +78,11 @@ export function effectiveConfigOf(
   // and depth the file never held, contradicting the report beside it.
   const rawRecall = cfg.recallOptions ?? {};
   const typesUnreadable = rawRecall.types !== undefined && !recallTypesExpressible(rawRecall.types);
-  const budgetUnreadable =
-    rawRecall.budget !== undefined &&
-    !(typeof rawRecall.budget === "string" && (RECALL_BUDGETS as readonly string[]).includes(rawRecall.budget));
+  // The request body's budget may already be the synchronous channel's value. Read the
+  // original legacy value, including opaque values, from its pre-channel provenance instead.
+  const rawBudget = cfg.legacyRecall?.rawBudget === undefined ? rawRecall.budget : cfg.legacyRecall.rawBudget;
+  const budgetUnreadable = rawBudget !== undefined &&
+    !(typeof rawBudget === "string" && (RECALL_BUDGETS as readonly string[]).includes(rawBudget));
   // Defensive: a caller holding only the fields an older view carried (or a test's partial object)
   // gets the legacy policy derived from `recallOptions`/`backgroundRecall`, never a throw inside a
   // render. The real host always supplies `recallChannels` and `legacyRecall`.
@@ -128,6 +130,7 @@ export function effectiveConfigOf(
   // had chosen them.
   const baseOptions: Record<string, unknown> = { ...(cfg.recallOptions ?? {}) };
   delete baseOptions.budget;
+  if (budgetUnreadable) baseOptions.budget = rawBudget;
   delete baseOptions.max_tokens;
   return {
     source,
@@ -148,6 +151,10 @@ export function effectiveConfigOf(
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
     backgroundRecall: cfg.backgroundRecall === true,
     injectTimeoutMs: cfg.injectTimeoutMs,
+    missing: [
+      ...(typesUnreadable ? ["autoRecallTypes"] : []),
+      ...(budgetUnreadable ? ["autoRecallBudget"] : []),
+    ],
     autoRecallTypes: recall.types,
     autoRecallBudget: legacy.budget,
     // A cap the page cleared to 0 is written as an ABSENT key plus `recallOmit` (fields.ts), which

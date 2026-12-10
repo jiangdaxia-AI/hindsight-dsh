@@ -340,6 +340,14 @@ describe("a factory reset is disclosed", () => {
     expect(html).not.toContain("switches to one bank per repository");
   });
 
+  it("unreadable recall knobs show the existing unknown chip without raw locale keys", () => {
+    const { html } = page(cardState({ unknownEffective: ["autoRecallTypes", "autoRecallBudget"] }));
+    expect(html).toMatch(/data-effective-field="autoRecallTypes"[^>]*>.*?unknownValue/);
+    expect(html).toMatch(/data-effective-field="autoRecallBudget"[^>]*>.*?unknownValue/);
+    expect(html).not.toContain("recallTypes.unknown");
+    expect(html).not.toContain("recallBudget.unknown");
+  });
+
   it("an absent key is shown as unknown, not as zero", () => {
     const { html } = page(cardState({ unknownEffective: ["injectTimeoutMs", "retainSessions"] }));
     expect(html).toContain("unknownValue");
