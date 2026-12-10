@@ -851,10 +851,15 @@ export function apply(ctx: HostContext, config?: unknown): void {
     // One line per process, in the plugin log every other Hindsight harness writes. It is the only
     // way to answer "is memory actually on, and where is it pointed" without a session in flight,
     // and it deliberately omits the token.
+    // The RESOLVED configuration — the same answer `doctor` and the effective card give — not the
+    // settings document, whose unsaved fields are schema defaults (daemon, no URL). Printing those
+    // made a profile configured in the shared file report "daemon" while memory talked to a
+    // self-hosted server.
+    const bound = loadConfig({ harness: HARNESS, overrides: toRuntimeConfig(settings) });
     log.info("dsh", "memory plugin bound", {
-      mode: settings.serverMode ?? DEFAULT_SETTINGS.serverMode,
-      enabled: settings.enabled !== false,
-      apiUrl: settings.apiUrl?.trim() || undefined,
+      mode: bound.serverMode,
+      enabled: bound.disabled !== true,
+      apiUrl: bound.apiUrl?.trim() || undefined,
       uv: uv.added ? `found in ${uv.added}` : uv.alreadyOnPath ? "on PATH" : undefined,
       daemonModels: daemonModelCount || undefined,
     });
