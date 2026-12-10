@@ -91,7 +91,16 @@ export async function modelFromChoice(
 ): Promise<DaemonModel | undefined> {
   const choice = parseLlmChoice(settings.llmChoice);
   if (!choice) return undefined;
-  const resolved = await modelFromHarness({ ...facts, active: { provider: choice.route, model: choice.model } });
+  const resolved = await modelFromHarness({
+    ...facts,
+    // The pick names ONE route, so the scan must not widen: `modelFromHarness` tries the wanted
+    // route first and then every other configured one, which turned a REMOVED pick into the first
+    // surviving route's entry — its credential and endpoint under the old model name. Confining the
+    // route list leaves the scan with only the picked name, so a route that is gone resolves to
+    // undefined exactly as documented.
+    routes: [choice.route],
+    active: { provider: choice.route, model: choice.model },
+  });
   return resolved
     ? { ...resolved, source: `${CHOICE_SOURCE_PREFIX}${settings.llmChoice?.trim()}` }
     : undefined;
