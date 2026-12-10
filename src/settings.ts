@@ -404,8 +404,9 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   if (ownsAutoRecall && carriesAuto) {
     const options: Record<string, unknown> = parseRecallOptionsBase(value.recallOptionsBase);
     delete options.max_tokens;
-    // `types` is projected from the control only when the page CLAIMS it: `adopted` (a document an
-    // older build saved as a whole) or the manifest. The passthrough can carry an array this
+    // Inside an explicitly owned automatic group, the manifest makes a control authoritative.
+    // An adopted document may supply readable siblings only when no opaque passthrough exists;
+    // `adopted` alone never opens the group above. The passthrough can carry an array this
     // build's closed combo list cannot spell (a fact class a newer server added), and rewriting it
     // from the control replaced real classes with the list's approximation — the one member inside
     // a rendered key that `recallOptionsBaseOf` did not protect. The controller claims the key only

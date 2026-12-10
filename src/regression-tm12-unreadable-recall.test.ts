@@ -9,7 +9,7 @@
  * disagreeing with the report beside it.
  */
 import { describe, expect, it } from "vitest";
-import { resolveConfig } from "../vendor/coding-agents/src/core/config";
+import { applyBankConfig, resolveConfig } from "../vendor/coding-agents/src/core/config";
 import { effectiveConfigOf } from "./config-view";
 import { recallTypesExpressible } from "./fields";
 import { statusPolicyOf } from "./inspect";
@@ -39,6 +39,25 @@ describe("DSH-TM-12 the card does not invent recall values it cannot read", () =
     // The page cannot spell ["hypothesis"], so the original array must ride through untouched and
     // the control must not claim it.
     expect(card.recallOptions.types).toEqual(["hypothesis"]);
+  });
+
+  it("preserves opaque legacy budget through path then bank channel resolution", () => {
+    const global = resolveConfig({
+      ...unreadable,
+      syncRecallDepth: "mid",
+      paths: { "/repo": { backgroundRecall: true } },
+      banks: { demo: { backgroundAssistantDepth: "high" } },
+    });
+    // The path boolean recomputes legacy policy; the bank channel then derives its inherited
+    // options from that intermediate policy. Neither may reconstruct the opaque value as low.
+    const { cfg } = applyBankConfig(global, "demo", "/repo");
+    expect(cfg.legacyRecall.rawBudget).toBe("maximum");
+    expect(cfg.legacyRecall.budget).toBe("low");
+    expect(cfg.recallChannels.sync.depth).toBe("mid");
+    expect(cfg.recallChannels.backgroundAssistant.depth).toBe("high");
+    const card = effectiveConfigOf(cfg, "file");
+    expect(card.missing).toContain("autoRecallBudget");
+    expect(card.recallOptions.budget).toBe("maximum");
   });
 
   it("control: a readable pair is itself on both surfaces", () => {

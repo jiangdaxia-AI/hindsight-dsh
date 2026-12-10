@@ -1309,8 +1309,8 @@ export class HindsightCardController {
     for (const op of ops) {
       const key = op.path[0];
       if (typeof key !== "string" || !isRuntimeKey(key)) continue;
-      // A legacy whole-page document keeps deciding every key it predates; only a channel key
-      // needs the explicit manifest. (An `unset` of a key the manifest never named is a no-op.)
+      // A legacy whole-page document keeps deciding every key it predates; the later automatic
+      // recall group and channel keys need explicit ownership. Unrelated saves leave them alone.
       if (adopted && !(RECALL_CHANNEL_FIELDS as readonly string[]).includes(key) &&
         !(RECALL_AUTO_FIELDS as readonly string[]).includes(key)) continue;
       if (op.op === "set") next.add(key);
