@@ -108,6 +108,8 @@ export interface CardContext {
 /** Everything the section component renders, in one snapshot. */
 export interface CardState extends FormShell {
   serverMode: string;
+  /** Mode in force, excluding the Connection draft. */
+  serverModeInForce: string;
   autoInject: string;
   autoInjectEveryTurn: boolean;
   /** Raw recall asked without holding the first step; delivered on a later step of the same turn. */
@@ -148,6 +150,8 @@ export interface CardState extends FormShell {
   rehydrateMode: string;
   logLevel: string;
   enabled: boolean;
+  enabledInForce: boolean;
+  enabledStagedOff: boolean;
   retainSessions: boolean;
   compactionAware: boolean;
   codeFactEnabled: boolean;
@@ -783,7 +787,7 @@ export class HindsightCardController {
     // A click that did not ask for a local service must not move to one. Switching the mode is the
     // single change that can take memory off a shared server, so it needs the intent that only the
     // card's "switch to local" button carries — an idle page or a stray click gets no write at all.
-    if (this.effective("serverMode") !== "daemon" && !switchToLocal) return;
+    if (this.inForce("serverMode") !== "daemon" && !switchToLocal) return;
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     this.setupRequestedAt = Date.now();
     this.setupAnswerBaselineAt = parseSetupStatus(this.scope.getSnapshot().value?.setupStatus)?.at;
@@ -796,7 +800,7 @@ export class HindsightCardController {
     const ops: SettingsOp[] = [];
     // The mode is written only when it actually changes: an unchanged write would still count as a
     // new revision and re-drop every cached workspace.
-    if (this.effective("serverMode") !== "daemon") {
+    if (this.inForce("serverMode") !== "daemon") {
       ops.push({ op: "set", path: ["serverMode"], value: "daemon" });
     }
     // Clicking the setup button is itself the user saying "I want memory", so a SAVED `enabled:
@@ -811,7 +815,7 @@ export class HindsightCardController {
     const ownership = this.ownershipOp(ops);
     if (ownership.op !== undefined) ops.push(ownership.op);
     // The staged switches would win over the values written here, so drop the ones this writes.
-    this.staged.delete("serverMode");
+    if (switchToLocal) this.staged.delete("serverMode");
     if (mayEnable) this.staged.delete("enabled");
     this.publish();
     try {
@@ -1651,6 +1655,7 @@ export class HindsightCardController {
       saving: this.saving,
       failed: this.failed || shell.failed,
       serverMode: String(this.effective("serverMode") ?? DEFAULT_SETTINGS.serverMode),
+      serverModeInForce: String(this.inForce("serverMode") ?? DEFAULT_SETTINGS.serverMode),
       autoInject: String(this.effective("autoInject") ?? DEFAULT_SETTINGS.autoInject),
       autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
       backgroundRecall: this.effective("backgroundRecall") === true,
@@ -1674,6 +1679,8 @@ export class HindsightCardController {
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
       enabled: boolean("enabled"),
+      enabledInForce: this.inForce("enabled") === true,
+      enabledStagedOff: this.staged.get("enabled") === false,
       retainSessions: boolean("retainSessions"),
       compactionAware: boolean("compactionAware"),
       codeFactEnabled: boolean("codeFactEnabled"),

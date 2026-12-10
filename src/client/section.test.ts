@@ -54,12 +54,13 @@ const hooks = vi.hoisted(() => {
       cursor = 0;
     },
     useState(initial: unknown) {
+      const currentSlots = slots;
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === "function" ? (initial as () => unknown)() : initial;
       return [
         slots[index],
         (next: unknown) => {
-          slots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(slots[index]) : next;
+          currentSlots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(currentSlots[index]) : next;
         },
       ];
     },
@@ -94,7 +95,7 @@ interface Seen {
  */
 function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
   const seen: Seen[] = [];
-  hooks.reset();
+  // Hooks persist for navigation; page() resets them between scenarios.
 
   const walk = (node: ReactNode): string => {
     if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -153,6 +154,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "daemon",
+    serverModeInForce: "daemon",
     autoInject: "reflect",
     autoInjectEveryTurn: false,
     backgroundRecall: false,
@@ -174,6 +176,8 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     rehydrateMode: "handle",
     logLevel: "info",
     enabled: true,
+    enabledInForce: true,
+    enabledStagedOff: false,
     retainSessions: true,
     compactionAware: true,
     codeFactEnabled: false,
@@ -222,23 +226,39 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
 }
 
 /** Render the section with one state, returning the markup, the tree and the injected spies. */
-function page(state: CardState, overrides: Partial<SectionProps> = {}) {
+function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "overview" | "memory" | "connection" | "diagnostics" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
     edit: vi.fn(),
     resetField: vi.fn(),
+    retainStagedField: vi.fn(),
+    resetStagedField: vi.fn(),
+    removeToken: vi.fn(),
+    retryEffective: vi.fn(),
     save: vi.fn(),
     discard: vi.fn(),
     stage: vi.fn(),
     runSetup: vi.fn(),
+    requestStage: vi.fn(),
+    confirmPending: vi.fn(),
+    cancelPending: vi.fn(),
+    checkEndpoint: vi.fn(),
     refreshLibraries: vi.fn(),
     askRemove: vi.fn(),
     cancelRemove: vi.fn(),
     confirmRemove: vi.fn(),
     ...overrides,
   } as unknown as SectionProps;
-  return { props, ...renderTree(HindsightSection(props)) };
+  hooks.reset();
+  const draw = () => renderTree({ type: HindsightSection, props } as unknown as ReactElement);
+  let rendered = draw();
+  if (view !== "overview") {
+    const nav = rendered.seen.find((item) => item.props["data-view"] === view);
+    (nav?.props.onClick as () => void)();
+    rendered = draw();
+  }
+  return { props, ...rendered };
 }
 
 /** The props handed to the one `RiskConfirmation` the page mounts. */
@@ -278,12 +298,13 @@ describe("the settings page, rendered", () => {
     const { html } = page(cardState({ rows: [ROW], endpoint: "http://127.0.0.1:9077" }));
     expect(html).toContain("title");
     expect(html).toContain("libraries");
-    // The other sections are still there: this is one form, not a library list. The page reads, in
-    // order, status → connection → automatic memory → advanced/diagnostics disclosures.
-    expect(html).toContain("connection");
-    expect(html).toContain("automatic");
-    expect(html).toContain("advancedSettings");
-    expect(html).toContain("diagnostics");
+    expect(html).toContain("view.overview");
+    // It is one form with four views over one controller, not four always-mounted copies. Each
+    // view renders on its own without a failure, and only the active one is in the tree.
+    expect(html).not.toContain("connectionHint");
+    expect(page(cardState(), {}, "memory").html).toContain("automatic");
+    expect(page(cardState(), {}, "connection").html).toContain("connectionHint");
+    expect(page(cardState(), {}, "diagnostics").html).toContain("technicalDetails");
   });
 
   it("shows the server, the bank's own name, and both counts", () => {
@@ -420,8 +441,8 @@ describe("the settings page, rendered", () => {
   it("hides the local service's model pick when the profile is not using one", () => {
     // The pick configures the LOCAL server; showing it against a self-hosted endpoint invites the
     // user to set something nothing reads.
-    expect(page(cardState()).html).toContain("daemonLlm");
-    expect(page({ ...cardState(), serverMode: "self-hosted" }).html).not.toContain("daemonLlm");
+    expect(page(cardState(), {}, "connection").html).toContain("daemonLlm");
+    expect(page({ ...cardState(), serverMode: "self-hosted" }, {}, "connection").html).not.toContain("daemonLlm");
   });
 
   // was: "shows the value in force as a placeholder until a field is reset to its factory default"
@@ -466,7 +487,7 @@ describe("the settings page, rendered", () => {
       apiPort: 9077,
     };
     const bankField = (htmlState: CardState) => {
-      const rendered = page(htmlState);
+      const rendered = page(htmlState, {}, "connection");
       return {
         placeholder: rendered.seen.find((element) => element.props["data-field"] === "bankId")?.props["data-placeholder"],
         note: rendered.seen.find((element) => element.props["data-field-note"] === "bankId")?.props,
@@ -475,7 +496,7 @@ describe("the settings page, rendered", () => {
     };
     // Opening: the page document is empty, and the value in force is NOT the placeholder — it is
     // named on the in-force line, with where it comes from.
-    const inherited = bankField({ ...cardState(), effective });
+    const inherited = bankField({ ...cardState(), effective: { ...effective, pageFields: [] } });
     expect(inherited.placeholder).toBe("");
     expect(inherited.note?.["data-origin"]).toBe("inherited");
     expect(inherited.html).toContain("hermes-personal");
@@ -502,7 +523,7 @@ describe("the settings page, rendered", () => {
  */
 describe("recall controls, rendered", () => {
   it("draws the automatic selection controls and the explicit tool card", () => {
-    const { html } = page(cardState());
+    const { html } = page(cardState(), {}, "memory");
     expect(html).toContain("autoRecallTypes");
     expect(html).toContain("autoRecallBudget");
     expect(html).toContain("autoRecallMaxTokens");
@@ -514,7 +535,7 @@ describe("recall controls, rendered", () => {
   it("offers every non-empty class combination, 'all' included", () => {
     const state = cardState();
     state.autoRecallTypes = "world+experience";
-    const { seen } = page(state);
+    const { seen } = page(state, {}, "memory");
     const select = seen.find((element) => element.props?.id === "hindsight-auto-recall-types");
     // The control shows what is in force, not the schema default.
     expect(select?.props.value).toBe("world+experience");
@@ -528,7 +549,7 @@ describe("recall controls, rendered", () => {
   });
 
   it("stages a types or depth pick through the same verb as every other select", () => {
-    const { seen, props } = page(cardState());
+    const { seen, props } = page(cardState(), {}, "memory");
     // A `<select>` handler receives the DOM event, exactly what the browser delivers.
     const choose = (id: string, value: string) => {
       const select = seen.find((element) => element.props?.id === id);
@@ -579,7 +600,7 @@ describe("recall controls, rendered", () => {
       logLevel: "info",
       apiPort: 9077,
     };
-    const { html } = page(state);
+    const { html } = page(state, {}, "memory");
     expect(html).toContain("recallTypes.all");
     expect(html).toContain("recallBudget.mid");
     expect(html).toContain("recallBudget.high");
@@ -621,7 +642,7 @@ describe("the three recall channels", () => {
   };
 
   it("offers all four depths for each channel and shows the value in force", () => {
-    const { seen } = page(channels());
+    const { seen } = page(channels(), {}, "memory");
     for (const [id, value] of [
       ["hindsight-sync-recall-depth", "high"],
       ["hindsight-background-prompt-depth", "mid"],
@@ -640,7 +661,7 @@ describe("the three recall channels", () => {
   });
 
   it("stages each channel and cap through its own field", () => {
-    const { seen, props } = page(channels());
+    const { seen, props } = page(channels(), {}, "memory");
     const choose = (id: string, value: string) => {
       const select = seen.find((element) => element.props?.id === id);
       (select?.props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
@@ -660,7 +681,7 @@ describe("the three recall channels", () => {
   it("says a channel will not run when automatic memory has no source", () => {
     const state = channels();
     state.autoInject = "none";
-    const { seen } = page(state);
+    const { seen } = page(state, {}, "memory");
     const hints = seen
       .filter((element) => element.type === "p")
       .map((element) => element.props?.children)
@@ -669,11 +690,7 @@ describe("the three recall channels", () => {
   });
 
   it("marks a superseded legacy value instead of showing it as deciding", () => {
-    const { seen } = page(channels());
-    const values = seen
-      .filter((element) => element.type === "code")
-      .map((element) => String(element.props?.children ?? ""));
-    expect(values.some((value) => value.includes("superseded"))).toBe(true);
+    const { seen } = page(channels(), {}, "memory");
     // The legacy hint explains it in place, so a user editing the old control is not misled.
     const hints = seen
       .filter((element) => element.type === "p")
@@ -681,5 +698,6 @@ describe("the three recall channels", () => {
       .filter((value): value is string => typeof value === "string");
     expect(hints).toContain("backgroundRecallSuperseded");
     expect(hints).toContain("autoRecallBudgetSuperseded");
+    expect(page(channels(), {}, "diagnostics").html).toContain("superseded");
   });
 });

@@ -287,12 +287,13 @@ export const Button = (props: {
   icon?: ReactNode;
   children?: ReactNode;
   disabled?: boolean;
+  type?: "button" | "submit" | "reset";
   "aria-label"?: string;
   onClick?: () => void;
 }) =>
   createElement(
     "button",
-    { "aria-label": props["aria-label"], disabled: props.disabled, onClick: props.onClick },
+    { ...props },
     props.icon ?? null,
     props.children ?? null,
   );
@@ -315,6 +316,31 @@ export const Tooltip = (props: { label: string; children?: ReactNode }) =>
  */
 export const RiskConfirmation = (props: { open: boolean } & Record<string, unknown>) =>
   createElement("div", { ...props, "data-confirmation": String(props.open) });
+
+/**
+ * The host dialog.
+ *
+ * Renders its real structure — title, description, body, footer — only while `open`, because that
+ * is what the component does (it portals nothing when closed). Focus containment, Escape and focus
+ * return belong to the library and are verified against the installed bundle, not here.
+ */
+export const Modal = (props: {
+  open: boolean;
+  onClose?: () => void;
+  title?: ReactNode;
+  closeLabel?: string;
+  description?: ReactNode;
+  children?: ReactNode;
+  footer?: ReactNode;
+  headless?: boolean;
+}) =>
+  props.open
+    ? createElement(
+        "div",
+        { role: "dialog", "aria-modal": "true", "aria-label": props.title, "data-modal": "open", title: props.title, description: props.description, onClose: props.onClose },
+        props.headless ? props.children : [props.title, props.description, props.children, props.footer],
+      )
+    : null;
 
 /** Icons are vector artwork; a test only needs to see that the right one was placed. */
 export const IconRefreshOutlineRegular = () => createElement("span", { "data-icon": "refresh" });

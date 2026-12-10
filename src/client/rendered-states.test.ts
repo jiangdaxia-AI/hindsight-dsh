@@ -41,10 +41,11 @@ const hooks = vi.hoisted(() => {
       cursor = 0;
     },
     useState(initial: unknown) {
+      const currentSlots = slots;
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === "function" ? (initial as () => unknown)() : initial;
       return [slots[index], (next: unknown) => {
-        slots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(slots[index]) : next;
+        currentSlots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(currentSlots[index]) : next;
       }];
     },
     useEffect(effect: () => void | (() => void)) {
@@ -73,7 +74,7 @@ interface Seen {
 
 function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
   const seen: Seen[] = [];
-  hooks.reset();
+  // Hooks persist for navigation; page() resets them between scenarios.
   const walk = (node: ReactNode): string => {
     if (node === null || node === undefined || typeof node === "boolean") return "";
     if (Array.isArray(node)) return node.map(walk).join("");
@@ -169,6 +170,8 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     rehydrateMode: "handle",
     logLevel: "info",
     enabled: true,
+    enabledInForce: true,
+    enabledStagedOff: false,
     retainSessions: true,
     compactionAware: true,
     codeFactEnabled: false,
@@ -213,10 +216,11 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
       removedLabel: undefined,
     },
     ...overrides,
+    serverModeInForce: overrides.serverModeInForce ?? overrides.serverMode ?? "self-hosted",
   };
 }
 
-function page(state: CardState) {
+function page(state: CardState, view: "overview" | "memory" | "connection" | "diagnostics" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
@@ -238,7 +242,15 @@ function page(state: CardState) {
     cancelRemove: vi.fn(),
     confirmRemove: vi.fn(),
   } as unknown as SectionProps;
-  return { props, ...renderTree(HindsightSection(props)) };
+  hooks.reset();
+  const draw = () => renderTree({ type: HindsightSection, props } as unknown as ReactElement);
+  let rendered = draw();
+  if (view !== "overview") {
+    const nav = rendered.seen.find((item) => item.props["data-view"] === view);
+    (nav?.props.onClick as () => void)();
+    rendered = draw();
+  }
+  return { props, ...rendered };
 }
 
 /** The note element for one field, as built. */
@@ -259,8 +271,13 @@ const SWITCH_FIELDS = ["enabled", "autoInjectEveryTurn", "retainSessions", "comp
 
 describe("every field names its factory default", () => {
   it("renders a chip, a helper and a Default line for every visible field", () => {
-    // Daemon mode renders every control (port and uv dir are local-service fields).
-    const { seen, html } = page(cardState({ serverMode: "daemon" }));
+    // Daemon mode renders every control (port and uv dir are local-service fields), across the
+    // views that own them; the note itself is the same component everywhere.
+    const state = cardState({ serverMode: "daemon" });
+    const overview = page(state);
+    const memory = page(state, "memory");
+    const connection = page(state, "connection");
+    const seen = [...overview.seen, ...memory.seen, ...connection.seen];
     // `apiUrl` is a self-hosted/cloud field only; it is covered in the state test below.
     const names = [
       ...VALUE_FIELDS.filter((name) => name !== "apiUrl"),
@@ -273,40 +290,57 @@ describe("every field names its factory default", () => {
     for (const name of names) {
       const element = note(seen, name);
       expect({ name, present: element !== undefined }).toEqual({ name, present: true });
-      // Default state: the note exists and carries one of the five provenance chips.
-      expect(["factory", "inherited", "page", "page-default", "unknown"]).toContain(element?.["data-origin"]);
+      // Default state: the note exists and carries one of the six provenance chips.
+      expect(["factory", "inherited", "page", "page-default", "resolved", "unknown"]).toContain(element?.["data-origin"]);
     }
     // G-03: the defaults are named, not implied.
-    expect(html).toContain("Default");
-    expect(html).toContain("defaultLabel");
+    expect(`${overview.html}${memory.html}${connection.html}`).toContain("Default");
+    expect(`${overview.html}${memory.html}${connection.html}`).toContain("defaultLabel");
   });
 
   it("every field state renders its chip, default and in-force line", () => {
+    const noteOf = (state: CardState, name: string): Record<string, unknown> | undefined => {
+      for (const view of ["overview", "memory", "connection", "diagnostics"] as const) {
+        const found = note(page(state, view).seen, name);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    };
     // Factory: the read landed and neither layer supplies a value.
-    const bare = cardState({
-      serverMode: "daemon",
-      effective: { ...IN_FORCE, bankId: "", apiUrl: "", injectTimeoutMs: 7000, serverMode: "daemon" },
-    });
-    const factory = page(bare);
-    expect(note(factory.seen, "bankId")?.["data-origin"]).toBe("factory");
+    const bareEffective = { ...IN_FORCE, apiUrl: "", injectTimeoutMs: 7000, serverMode: "daemon" } as Record<string, unknown>;
+    delete bareEffective.bankId;
+    const bare = cardState({ serverMode: "daemon", effective: bareEffective as unknown as EffectiveConfigPayload });
+    expect(noteOf(bare, "bankId")?.["data-origin"]).toBe("factory");
 
-    // Inherited: the file supplies it.
-    const inherited = page(cardState());
-    expect(note(inherited.seen, "injectTimeoutMs")?.["data-origin"]).toBe("inherited");
-    expect(inherited.html).toContain("40000 ms");
+    // Inherited: the host's manifest says the page supplies nothing for it.
+    const inherited = cardState({ effective: { ...IN_FORCE, pageFields: [] } });
+    expect(noteOf(inherited, "injectTimeoutMs")?.["data-origin"]).toBe("inherited");
+    expect(page(inherited, "memory").html).toContain("40000 ms");
 
     // Page: the user typed a value.
-    const typed = page(cardState({ apiUrl: { text: "http://10.0.0.5:8888", overridden: true, invalid: false } }));
+    const typed = page(
+      cardState({
+        ownedFields: ["apiUrl"],
+        apiUrl: { text: "http://10.0.0.5:8888", overridden: true, invalid: false },
+        effective: { ...IN_FORCE, pageFields: ["apiUrl"], apiUrl: "http://10.0.0.5:8888" },
+      }),
+      "connection"
+    );
     expect(note(typed.seen, "apiUrl")?.["data-origin"]).toBe("page");
 
     // Page default: reset, not yet saved.
-    const reset = page(cardState({ factoryResets: ["injectTimeoutMs"], injectTimeoutMs: { text: "7000", overridden: true, invalid: false } }));
+    const reset = page(cardState({ factoryResets: ["injectTimeoutMs"], injectTimeoutMs: { text: "7000", overridden: true, invalid: false } }), "memory");
     expect(note(reset.seen, "injectTimeoutMs")?.["data-origin"]).toBe("page-default");
 
     // Unknown: the payload did not carry the key.
-    const unknown = page(cardState({ unknownEffective: ["injectTimeoutMs"] }));
+    const unknown = page(cardState({ unknownEffective: ["injectTimeoutMs"] }), "memory");
     expect(note(unknown.seen, "injectTimeoutMs")?.["data-origin"]).toBe("unknown");
     expect(unknown.html).toContain("unknownValue");
+
+    // Resolved without per-key provenance: a value is there, but naming a layer would be a guess.
+    const resolved = page(cardState({ effective: { ...IN_FORCE } }), "memory");
+    expect(note(resolved.seen, "injectTimeoutMs")?.["data-origin"]).toBe("resolved");
+    expect(resolved.html).toContain("sourceUnspecified");
   });
 });
 
@@ -316,7 +350,8 @@ describe("a factory reset is disclosed", () => {
       cardState({
         factoryResets: ["injectTimeoutMs"],
         injectTimeoutMs: { text: "7000", overridden: true, invalid: false },
-      })
+      }),
+      "memory"
     );
     const field = seen.find((element) => element.props["data-field"] === "injectTimeoutMs");
     // The label carries the target, so the click is not a guess.
@@ -331,7 +366,7 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("clearing a bank id keeps the file's bank in force and says so", () => {
-    const { html, seen } = page(cardState({ bankId: { text: "", overridden: false, invalid: false } }));
+    const { html, seen } = page(cardState({ bankId: { text: "", overridden: false, invalid: false } }), "connection");
     // The old copy promised "switches to one bank per repository"; the file's bank in fact stays
     // (the projection omits an empty page value), so the page now says exactly that (G-17).
     const line = seen.find((element) => element.props["data-shared-bank-note"] === "true");
@@ -341,7 +376,7 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("unreadable recall knobs show the existing unknown chip without raw locale keys", () => {
-    const { html } = page(cardState({ unknownEffective: ["autoRecallTypes", "autoRecallBudget"] }));
+    const { html } = page(cardState({ unknownEffective: ["autoRecallTypes", "autoRecallBudget"] }), "diagnostics");
     expect(html).toMatch(/data-effective-field="autoRecallTypes"[^>]*>.*?unknownValue/);
     expect(html).toMatch(/data-effective-field="autoRecallBudget"[^>]*>.*?unknownValue/);
     expect(html).not.toContain("recallTypes.unknown");
@@ -349,7 +384,7 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("an absent key is shown as unknown, not as zero", () => {
-    const { html } = page(cardState({ unknownEffective: ["injectTimeoutMs", "retainSessions"] }));
+    const { html } = page(cardState({ unknownEffective: ["injectTimeoutMs", "retainSessions"] }), "memory");
     expect(html).toContain("unknownValue");
     // "7000 ms" contains "0 ms"; what must not appear is the invented ZERO.
     expect(html).not.toContain("In force: 0 ms");
@@ -357,23 +392,25 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("offers a reset for switches and selects, and marks a reset one", () => {
-    const { seen } = page(cardState({ factoryResets: ["retainSessions"] }));
+    const { seen } = page(cardState({ factoryResets: ["retainSessions"] }), "memory");
     const reset = seen.find((element) => String(element.props["aria-label"] ?? "").startsWith("resetToFactory: retainSessions"));
     expect(reset).toBeDefined();
     (reset?.props.onClick as () => void)();
     expect(note(seen, "retainSessions")?.["data-origin"]).toBe("page-default");
   });
 
-  it("shows the resolved uv directory, or says it was not resolved", () => {
-    const { seen } = page(cardState({ serverMode: "daemon" }));
-    const line = seen.find((element) => element.props["data-uv-resolved"] === "false");
-    expect(line).toBeDefined();
+  it("explains the uv directory without claiming a host defect on every page", () => {
+    // P2 UI-13: the old line said the host build failed to report the directory, always. The hint
+    // now states what a blank field means; a false bug claim is not rendered.
+    const { html } = page(cardState({ serverMode: "daemon" }), "connection");
+    expect(html).toContain("uvDirHint");
+    expect(html).not.toContain("uvDirNotResolved");
   });
 });
 
 describe("automatic mode applicability", () => {
   it.each(["none", "reflect", "pages", "recall"] as const)("shows the controls that apply to %s", (autoInject) => {
-    const { seen, html, props } = page(cardState({ autoInject, autoInjectEveryTurn: true, backgroundRecall: true }));
+    const { seen, html, props } = page(cardState({ autoInject, autoInjectEveryTurn: true, backgroundRecall: true }), "memory");
     const control = (name: string) => seen.find((item) => item.props["data-switch"] === name)?.props;
     const cadence = control("autoInjectEveryTurn");
     const background = control("backgroundRecall");
@@ -395,7 +432,7 @@ describe("effective runtime rows", () => {
       backgroundRecall: true, autoSeed: true,
       effective: { ...IN_FORCE, autoInject: "reflect", compactionAware: true },
       unknownEffective: ["codeFactEnabled"],
-    }));
+    }), "diagnostics");
     const row = (name: string) => seen.find((item) => item.props["data-effective-field"] === name)?.props;
     expect(row("backgroundRecall")).toBeDefined();
     expect(html).toMatch(/data-effective-field="backgroundRecall"[^>]*>.*?switchOff.*?effectiveNotApplicable/);
@@ -471,7 +508,7 @@ describe("status, save feedback and accessibility", () => {
   });
 
   it("every switch and select is described by its hint", () => {
-    const { seen } = page(cardState());
+    const seen = [...page(cardState(), "memory").seen, ...page(cardState(), "connection").seen];
     const described = seen.filter(
       (element) =>
         (element.props["data-switch"] !== undefined && typeof element.type === "string") ||
@@ -488,37 +525,21 @@ describe("status, save feedback and accessibility", () => {
 
   it("marks an out-of-bounds field invalid and names the reason", () => {
     const { html, seen } = page(
-      cardState({ serverMode: "daemon", invalidFields: ["apiPort"], apiPort: { text: "70000", overridden: true, invalid: false } })
+      cardState({ serverMode: "daemon", invalidFields: ["apiPort"], apiPort: { text: "70000", overridden: true, invalid: false } }),
+      "connection"
     );
     const field = seen.find((element) => element.props["data-field"] === "apiPort");
     expect(field?.props["aria-invalid"]).toBe("true");
     expect(html).toContain("invalid.apiPort");
   });
 
-  it("the move confirmation takes focus and closes on Escape", () => {
-    // The focus/Escape wiring is an effect, and this runner has no DOM — so the structural contract
-    // (a modal dialog with an affirmative first control) and the Escape handler are what can be
-    // observed here. The dialog's real focus trap belongs to the host's primitives.
-    const listeners: Record<string, (event: { key?: string; preventDefault?: () => void }) => void> = {};
-    vi.stubGlobal("document", {
-      activeElement: { focus: vi.fn() },
-      addEventListener: (type: string, listener: (event: { key?: string }) => void) => {
-        listeners[type] = listener;
-      },
-      removeEventListener: () => {},
-    });
-    try {
-      const { props, seen } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other" } }));
-      const dialog = seen.find((element) => element.props["data-confirm"] === "bankId");
-      expect(dialog?.props.role).toBe("alertdialog");
-      expect(dialog?.props["aria-modal"]).toBe("true");
-      const apply = seen.find((element) => textOf(element.props.children) === "confirmApply");
-      expect(apply).toBeDefined();
-      listeners.keydown?.({ key: "Escape", preventDefault: () => {} });
-      expect(props.cancelPending).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  it("keeps alertdialog semantics and Apply first", () => {
+    const { seen } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other" } }));
+    const dialog = seen.find((element) => element.props.role === "alertdialog");
+    expect(dialog?.props["aria-modal"]).toBe("true");
+    const buttons = seen.filter((element) => element.type === "button");
+    expect(buttons.findIndex((element) => textOf(element.props.children) === "confirmApply"))
+      .toBeLessThan(buttons.findIndex((element) => textOf(element.props.children) === "confirmCancel"));
   });
 
   it("ships the narrow-layout rules it claims", () => {
@@ -526,5 +547,40 @@ describe("status, save feedback and accessibility", () => {
     // step (not observed in this node).
     const { html } = page(cardState());
     expect(html).toContain("@media (max-width:640px)");
+  });
+
+  it("keeps the daemon restart warning visible in every model-list state", () => {
+    const choices = [{ route: "deepseek", model: "deepseek-chat" }];
+    const pick = "deepseek::deepseek-chat";
+    const daemon = (extra: Record<string, unknown>) =>
+      page(cardState({ serverMode: "daemon", ...extra }), "connection").html;
+    // A consequence, separate from the field's own hint: stale picks and an empty model list can
+    // still be saved, so they must not hide the restart warning.
+    const stale = daemon({ llmChoices: choices, llmChoice: pick, llmChoiceStale: true });
+    expect(stale).toContain("llmChoiceStaleHint");
+    expect(stale).toContain("llmChoiceRestartHint");
+    const warning = page(
+      cardState({ serverMode: "daemon", llmChoices: choices, llmChoice: pick }),
+      "connection"
+    ).seen.find((element) => element.props["data-restart-warning"] === "true");
+    expect(warning?.type).toBe("p");
+    const none = daemon({ llmChoices: [], llmChoice: "" });
+    expect(none).toContain("llmChoiceNone");
+    expect(none).toContain("llmChoiceRestartHint");
+    expect(daemon({ llmChoices: choices, llmChoice: pick })).toContain("llmChoiceRestartHint");
+    // The ordinary explanation still accompanies it rather than being replaced.
+    expect(daemon({ llmChoices: choices, llmChoice: "" })).toContain("llmChoiceHint");
+    // Outside daemon there is no local model control at all.
+    for (const mode of ["self-hosted", "cloud"]) {
+      const html = page(cardState({ serverMode: mode, llmChoices: choices, llmChoice: pick }), "connection").html;
+      expect({ mode, warned: html.includes("llmChoiceRestartHint") }).toEqual({ mode, warned: false });
+    }
+  });
+
+  it("says in the move confirmation that Apply only stages and Save writes", () => {
+    const { html, seen } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other" } }));
+    expect(html).toContain("confirmStagingHint");
+    const hint = seen.find((element) => element.props["data-confirm-staging-hint"] === "true");
+    expect(hint?.type).toBe("p");
   });
 });
