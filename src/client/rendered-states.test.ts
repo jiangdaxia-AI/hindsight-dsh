@@ -376,7 +376,7 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("unreadable recall knobs show the existing unknown chip without raw locale keys", () => {
-    const { html } = page(cardState({ unknownEffective: ["autoRecallTypes", "autoRecallBudget"] }));
+    const { html } = page(cardState({ unknownEffective: ["autoRecallTypes", "autoRecallBudget"] }), "diagnostics");
     expect(html).toMatch(/data-effective-field="autoRecallTypes"[^>]*>.*?unknownValue/);
     expect(html).toMatch(/data-effective-field="autoRecallBudget"[^>]*>.*?unknownValue/);
     expect(html).not.toContain("recallTypes.unknown");
