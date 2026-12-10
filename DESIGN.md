@@ -131,10 +131,22 @@ uses the same stacking rule the host's own form rows do.
 The settings dialog owns scroll; this section never creates its own scroll
 area.
 
-Order: status summary → Connection → Automatic memory → Advanced →
-Diagnostics. Progressive disclosure: Advanced is collapsed (`<details>`) and
-Diagnostics is a collapsed disclosure too, so the default view answers
-"is it working, on what, with which behaviours" in one screen.
+Reading order is grouped into four local views over one settings form:
+Overview → Memory → Connection → Diagnostics. Overview opens by default and
+keeps the status summary, the effective behaviour summary and the project
+libraries together, answering "is it working, on what, with which behaviours"
+without scrolling through editable connection controls. Memory contains the
+automatic and explicit recall controls; Connection contains the endpoint,
+bank and local-service controls; Diagnostics contains the reachability probe
+and the technical effective snapshot. Advanced controls and technical details
+remain collapsed disclosures (`<details>`) within their relevant view.
+
+The view index uses host `Button` controls. Selecting a view changes only the
+visible group, never the controller, draft, confirmation, ownership or Save
+contract: all four views share one Save/Discard footer and unsaved edits survive
+view changes. This grouping reduces the default reading load of the long form;
+it does not change the typography, focus treatment, breakpoint, status markers,
+confirmation behaviour or accessibility requirements below.
 
 ## Elevation & Depth
 
