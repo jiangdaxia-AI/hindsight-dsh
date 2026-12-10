@@ -438,6 +438,18 @@ that pairing is the trust.
 `files` ships `dist`, `lib`, `cordis.patch.yml` and this README — not `vendor/` or `src/`, which are
 build-time only.
 
+## Maintainers
+
+| Area | Maintainer |
+|---|---|
+| Releases, the configuration contract, the vendored runtime | **jiangdaxia** ([@jiangdaxia-AI](https://github.com/jiangdaxia-AI)) |
+| Recall behavior — how memory is retrieved and delivered | **torch817** ([@torch817](https://github.com/torch817)) |
+| The settings interface — the page, its controls, and their tests | **torch817** ([@torch817](https://github.com/torch817)) |
+
+Recall and settings questions go to @torch817; release and contract questions to @jiangdaxia. Bug
+reports and feature requests are welcome as issues either way. `DESIGN.md` is the contract the
+settings section is held to.
+
 ## Troubleshooting
 
 | Symptom | Cause |

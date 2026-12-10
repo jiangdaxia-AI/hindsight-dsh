@@ -288,6 +288,17 @@ git tag v0.2.0 && git push origin v0.2.0
 
 `files` 只发布 `dist`、`lib`、`cordis.patch.yml` 和本 README——不发布 `vendor/` 或 `src/`，它们是构建期产物。
 
+## 维护者
+
+| 范围 | 维护者 |
+|---|---|
+| 发布、配置契约、内联的运行时 | **jiangdaxia**（[@jiangdaxia-AI](https://github.com/jiangdaxia-AI)） |
+| 召回行为——记忆如何被检索与投递 | **torch817**（[@torch817](https://github.com/torch817)） |
+| 设置界面——页面、控件及其测试 | **torch817**（[@torch817](https://github.com/torch817)） |
+
+召回与设置相关的问题找 @torch817，发布与契约相关的问题找 @jiangdaxia。缺陷与功能建议两种方式
+都欢迎。设置部分遵循的契约见 `DESIGN.md`。
+
 ## 故障排查
 
 | 现象 | 原因 |
