@@ -8,13 +8,13 @@
  * revision-conflict comparison. Geometry and the real primitives belong to the browser pass.
  *
  * The walker is the same minimal one the other render tests use: React elements, no reconciler, a
- * hook double. A `initialView` prop exists only for the test: the slot hands the component no such
- * prop.
+ * hook double. Other views are reached through the actual navigation click handler.
  */
 import { describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import { HindsightSection, type SectionProps } from "./HindsightSection";
-import type { CardState } from "./controller";
+import { HindsightCardController, SETUP_ANSWER_TIMEOUT_MS, type CardState } from "./controller";
+import type { SettingsOp } from "@deepseek-ai/dsh-client-ui-primitives";
 import { DEFAULT_SETTINGS } from "../fields";
 import type { EffectiveConfigPayload } from "../config-contract";
 
@@ -40,6 +40,7 @@ const hooks = vi.hoisted(() => {
       slots = [];
       cursor = 0;
     },
+    useRef: (initial: unknown): { current: unknown } => ({ current: initial }),
     useState(initial: unknown) {
       const currentSlots = slots;
       const index = cursor++;
@@ -62,7 +63,7 @@ vi.mock("react", async (importOriginal) => {
     useState: hooks.useState,
     useEffect: hooks.useEffect,
     useLayoutEffect: hooks.useEffect,
-    useRef: (initial: unknown) => ({ current: initial ?? null }),
+    useRef: (initial: unknown) => hooks.useRef(initial),
   };
 });
 
@@ -170,7 +171,6 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
-    serverModeInForce: "self-hosted",
     autoInject: "recall",
     autoInjectEveryTurn: true,
     backgroundRecall: false,
@@ -483,15 +483,36 @@ describe("canonical provenance on every control (UI-01)", () => {
 
 describe("the target confirmation is the host modal (UI-05)", () => {
   it("renders an alertdialog with Apply first and handles an Escape key event", () => {
-    const listeners = new Map<string, (event: {key: string; preventDefault: () => void}) => void>();
-    vi.stubGlobal("document", { activeElement: null, addEventListener: (key: string, fn: never) => listeners.set(key, fn), removeEventListener: vi.fn() });
+    const target = new EventTarget();
+    const applyFocus = vi.fn();
+    const cancelFocus = vi.fn();
+    const apply = { focus: applyFocus };
+    const cancel = { focus: cancelFocus };
+    const documentDouble = Object.assign(target, { activeElement: cancel });
+    vi.stubGlobal("document", documentDouble);
+    const useRef = vi.spyOn(hooks, "useRef").mockReturnValue({ current: {
+      querySelector: () => apply,
+      querySelectorAll: () => [apply, cancel],
+      contains: (node: unknown) => node === apply || node === cancel,
+    } });
     const { seen, props } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other-bank" } }));
     expect(seen.find((element) => element.props.role === "alertdialog")?.props["aria-modal"]).toBe("true");
     expect(buttonIndex(seen, "confirmApply")).toBeLessThan(buttonIndex(seen, "confirmCancel"));
-    const preventDefault = vi.fn();
-    listeners.get("keydown")?.({ key: "Escape", preventDefault });
-    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(applyFocus).toHaveBeenCalledOnce();
+    const tab = Object.assign(new Event("keydown", { cancelable: true }), { key: "Tab", shiftKey: false });
+    target.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(applyFocus).toHaveBeenCalledTimes(2);
+    documentDouble.activeElement = apply;
+    const backTab = Object.assign(new Event("keydown", { cancelable: true }), { key: "Tab", shiftKey: true });
+    target.dispatchEvent(backTab);
+    expect(backTab.defaultPrevented).toBe(true);
+    expect(cancelFocus).toHaveBeenCalledOnce();
+    const escape = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+    target.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
     expect(props.cancelPending).toHaveBeenCalledOnce();
+    useRef.mockRestore();
     vi.unstubAllGlobals();
   });
 
@@ -585,5 +606,107 @@ describe("long ids and URLs wrap instead of widening the card (F-1)", () => {
   it("gives the primary status action the 44px touch target on narrow slots", () => {
     const { html } = page(cardState());
     expect(html).toContain("[data-hindsight-page] [data-status-action] button{min-height:44px}");
+  });
+});
+
+/** Drive the real controller through edits, saves and setup outcomes before rendering. */
+function livePage(mode: string) {
+  const value: Record<string, unknown> = { ...DEFAULT_SETTINGS, adopted: true, serverMode: mode, apiUrl: IN_FORCE.apiUrl, bankId: IN_FORCE.bankId };
+  const listeners = new Set<() => void>();
+  const writes: SettingsOp[][] = [];
+  let revision = 1;
+  let refuse = false;
+  const scope = {
+    getSnapshot: () => ({ status: "ready", writable: true, value, user: {}, base: DEFAULT_SETTINGS, revision, mode: "host" }),
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+    mutate: async (ops: SettingsOp[]) => {
+      if (refuse) return false;
+      writes.push(ops);
+      for (const op of ops) if (op.op === "set") value[op.path[0]!] = op.value;
+      revision++;
+      for (const fn of listeners) fn();
+      return true;
+    },
+  };
+  const card = new HindsightCardController(scope as never, { configForms: { get: () => scope } } as never);
+  return { card, face: card.inject(), writes, value, refuse: () => { refuse = true; }, allow: () => { refuse = false; } };
+}
+async function flushRead() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
+
+describe("controller-to-view mode transitions", () => {
+  it("keeps external status and diagnostics while Connection drafts a daemon", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(IN_FORCE))));
+    const { card, face, writes } = livePage("self-hosted");
+    try {
+      await flushRead();
+      face.stage("serverMode", "daemon");
+      const state = () => face.hooks.hindsightCard.getSnapshot();
+      expect(state().serverMode).toBe("daemon");
+      expect(state().serverModeInForce).toBe("self-hosted");
+      expect(page(state()).html).toContain("checkNow");
+      expect(page(state()).html).not.toContain("setupStart");
+      expect(page(state(), "connection").html).toContain("daemonLlm");
+      expect(page(state(), "diagnostics").html).toContain('data-effective-field="apiUrl"');
+      await face.runSetup();
+      expect(writes).toHaveLength(0);
+      expect(state().serverMode).toBe("daemon");
+    } finally { card.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it("setup against the running daemon does not discard an external draft", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...IN_FORCE, serverMode: "daemon" }))));
+    const { card, face } = livePage("daemon");
+    try {
+      await flushRead();
+      face.stage("serverMode", "cloud");
+      await face.runSetup();
+      expect(face.hooks.hindsightCard.getSnapshot().serverMode).toBe("cloud");
+      expect(face.hooks.hindsightCard.getSnapshot().serverModeInForce).toBe("daemon");
+    } finally { card.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it.each(["unavailable", "unanswered", "pending", "running"])("ignores old local %s readiness after saving external mode", async (outcome) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(IN_FORCE))));
+    const live = livePage("daemon");
+    try {
+      await flushRead();
+      if (outcome === "unavailable") live.refuse();
+      await live.face.runSetup();
+      live.allow();
+      if (outcome === "unanswered") await vi.advanceTimersByTimeAsync(SETUP_ANSWER_TIMEOUT_MS + 100);
+      if (outcome === "running") {
+        // A host progress answer can also remain in the document after a mode switch.
+        live.value.setupStatus = JSON.stringify({ at: Date.now() + 1, phase: "running", step: "start", steps: [] });
+      }
+      live.face.stage("serverMode", "self-hosted");
+      await live.face.save();
+      live.face.confirmPending();
+      await live.face.save();
+      await flushRead();
+      const state = live.face.hooks.hindsightCard.getSnapshot();
+      expect(state.serverModeInForce).toBe("self-hosted");
+      const html = page(state).html;
+      expect(html).toContain("checkNow");
+      expect(html).not.toMatch(/setupOutdated|setupUnanswered|setupRunning|setupRetry/);
+    } finally { live.card.dispose(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+
+  it.each([404, 503])("does not introduce a permanent post-save target lock on GET %i", async (status) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status })));
+    const { card, face, writes } = livePage("self-hosted");
+    try {
+      await flushRead();
+      face.stage("logLevel", "debug");
+      await face.save();
+      for (const bank of ["second-bank", "third-bank"]) {
+        face.edit("bankId", bank);
+        await face.save();
+        expect(face.hooks.hindsightCard.getSnapshot().pending?.field).toBe("bankId");
+        face.confirmPending();
+        await face.save();
+      }
+      expect(writes).toHaveLength(3);
+    } finally { card.dispose(); vi.unstubAllGlobals(); }
   });
 });

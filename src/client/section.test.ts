@@ -249,7 +249,6 @@ function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "ov
     cancelRemove: vi.fn(),
     confirmRemove: vi.fn(),
     ...overrides,
-    serverModeInForce: overrides.serverModeInForce ?? overrides.serverMode ?? "self-hosted",
   } as unknown as SectionProps;
   hooks.reset();
   const draw = () => renderTree({ type: HindsightSection, props } as unknown as ReactElement);
@@ -699,5 +698,6 @@ describe("the three recall channels", () => {
       .filter((value): value is string => typeof value === "string");
     expect(hints).toContain("backgroundRecallSuperseded");
     expect(hints).toContain("autoRecallBudgetSuperseded");
+    expect(page(channels(), {}, "diagnostics").html).toContain("superseded");
   });
 });

@@ -149,7 +149,6 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
-    serverModeInForce: "self-hosted",
     autoInject: "recall",
     autoInjectEveryTurn: true,
     backgroundRecall: false,
@@ -428,7 +427,7 @@ describe("effective runtime rows", () => {
     }), "diagnostics");
     const row = (name: string) => seen.find((item) => item.props["data-effective-field"] === name)?.props;
     expect(row("backgroundRecall")).toBeDefined();
-    expect(html).toMatch(/data-effective-field="backgroundRecall"[^>]*>.*?switchOff/);
+    expect(html).toMatch(/data-effective-field="backgroundRecall"[^>]*>.*?switchOff.*?effectiveNotApplicable/);
     expect(html).toMatch(/data-effective-field="autoSeed"[^>]*>.*?switchOff/);
     expect(html).toMatch(/data-effective-field="compactionAware"[^>]*>.*?switchOn/);
     expect(html).toMatch(/data-effective-field="codeFactEnabled"[^>]*>.*?unknownValue/);

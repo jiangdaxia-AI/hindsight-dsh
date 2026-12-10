@@ -14,12 +14,12 @@
  * plain button row (`aria-current="page"`), not a second navigation system.
  *
  * WHAT THIS FILE OWNS. Reading order, wording, and the semantic grouping of controls. It owns no
- * visual language: host cards, host switches, host fields, host buttons and the host modal. Text,
+ * visual language: host cards, host switches, host fields and host buttons. Text,
  * number and secret fields go straight to the library's primitives; switches and selects have no
  * field descriptor in the shipped library, so their rows are built here to the same metrics, with
  * the library's `Switch` and a native `<select>` styled to the value field. The library's
- * `RiskConfirmation` confirms a bank delete; the host `Modal` confirms a target move and brings its
- * focus trap, Escape and focus return with it.
+ * `RiskConfirmation` confirms a bank delete; an alertdialog confirms a target move with
+ * Apply-first focus, keyboard containment, Escape and focus return.
  *
  * The panel is ~800px wide with a 188px navigation column and 24px side padding, so this page lives
  * in roughly 564px: one column, full-width controls, a wrapping index, and nothing that needs a
@@ -756,7 +756,6 @@ function LibrariesCard({
               row={row}
               // Locked per row: the bank being deleted (whose confirm button became the in-flight
               // delete) and nothing else — a delete in flight must not block the rest of the list,
-              // and a stale target blocks the delete until the fresh snapshot lands.
               disabled={busy && row.bankId === state.deleting}
               onRemove={() => {
                 onAskRemove(row.bankId);
@@ -925,7 +924,7 @@ function effectiveAutoInject(state: CardState): string {
   return typeof value === "string" && value !== "" ? value : state.autoInject;
 }
 
-/** The authoritative all-off fact: host flag when present, complete depths when not, else unknown. */
+/** Derive all-off only from three complete resolved depths; otherwise it is unknown. */
 function recallAllOffOf(state: CardState): boolean | undefined {
   const eff = state.effective;
   if (eff === undefined) return undefined;
@@ -1206,7 +1205,7 @@ function ViewNav({ t, view, onSelect }: { t: Translate; view: View; onSelect: (n
   );
 }
 
-/** The move confirmation. The host's modal owns focus containment, Escape and focus return. */
+/** The move confirmation retains the alertdialog contract and contains keyboard focus. */
 function ConfirmTarget({
   t,
   pending,
@@ -1224,10 +1223,21 @@ function ConfirmTarget({
     // The Apply button is the first control in the dialog, so focusing the box's first button both
     // lands the user on the affirmative action and keeps the trap inside the card.
     (boxRef.current?.querySelector?.("button") as HTMLElement | null | undefined)?.focus?.();
-    const onKey = (event: { key?: string; preventDefault?: () => void }) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault?.();
-      onCancel();
+    const onKey = (event: { key?: string; shiftKey?: boolean; preventDefault?: () => void }) => {
+      if (event.key === "Escape") {
+        event.preventDefault?.();
+        onCancel();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = boxRef.current?.querySelectorAll<HTMLElement>("button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])");
+      const first = controls?.[0];
+      const last = controls?.[controls.length - 1];
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      if (event.shiftKey ? active === first || !boxRef.current?.contains(active) : active === last || !boxRef.current?.contains(active)) {
+        event.preventDefault?.();
+        (event.shiftKey ? last : first)?.focus();
+      }
     };
     if (typeof document !== "undefined") document.addEventListener?.("keydown", onKey);
     return () => {
@@ -1852,7 +1862,7 @@ function DiagnosticsView({
   );
 }
 
-/** The save/blocked/adoption/conflict lines, next to the form's own footer. */
+/** The save/blocked/adoption lines, next to the form's own footer. */
 function SaveFeedback({ t, state }: { t: Translate; state: CardState }) {
   const blocked =
     state.saveBlocked === "pending"
