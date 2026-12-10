@@ -375,16 +375,37 @@ export async function runSetup(deps: SetupDeps): Promise<SetupStatus> {
     } else {
       deps.startDaemon(model, { restart });
       const deadline = deps.now() + waitMs;
+      // A RESTART must be observed. The process being replaced keeps answering /health until its
+      // stop completes, so a healthy probe taken now can be the OLD daemon — and accepting it made
+      // the status claim the new model while the old route kept serving (the drift this path was
+      // added to close). Wait until the port goes DOWN first, then until something answers again.
+      // A first start has nothing to stop, so it accepts health as before.
+      let stopped = !restart;
       let up = false;
-      while (deps.now() < deadline) {
-        await deps.sleep(pollMs);
-        if (await deps.healthy(target.apiUrl, SETUP_PROBE_MS)) {
+      // Bounded by BOTH the clock and a poll count: a fake clock that does not advance must not spin.
+      const maxPolls = Math.max(1, Math.ceil(waitMs / Math.max(1, pollMs))) + 2;
+      for (let polls = 0; deps.now() < deadline && polls < maxPolls; polls += 1) {
+        // While waiting for the outage, probe at least every 250ms: a stop that completes between
+        // two one-second probes must not be missed and turned into a false "still the old one".
+        await deps.sleep(stopped ? pollMs : Math.min(pollMs, 250));
+        const alive = await deps.healthy(target.apiUrl, SETUP_PROBE_MS);
+        if (!stopped) {
+          if (!alive) stopped = true;
+          continue;
+        }
+        if (alive) {
           up = true;
           break;
         }
       }
       if (!up) {
-        return fail("unhealthy", `${target.apiUrl}/health did not answer within ${Math.round(waitMs / 1000)}s`, "service");
+        return fail(
+          "unhealthy",
+          stopped
+            ? `${target.apiUrl}/health did not answer within ${Math.round(waitMs / 1000)}s`
+            : `${target.apiUrl}/health still answered after the restart was requested — the running service was not replaced`,
+          "service"
+        );
       }
       steps.push(
         step("service", true, restart ? `restarted on ${target.apiUrl}` : `started on port ${target.port}`)
