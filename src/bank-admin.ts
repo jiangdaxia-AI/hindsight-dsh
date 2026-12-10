@@ -285,6 +285,21 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * The endpoint as this route may serialize it: the URL origin only.
+ *
+ * The page renders this string, and DESIGN.md limits endpoint display to the origin — userinfo, a
+ * gateway's path, a query string and a fragment can all carry credentials or private routing. The
+ * same projection `inspect.ts` and `config-view.ts` apply; these two payloads bypassed it.
+ */
+function displayEndpointOf(apiUrl: string): string {
+  try {
+    return new URL(apiUrl).origin;
+  } catch {
+    return "";
+  }
+}
+
 /** The listing, as the page reads it, including the facts about the server it came from. */
 function payloadOf(
   deps: BankAdminDeps,
@@ -294,7 +309,7 @@ function payloadOf(
 ): LibrariesResponse {
   return {
     ok: true,
-    endpoint: transport.apiUrl,
+    endpoint: displayEndpointOf(transport.apiUrl),
     serverMode: deps.serverMode(),
     disabled: deps.disabled(),
     total: listing.total,
@@ -320,7 +335,7 @@ function removedWithoutListing(
 ): LibrariesResponse {
   return {
     ok: true,
-    endpoint: transport.apiUrl,
+    endpoint: displayEndpointOf(transport.apiUrl),
     serverMode: deps.serverMode(),
     disabled: deps.disabled(),
     total: 0,
