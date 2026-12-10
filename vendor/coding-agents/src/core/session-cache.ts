@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { PageRef } from "./knowledge-injection";
@@ -42,12 +42,21 @@ export function readSessionCache(cacheFile: string): SessionCache {
  * measured this class on the per-agent plugin; its Python state writes already had os.replace()).
  */
 function writeFileAtomic(path: string, body: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  // The temp name is per-process, so two writers cannot collide on it.
+  // The session cache carries `reflectAnswer` — the whole injected memory body — in a predictable
+  // shared-temp path, so it gets this project's posture for that content class: a private
+  // directory and a 0600 file, chmod'ed on every write so an atomic replace cannot downgrade a
+  // file an operator already hardened (the spawn-credential file does the same in host.ts).
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  // The temp name is per-process, so two writers cannot collide on it. `wx` refuses a path that
+  // already exists — including a pre-created symlink in the predictable temp directory, which a
+  // plain write would follow — and a stale temp from a killed process is cleared first.
   const tmp = `${path}.${process.pid}.tmp`;
   try {
-    writeFileSync(tmp, body);
+    rmSync(tmp, { force: true });
+    writeFileSync(tmp, body, { mode: 0o600, flag: "wx" });
+    chmodSync(tmp, 0o600);
     renameSync(tmp, path);
+    chmodSync(path, 0o600);
   } catch (e) {
     try {
       rmSync(tmp, { force: true });

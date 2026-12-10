@@ -69,7 +69,13 @@ function textOf(message: DshMessage): string {
 
 /** dsh stamps epoch milliseconds on every event; absent only on malformed input. */
 function stampOf(event: DshSessionEvent): { timestamp?: string } {
-  return typeof event.time === "number" ? { timestamp: new Date(event.time).toISOString() } : {};
+  if (typeof event.time !== "number") return {};
+  // A numeric time is not necessarily a representable one: 1e18 (a log in nanoseconds, or a corrupt
+  // record) is outside Date's ±8.64e15 ms range, and `toISOString()` THROWS RangeError. This reader
+  // promises never to throw on malformed entries and it feeds the write-back and the backfill, so
+  // one such event dropped the whole session. Omit the timestamp, keep the turn.
+  const date = new Date(event.time);
+  return Number.isFinite(date.getTime()) ? { timestamp: date.toISOString() } : {};
 }
 
 /**

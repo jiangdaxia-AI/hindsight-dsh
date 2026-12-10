@@ -31,7 +31,7 @@
  *
  * Tokens never leave this half: only ids, counts and timestamps are serialized.
  */
-import { CONVERSATION_PREFIX, type InspectTransport } from "./inspect";
+import { CONVERSATION_PREFIX, listBankRows, type InspectTransport } from "./inspect";
 import { assertBankRemovable, BankAccessError, bankPolicyOf, type BankPolicy } from "./bank-policy";
 import { type LibrariesResponse, type LibraryRow } from "./library-contract";
 import type { HostMemory } from "../vendor/coding-agents/src/core/host-client";
@@ -39,8 +39,6 @@ import type { HostMemory } from "../vendor/coding-agents/src/core/host-client";
 export { LIBRARY_ROUTE, LIBRARY_CLIENT_ROUTE, parseLibrariesResponse } from "./library-contract";
 export type { LibrariesFailure, LibrariesPayload, LibrariesResponse, LibraryRow } from "./library-contract";
 
-/** How many banks are asked for in one pass; the server caps this itself. */
-const BANK_LIST_LIMIT = 200;
 /** Per-request cap, so a hung server cannot hold the page's refresh open forever. */
 const REQUEST_TIMEOUT_MS = 15_000;
 /** Session counts asked for at once. Enough to be quick over a LAN, few enough not to flood. */
@@ -196,24 +194,20 @@ export async function listLibraries(
   transport: BankTransport,
   policy: BankPolicy,
 ): Promise<LibraryListing> {
-  const root = transport.apiUrl.replace(/\/+$/, "");
-  const body = (await (
-    await transport.req("GET", `${root}/v1/default/banks?limit=${BANK_LIST_LIMIT}`, undefined, [], REQUEST_TIMEOUT_MS)
-  ).json()) as { banks?: unknown[]; total?: unknown };
-
-  const every = (Array.isArray(body.banks) ? body.banks : [])
-    .map(rowOf)
-    .filter((row): row is LibraryRow => row !== undefined);
+  // The listing is read across its documented offset pages: one `limit=200` window cannot answer
+  // "which of the server's banks are this profile's" on a larger server, and every managed bank past
+  // the window was counted as someone else's. See `listBankRows`.
+  const listed = await listBankRows(transport, rowOf);
+  const every = listed.rows;
   const libraries = every
     .filter((row) => policy.allowed.includes(row.bankId))
     .map((row) => ({ ...row, canDelete: policy.current !== "" && row.bankId === policy.current }))
     .slice()
     .sort(byRecency);
   await attachCounts(transport, libraries);
-  // `total` is the server's own count and the page may show fewer rows than the listing window
-  // contains, so `hidden` is derived from `total` — not from `every.length`, which would under-count
-  // once a server has more banks than one `limit=200` page.
-  const total = typeof body.total === "number" ? body.total : every.length;
+  // The server's own (whole) count and the managed rows actually read. With the listing paged, the
+  // difference is the banks this profile does not manage — no longer the unread tail of one window.
+  const total = listed.total;
   return {
     libraries,
     total,
@@ -285,6 +279,21 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * The endpoint as this route may serialize it: the URL origin only.
+ *
+ * The page renders this string, and DESIGN.md limits endpoint display to the origin — userinfo, a
+ * gateway's path, a query string and a fragment can all carry credentials or private routing. The
+ * same projection `inspect.ts` and `config-view.ts` apply; these two payloads bypassed it.
+ */
+function displayEndpointOf(apiUrl: string): string {
+  try {
+    return new URL(apiUrl).origin;
+  } catch {
+    return "";
+  }
+}
+
 /** The listing, as the page reads it, including the facts about the server it came from. */
 function payloadOf(
   deps: BankAdminDeps,
@@ -294,7 +303,7 @@ function payloadOf(
 ): LibrariesResponse {
   return {
     ok: true,
-    endpoint: transport.apiUrl,
+    endpoint: displayEndpointOf(transport.apiUrl),
     serverMode: deps.serverMode(),
     disabled: deps.disabled(),
     total: listing.total,
@@ -320,7 +329,7 @@ function removedWithoutListing(
 ): LibrariesResponse {
   return {
     ok: true,
-    endpoint: transport.apiUrl,
+    endpoint: displayEndpointOf(transport.apiUrl),
     serverMode: deps.serverMode(),
     disabled: deps.disabled(),
     total: 0,
