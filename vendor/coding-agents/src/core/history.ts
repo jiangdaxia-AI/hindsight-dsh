@@ -353,13 +353,18 @@ function dshHistory(repoDir: string, home: string): HistoryImport {
       continue; // a stray file where a project directory was expected
     }
     for (const sessionDir of sessionDirs) {
-      const file = ["session.jsonl.zstd", "session.jsonl"]
-        .map((name) => join(sessionDir, name))
-        .find((candidate) => existsSync(candidate));
+      let candidates: string[];
+      try { candidates = readdirSync(sessionDir).filter(name => /^session(?:\.v\d+)?\.jsonl(?:\.zstd)?$/.test(name)); }
+      catch { continue; }
+      candidates.sort((a, b) => {
+        const version = (name: string) => Number(/\.v(\d+)\./.exec(name)?.[1] ?? 0);
+        return version(b) - version(a) || Number(b.endsWith(".zstd")) - Number(a.endsWith(".zstd"));
+      });
+      const file = candidates[0] ? join(sessionDir, candidates[0]) : undefined;
       if (!file) continue;
       try {
         const lines = readDshLog(file);
-        const header = JSON.parse(lines[0] ?? "{}") as { cwd?: string; id?: string };
+        const header = JSON.parse(lines[0] ?? "{}") as { cwd?: string; id?: string; inheritedEventCount?: number };
         if (!header.cwd) {
           unattributed++;
           continue;
@@ -372,7 +377,7 @@ function dshHistory(repoDir: string, home: string): HistoryImport {
             return []; // a packed chunk row or a torn tail line: not conversation either way
           }
         });
-        const s = toSession(header.id ?? sessionDir, readDshEvents(events));
+        const s = toSession(header.id ?? sessionDir, readDshEvents(events.slice(header.inheritedEventCount ?? 0)));
         if (s) sessions.push(s);
       } catch {
         /* a single unreadable log must not abort the import */
