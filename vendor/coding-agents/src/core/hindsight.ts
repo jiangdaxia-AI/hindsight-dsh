@@ -702,8 +702,15 @@ export class HindsightClient {
   async hasDocuments(): Promise<boolean> {
     const r = await this.req("GET", this.bankUrl("/documents?limit=1"));
     if (r.status === 404) return false;
-    const j = (await r.json()) as { items?: unknown[]; total?: number };
-    return (j.total ?? j.items?.length ?? 0) > 0;
+    const j = (await r.json()) as { items?: unknown; total?: unknown };
+    // Only a listing can answer "empty". A body that carries neither field is an answer this
+    // client could not read — an older or renamed server, a proxy page, a truncated chunk — and
+    // its own contract says any non-404 failure THROWS so the caller can tell "empty" from
+    // "unknown". Coercing it to 0 made a shape-changed 200 read as a brand-new bank, which
+    // suppressed the first prompt's synthesis with nothing in the report saying so.
+    if (typeof j.total === "number") return j.total > 0;
+    if (Array.isArray(j.items)) return j.items.length > 0;
+    throw new Error("hasDocuments: the server answered 200 without a document listing");
   }
 
   /** Configure the bank: POST the coding bank manifest to /import (missions, retain strategies,
