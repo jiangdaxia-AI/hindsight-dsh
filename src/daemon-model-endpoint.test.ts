@@ -107,8 +107,16 @@ describe("the endpoint is part of the daemon model identity", () => {
     // Second run, wired exactly as the host wires it: the last recorded service against the model
     // about to be applied.
     const started: Array<{ restart?: boolean }> = [];
+    let probes = 0;
     const second = await runSetup({
       ...depsFor(model(GW_B), { started }),
+      // The restart stops the old daemon before starting the new one (daemon-start.ts): the first
+      // probe observes the outage, the next the service that replaced it. A port that never goes
+      // down is not a restart, and src/regression-tm05-setup-restart.test.ts pins that.
+      healthy: async () => {
+        probes += 1;
+        return probes > 1;
+      },
       needsRestart: (chosen: DaemonModel) =>
         needsRestartFor(parseSetupStatus(serializeSetupStatus(first))?.service, chosen),
     });

@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.4.3 — 2026-12-10
+
+### Fixed
+
+- **An unanswered count is no longer printed as a zero.** `collectRecords`, `collectBank` and
+  `collectBanks` answered `— (the server did not answer)` while the record counters beside them said
+  "0 facts" for a bank the report had not read, and a failed knowledge-page read said "none yet".
+  The counters are `number | null` now, the page prints `—` for the same case, and an answered zero
+  stays `0`.
+- **A server's own error body can no longer carry this client's token.** `req()` built its `Error`
+  from the response body verbatim, so a gateway that echoes the request's `Authorization` header put
+  the live bearer token into plugin.log, `diag.jsonl` and a model-facing tool error — contradicting
+  the "never log or report the VALUE" promise `apiToken` makes. The token and the header spelling are
+  replaced; the status and the server's own words survive.
+- **A cleared recall cap reads as `0` on the effective card.** The page writes "no cap" as an ABSENT
+  `max_tokens` plus `recallOmit`, which is exactly what `statusPolicyOf` calls `cap none`;
+  `legacy.maxTokens` mapped that same absence to the runtime's 2000 default, so the card and the
+  status report disagreed about a deliberate 0.
+- **The bind line reports this directory's target.** It printed a bare `loadConfig`, so a
+  `banks.<id>` or `paths` section that renames the bank, moves the endpoint or switches memory off
+  for this directory was invisible while memory in that directory used it — the same contradiction
+  #24 and #54 removed from the other surfaces. It now resolves through `resolveHostMemory`, and
+  `src/bind-line-scope.test.ts` drives the real `apply()` and the real log line.
+- **The library and config routes serialize only the endpoint's origin.** URL credentials in userinfo
+  reached the page; the effective payload already reduced to the origin, so the two disagreed.
+- **A model pick resolves only inside the route it names.** A choice was matched across routes, so a
+  pick on one gateway could be spent against another's credential.
+- **The page no longer claims recall defaults while the effective read failed** — it waits for an
+  answer instead of projecting schema defaults over a working server.
+- **`status` applies the runtime's every-turn gate**, so the reported cadence is the one the runtime
+  would honour rather than the raw setting.
+- **The spawn-credential file is `0600` on every write, not only on creation.** A file left wider by
+  an older build, a rotation or a manual touch kept that mode while receiving the live token.
+- **`status` requires an answered zero operations for "synced"**, instead of reading an unread
+  counter as "nothing pending".
+- **The bank listing is read to the end before calling banks foreign**, and a short page no longer
+  ends the walk (a server that caps the page below the client's limit looked like a complete list).
+- **A 200 that is not a listing is an error, not an empty answer** — for `hasDocuments` and for the
+  operations reader, so "unreadable" stops being spelled `0` / `false`.
+- **A restart is observed**: setup waits for the old instance to stop before judging the new one, so
+  a healthy port on the OLD process no longer reads as "already running".
+- **`isServerHealthy` reads the documented `/health` body.** Any 2xx used to count, so a proxy page
+  answering 200 adopted the port.
+- **The session cache writes the synthesis `0600` inside a `0700` directory**, on every write.
+- **`resetStagedField` clears the `saveBlocked` refusal it just made**, so the page cannot stay
+  blocked after the user fixed the field.
+- **The setup answer is identified by the status changing**, not by a timestamp the two sides can
+  disagree about.
+- **The settings service and the status publisher are assigned from the settings injection.** They
+  were only assigned in the `settings`+`credentials`+`llm` injection, so a settings-only composition
+  — exactly the broken state one-click setup exists to fix — consumed the request, never
+  acknowledged it and published nothing.
+- **`injectTimeoutMs` and `seedLimit` go through the same typo guard** as the other numeric fields.
+- **`apiPort` is bounded by the page's own hard limits** before the write.
+- **The move dialog resolves this directory's banks section** for its "before" side.
+- **A superseded daemon-model refresh is dropped** instead of re-pinning the retired model.
+- **An unrepresentable event time is omitted** from the transcript instead of aborting it.
+
 ## 0.4.2 — 2026-12-09
 
 ### Fixed

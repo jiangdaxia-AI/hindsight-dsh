@@ -80,7 +80,8 @@ export { HELP_TEXT };
 /** A row of the bank listing, as the list endpoint already reports it: no extra request needed. */
 export interface BankRow {
   bankId: string;
-  factCount: number;
+  /** The listing's fact count, or `null` when that answer did not include it. */
+  factCount: number | null;
   createdAt?: string;
   lastWriteAt?: string;
   mission?: string;
@@ -96,7 +97,8 @@ export interface BankDetail extends Omit<BankRow, "factCount"> {
   factCount: number | null;
   /** Document count, or `null` when that request did not answer. */
   documents: number | null;
-  pages: string[];
+  /** Page names in the bank's knowledge base; `null` when the tree read did not answer. */
+  pages: string[] | null;
   /** Running extractions; `null` when the server could not be asked. */
   activeOps: number | null;
 }
@@ -140,7 +142,7 @@ export type BankStatsUnavailable = "not-found" | "rate-limited" | "unreadable";
 export interface InspectApi {
   banks(): Promise<BanksResponse>;
   /** How many documents the bank holds, for the summary lines. */
-  documentCount(bankId: string): Promise<number>;
+  documentCount(bankId: string): Promise<number | null>;
   documents(bankId: string, query?: DocumentQuery): Promise<DocumentsResponse>;
   pages(bankId: string): Promise<string[]>;
   activeOperations(bankId: string): Promise<number | null>;
@@ -166,14 +168,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** A ceiling on pages read: a report nobody can read is not a report, and a broken server must not hang one. */
+const MAX_BANK_PAGES = 50;
+
+/**
+ * Read the server's bank listing across its documented pages.
+ *
+ * The list endpoint's `total` counts every bank and explicitly ignores `limit`/`offset` (Hindsight's
+ * own paging contract), so ONE `?limit=200` page cannot answer "which banks on this server are this
+ * profile's": every managed bank past the first page used to be subtracted from `total` and printed
+ * as another profile's memory. This reads the next page by `offset` until the reported total is
+ * covered, then both surfaces derive their count from the managed set actually read.
+ *
+ * Progress-safe by construction: the loop ends on a short page (the server's own last page), on the
+ * reported total, when a page adds no new bank id (a server that ignores `offset` must not spin),
+ * and at {@link MAX_BANK_PAGES}. The first request keeps the historical `?limit=200` URL.
+ *
+ * @param transport - the authenticated transport both listing surfaces share.
+ * @param map - the caller's row mapper; its `bankId` is the de-duplication key.
+ */
+export async function listBankRows<T extends { bankId: string }>(
+  transport: InspectTransport,
+  map: (value: unknown) => T | undefined,
+): Promise<{ total: number; rows: T[] }> {
+  const root = transport.apiUrl.replace(/\/+$/, "");
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (let page = 0, offset = 0; page < MAX_BANK_PAGES; page += 1) {
+    const query = offset === 0 ? `?limit=${BANK_LIST_LIMIT}` : `?limit=${BANK_LIST_LIMIT}&offset=${offset}`;
+    const body = (await (
+      await transport.req("GET", `${root}/v1/default/banks${query}`, undefined, [], REQUEST_TIMEOUT_MS)
+    ).json()) as { banks?: unknown[]; total?: unknown };
+    if (typeof body.total === "number" && Number.isFinite(body.total)) total = Math.max(total, body.total);
+    const raw = Array.isArray(body.banks) ? body.banks : [];
+    let fresh = 0;
+    for (const value of raw) {
+      const row = map(value);
+      if (row === undefined || seen.has(row.bankId)) continue;
+      seen.add(row.bankId);
+      rows.push(row);
+      fresh += 1;
+    }
+    if (raw.length < BANK_LIST_LIMIT) break;
+    if (total > 0 && rows.length >= total) break;
+    if (fresh === 0) break;
+    offset += raw.length;
+  }
+  return { total: total || rows.length, rows };
+}
+
 /** Map one bank object from the API onto the report's row, dropping anything malformed. */
 function rowOf(value: unknown): BankRow | undefined {
   if (!isRecord(value) || typeof value.bank_id !== "string" || value.bank_id === "") return undefined;
-  const number = (key: string): number => (typeof value[key] === "number" ? (value[key] as number) : 0);
   const text = (key: string): string | undefined => (typeof value[key] === "string" ? (value[key] as string) : undefined);
   return {
     bankId: value.bank_id,
-    factCount: number("fact_count"),
+    // An ABSENT `fact_count` is a count the server did not answer — 0 is a real count. Coercing
+    // the omission to 0 presented a bank that never answered as empty.
+    factCount: typeof value.fact_count === "number" ? value.fact_count : null,
     createdAt: text("created_at"),
     lastWriteAt: text("last_write_at"),
     mission: text("mission"),
@@ -202,17 +255,15 @@ export function createInspectApi(transport: InspectTransport): InspectApi {
 
   return {
     async banks(): Promise<BanksResponse> {
-      const body = await json<{ banks?: unknown[]; total?: unknown }>(`${root}/v1/default/banks?limit=${BANK_LIST_LIMIT}`);
-      const banks = (Array.isArray(body.banks) ? body.banks : [])
-        .map(rowOf)
-        .filter((row): row is BankRow => row !== undefined);
-      return { total: typeof body.total === "number" ? body.total : banks.length, banks };
+      const listed = await listBankRows(transport, rowOf);
+      return { total: listed.total, banks: listed.rows };
     },
 
-    async documentCount(bankId: string): Promise<number> {
-      // One document per pass, for the total the list endpoint does not report.
+    async documentCount(bankId: string): Promise<number | null> {
+      // One document per pass, for the total the list endpoint does not report. A body without a
+      // numeric `total` did not answer the question: null, not the 0 that reads as "empty bank".
       const body = await json<{ total?: unknown }>(bankUrl(bankId, "/documents?limit=1"));
-      return typeof body.total === "number" ? body.total : 0;
+      return typeof body.total === "number" ? body.total : null;
     },
 
     async documents(bankId: string, query: DocumentQuery = {}): Promise<DocumentsResponse> {
@@ -767,7 +818,11 @@ export function statusPolicyOf(cfg: Config): StatusPolicy {
 
   return {
     autoInject: cfg.autoInject,
-    everyTurn: cfg.autoInjectEveryTurn === true,
+    // The runtime re-asks a RETRIEVAL source only; `reflect` and `none` keep their once-per-session
+    // slot whatever the saved flag says (see the gate in auto-inject.ts, and the page marks the row
+    // not applicable for them). Copying the raw flag claimed a per-message retrieval that cannot run.
+    everyTurn:
+      cfg.autoInjectEveryTurn === true && (cfg.autoInject === "pages" || cfg.autoInject === "recall"),
     types,
     budget,
     maxTokens,
@@ -901,7 +956,9 @@ export async function collectBank(deps: InspectDeps, bankId: string): Promise<Ba
     lastWriteAt: row?.lastWriteAt,
     mission: row?.mission,
     documents: documents ?? null,
-    pages: pages ?? [],
+    // A rejected tree read is "could not ask", not "no pages": `[]` here printed "none yet" for a
+    // bank the report never read.
+    pages: pages ?? null,
     activeOps,
   };
 }
@@ -1002,7 +1059,7 @@ export function formatBanks(report: BanksReport): string {
   }
   const rows: string[][] = [["BANK", "FACTS", "CREATED", "LAST WRITE"]];
   for (const bank of report.shown) {
-    rows.push([bank.bankId, String(bank.factCount), stamp(bank.createdAt), stamp(bank.lastWriteAt)]);
+    rows.push([bank.bankId, bank.factCount === null ? "—" : String(bank.factCount), stamp(bank.createdAt), stamp(bank.lastWriteAt)]);
   }
   // A COUNT, not a listing and not a way to widen: the other banks on the server are other
   // profiles' memories, and this report can neither show them nor offer a flag that would.
@@ -1048,7 +1105,8 @@ export function formatBank(bank: BankDetail): string {
     `documents  ${bank.documents === null ? "—" : bank.documents}`,
     `operations ${bank.activeOps === null ? "— (the server did not answer)" : `${bank.activeOps} still running`}`,
   ];
-  if (bank.pages.length === 0) lines.push(`pages      none yet`);
+  if (bank.pages === null) lines.push(`pages      — (the server did not answer)`);
+  else if (bank.pages.length === 0) lines.push(`pages      none yet`);
   else {
     const names = bank.pages.slice(0, 6).join(", ");
     lines.push(`pages      ${bank.pages.length} — ${names}${bank.pages.length > 6 ? ", …" : ""}`);

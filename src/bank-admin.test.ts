@@ -267,7 +267,8 @@ describe("answering the settings page", () => {
     expect(answer.status).toBe(200);
     const body = (await answer.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
-    expect(body.endpoint).toBe("http://127.0.0.1:9077/");
+    // Endpoint display is the URL origin (DESIGN.md): the transport's trailing slash is not part of it.
+    expect(body.endpoint).toBe("http://127.0.0.1:9077");
     expect(body.serverMode).toBe("daemon");
     expect(body.disabled).toBe(false);
     // One managed bank, not the server's three: the route lists what this profile may manage.
@@ -502,9 +503,9 @@ describe("answering the settings page", () => {
     const second = transport({ "/v1/default/banks": BANKS, [COUNT_PATH]: { total: 0 } });
     let current = first.t;
     const answer = await handleLibraryRequest(req("GET"), deps(second.t, { transport: () => current }));
-    expect(((await answer.json()) as { endpoint: string }).endpoint).toBe(first.t.apiUrl);
+    expect(((await answer.json()) as { endpoint: string }).endpoint).toBe(new URL(first.t.apiUrl).origin);
     current = second.t;
     const again = await handleLibraryRequest(req("GET"), deps(first.t, { transport: () => current }));
-    expect(((await again.json()) as { endpoint: string }).endpoint).toBe(second.t.apiUrl);
+    expect(((await again.json()) as { endpoint: string }).endpoint).toBe(new URL(second.t.apiUrl).origin);
   });
 });

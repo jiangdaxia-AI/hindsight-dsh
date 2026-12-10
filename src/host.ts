@@ -35,9 +35,10 @@ import {
   inject as runtimeInject,
   setRuntimeConfigSource,
 } from "../vendor/coding-agents/src/dsh";
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
-import { HOST_OVERRIDES_ENV, loadConfig } from "../vendor/coding-agents/src/core/config";
+import { applyBankConfig, HOST_OVERRIDES_ENV, loadConfig } from "../vendor/coding-agents/src/core/config";
+import { deriveBankIdOrSkip } from "../vendor/coding-agents/src/core/bank";
 import { hasUvx, isServerHealthy, startDaemonDetached } from "../vendor/coding-agents/src/core/daemon";
 import { resolveHostMemory } from "../vendor/coding-agents/src/core/host-client";
 import { log } from "../vendor/coding-agents/src/core/log";
@@ -168,6 +169,10 @@ export function publishSpawnCredentials(apiToken: string | undefined): void {
   try {
     const body = apiToken === undefined ? "" : JSON.stringify({ apiToken });
     writeFileSync(SPAWN_CREDENTIALS_PATH, body, { mode: 0o600 });
+    // `mode` above only applies when the file is CREATED. A file left wider by an older build, a
+    // rotation or a manual touch kept that mode while receiving the live token; the 0600 promise
+    // this file exists for has to hold on every write.
+    chmodSync(SPAWN_CREDENTIALS_PATH, 0o600);
   } catch {
     /* best-effort: children fall back to the shared config file */
   }
@@ -438,7 +443,18 @@ export function apply(ctx: HostContext, config?: unknown): void {
      */
     let lastInstalledModel: { provider?: string; model?: string } | undefined;
 
+    /**
+     * Which refresh is current.
+     *
+     * Every refresh may await `credentials.resolve`, and settings writes can overlap: without a
+     * stamp, an OLDER revision resolving LAST re-installed its model into `process.env` — the model
+     * the next spawn persists — while the page and status showed the newer pick. The same guard the
+     * rest of this file uses for asynchronous refreshes.
+     */
+    let daemonModelGeneration = 0;
+
     const refreshDaemonModelEnv = (): void => {
+      const generation = ++daemonModelGeneration;
       void (async () => {
         try {
           await ensureDaemonProcessEnv();
@@ -448,6 +464,9 @@ export function apply(ctx: HostContext, config?: unknown): void {
         try {
           const model =
             (await modelFromChoice(readSettings(config), harnessFactsHere())) ?? (await harnessModel(harnessLookup()));
+          // A newer refresh started while this one was resolving: its pick is the one in force, and
+          // this write (or unpin) would re-pin the daemon to the retired model.
+          if (generation !== daemonModelGeneration) return;
           const previous = lastInstalledModel;
           installDaemonLlmEnv(model);
           lastInstalledModel = model ?? undefined;
@@ -648,7 +667,23 @@ export function apply(ctx: HostContext, config?: unknown): void {
     // Reconcile the document at bind. Waits for the settings service alone: acknowledging a request
     // needs no model facts, so a composition without credentials/llm still keeps the profile honest.
     ctx.inject?.(["settings"], (child) => {
-      reconcileSetupAtBoot(serviceOf<SettingsServiceLike>((child ?? ctx) as never, "settings"));
+      // `settingsService` is what `acceptRequest()` clears the nonce through and what `publish()`
+      // writes progress to — neither needs credentials or a model. Assigning it only in the trio
+      // inject left a settings-only composition (exactly the broken state this setup exists to fix)
+      // consuming the request into `lastRequest` and never acknowledging it: the button looked dead
+      // and the stale nonce was adopted as "already seen" by the next restart.
+      settingsService = serviceOf<SettingsServiceLike>((child ?? ctx) as never, "settings");
+      // Publishing needs the same service alone; without it a run in this composition would report
+      // nothing at all.
+      publish = (status) => {
+        void settleSettingsWrite(
+          () =>
+            settingsService?.update?.(NAMESPACE, { setupStatus: serializeSetupStatus(status) }) ??
+            Promise.resolve(),
+          "publish setupStatus"
+        );
+      };
+      reconcileSetupAtBoot(settingsService);
     });
 
     // The settings service is optional in the same way the tools registry is: a composition without
@@ -758,11 +793,24 @@ export function apply(ctx: HostContext, config?: unknown): void {
         cfg: () => memory().cfg,
         scope: () => ({ bankId: memory().bankId, directory: process.cwd() }),
         targetFallback: () => {
-          const fallback = loadConfig({ harness: HARNESS, overrides: {} });
+          // The confirmation dialog's BEFORE side, resolved like the card beside it: the file's own
+          // `banks.<id>` rename for the bank THIS directory derives, applied to the file's endpoint.
+          // A bare `loadConfig` answered with the global file and named no bank, so the dialog
+          // described a different move than the one that would happen. The raw `bankId` is kept
+          // unless a section actually renames it, because "the file names no bank" is a real answer
+          // the page renders.
+          const base = loadConfig({ harness: HARNESS, overrides: {} });
+          const derived = deriveBankIdOrSkip(base, process.cwd(), HARNESS);
+          const applied = derived === null ? { cfg: base, bankId: "" } : applyBankConfig(base, derived, process.cwd());
+          const renamed = derived !== null && applied.bankId !== "" && applied.bankId !== derived;
           let apiUrl = "";
-          try { apiUrl = new URL(fallback.apiUrl).origin; } catch { /* do not expose malformed URLs */ }
-          return { apiUrl, bankId: fallback.bankId ?? "", bankIdTemplate: fallback.bankIdTemplate ?? "",
-            dynamicBankId: fallback.dynamicBankId };
+          try { apiUrl = new URL(applied.cfg.apiUrl).origin; } catch { /* do not expose malformed URLs */ }
+          return {
+            apiUrl,
+            bankId: renamed ? applied.bankId : base.bankId ?? "",
+            bankIdTemplate: applied.cfg.bankIdTemplate ?? "",
+            dynamicBankId: applied.cfg.dynamicBankId,
+          };
         },
         pageFields: (resolvedCfg) => pageFieldsOf(toRuntimeConfig(readSettings(config)))
           .filter((key) => key !== "apiUrl" || resolvedCfg.serverMode !== "daemon"),
@@ -847,10 +895,22 @@ export function apply(ctx: HostContext, config?: unknown): void {
     // One line per process, in the plugin log every other Hindsight harness writes. It is the only
     // way to answer "is memory actually on, and where is it pointed" without a session in flight,
     // and it deliberately omits the token.
+    // The RESOLVED configuration — the same answer `doctor` and the effective card give — not the
+    // settings document, whose unsaved fields are schema defaults (daemon, no URL). Printing those
+    // made a profile configured in the shared file report "daemon" while memory talked to a
+    // self-hosted server.
+    //
+    // `resolveHostMemory`, NOT a bare `loadConfig`: the resolver is `loadConfig` + `deriveBankId` +
+    // `applyBankConfig` (see the config route's own note below), so a `banks.<id>` or `paths` section
+    // that renames the bank, moves the endpoint or switches memory off for THIS directory would be
+    // invisible to a bare read — and the line would restate the contradiction it exists to remove.
+    // `src/bind-line-scope.test.ts` drives this, and fails on a bare read.
+    const bound = resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(settings));
+    const boundCfg = bound.cfg;
     log.info("dsh", "memory plugin bound", {
-      mode: settings.serverMode ?? DEFAULT_SETTINGS.serverMode,
-      enabled: settings.enabled !== false,
-      apiUrl: settings.apiUrl?.trim() || undefined,
+      mode: boundCfg.serverMode,
+      enabled: boundCfg.disabled !== true,
+      apiUrl: boundCfg.apiUrl?.trim() || undefined,
       uv: uv.added ? `found in ${uv.added}` : uv.alreadyOnPath ? "on PATH" : undefined,
       daemonModels: daemonModelCount || undefined,
     });

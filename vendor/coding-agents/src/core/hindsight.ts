@@ -475,6 +475,21 @@ export class HindsightClient {
       : " (no apiToken is configured, so no Authorization header was sent)";
   }
 
+  /**
+   * Response text with this client's own credential removed.
+   *
+   * A response body is UNTRUSTED input: a gateway or proxy may echo the request's
+   * `Authorization` header back in a 4xx, and this message becomes plugin.log, diag and a
+   * model-facing tool error. `apiToken` above promises the value is never reported, so it is
+   * replaced here — the bare token and the header spelling both — while the status and the
+   * server's own words survive.
+   */
+  private redactToken(text: string): string {
+    const token = this.token;
+    if (!token) return text;
+    return text.split(`Bearer ${token}`).join("Bearer [redacted]").split(token).join("[redacted]");
+  }
+
   bankUrl(suffix = ""): string {
     return `${this.apiUrl}/v1/default/banks/${encodeURIComponent(this.bank)}${suffix}`;
   }
@@ -508,7 +523,7 @@ export class HindsightClient {
     }
     if (!r.ok && r.status !== 404 && !tolerate.includes(r.status))
       throw new Error(
-        `${method} ${url} -> ${r.status} ${await r.text()}${this.authHint(r.status)}`
+        `${method} ${url} -> ${r.status} ${this.redactToken(await r.text())}${this.authHint(r.status)}`
       );
     return r;
   }
@@ -687,8 +702,15 @@ export class HindsightClient {
   async hasDocuments(): Promise<boolean> {
     const r = await this.req("GET", this.bankUrl("/documents?limit=1"));
     if (r.status === 404) return false;
-    const j = (await r.json()) as { items?: unknown[]; total?: number };
-    return (j.total ?? j.items?.length ?? 0) > 0;
+    const j = (await r.json()) as { items?: unknown; total?: unknown };
+    // Only a listing can answer "empty". A body that carries neither field is an answer this
+    // client could not read — an older or renamed server, a proxy page, a truncated chunk — and
+    // its own contract says any non-404 failure THROWS so the caller can tell "empty" from
+    // "unknown". Coercing it to 0 made a shape-changed 200 read as a brand-new bank, which
+    // suppressed the first prompt's synthesis with nothing in the report saying so.
+    if (typeof j.total === "number") return j.total > 0;
+    if (Array.isArray(j.items)) return j.items.length > 0;
+    throw new Error("hasDocuments: the server answered 200 without a document listing");
   }
 
   /** Configure the bank: POST the coding bank manifest to /import (missions, retain strategies,
@@ -770,18 +792,20 @@ export class HindsightClient {
 
   /** Count of operations still ACTIVE on this bank — the list includes terminal ops (completed/
    *  failed/cancelled), so filter by status. Powers syncStatus's "extractions drained" check. */
-  async activeOperations(): Promise<number> {
+  async activeOperations(): Promise<number | null> {
     const r = await this.req("GET", this.bankUrl("/operations"));
+    let j: { operations?: unknown; items?: unknown };
     try {
-      const j = (await r.json()) as {
-        operations?: { status?: string }[];
-        items?: { status?: string }[];
-      };
-      const ops = j.operations ?? j.items ?? [];
-      return ops.filter((o) => !TERMINAL.has((o?.status || "").toLowerCase())).length;
+      j = (await r.json()) as typeof j;
     } catch {
-      return 0;
+      return null;
     }
+    const ops = Array.isArray(j.operations) ? j.operations : Array.isArray(j.items) ? j.items : undefined;
+    // No operation list is "the server can't report", which `SyncStatus.activeOps` spells as null
+    // and `synced` refuses to treat as a drained queue. Returning 0 here certified a drain nobody
+    // observed and made every consumer print "synced".
+    if (ops === undefined) return null;
+    return ops.filter((o) => !TERMINAL.has((((o as { status?: unknown })?.status as string) || "").toLowerCase())).length;
   }
 
   /**

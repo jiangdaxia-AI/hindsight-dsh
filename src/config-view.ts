@@ -35,6 +35,7 @@ export type ConfigView = Pick<
   | "backgroundRecall"
   | "injectTimeoutMs"
   | "recallOptions"
+  | "recallOmit"
   | "recallToolBudget"
   | "recallToolMaxTokens"
   | "recallChannels"
@@ -147,9 +148,21 @@ export function effectiveConfigOf(
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
     backgroundRecall: cfg.backgroundRecall === true,
     injectTimeoutMs: cfg.injectTimeoutMs,
-    autoRecallTypes: typesUnreadable ? "unknown" : recall.types,
-    autoRecallBudget: budgetUnreadable ? "unknown" : legacy.budget,
-    autoRecallMaxTokens: legacy.maxTokens ?? 0,
+    autoRecallTypes: recall.types,
+    autoRecallBudget: legacy.budget,
+    // A cap the page cleared to 0 is written as an ABSENT key plus `recallOmit` (fields.ts), which
+    // is exactly what `statusPolicyOf` reads as `cap none`. `legacy.maxTokens` maps that same
+    // absence to the runtime's 2000 default, so the card must consult the stated omission or the
+    // two front doors disagree about a deliberate 0. The omission counts as the LEGACY knob's own
+    // only while no channel key owns the cap: a channel cap (`capExplicit`) that removes
+    // `max_tokens` from the body leaves the legacy value as the file's, which the card keeps
+    // reporting (a scoped `recallOptions` replacement must survive a save).
+    autoRecallMaxTokens:
+      cfg.recallOptions?.max_tokens === undefined &&
+      cfg.recallOmit?.includes("max_tokens") === true &&
+      cfg.recallChannels?.sync.capExplicit !== true
+        ? 0
+        : (legacy.maxTokens ?? 0),
     recallOptions: baseOptions,
     recallToolBudget: cfg.recallToolBudget,
     recallToolMaxTokens: cfg.recallToolMaxTokens ?? 0,

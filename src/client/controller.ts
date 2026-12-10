@@ -338,6 +338,16 @@ export class HindsightCardController {
   /** When this page last asked for a setup, to tell "not answered yet" from "never asked". */
   private setupRequestedAt: number | undefined;
   /**
+   * The status `at` that was already on screen when this page asked.
+   *
+   * An answer is a DIFFERENT write, not a write "newer than" a page clock: the status is stamped on
+   * the host and dsh web is opened from other machines, so comparing the two clocks hid a finished
+   * run forever when the host was behind and showed a previous run's failure as this click's answer
+   * when the host was ahead. `undefined` means nothing was on screen when the click happened, so
+   * any status is new.
+   */
+  private setupAnswerBaselineAt: number | undefined;
+  /**
    * The timer that ends an unanswered setup claim.
    *
    * `setupUnanswered` is computed from `Date.now()` inside `projection()`, but a projection only
@@ -637,6 +647,11 @@ export class HindsightCardController {
     this.failed = false;
     this.savedAt = undefined;
     this.saveNote = undefined;
+    // `saveBlocked` describes the save this page would make NOW. A reset is one of the three
+    // state-changing controls (with stage() and resetField()), so it must drop a refusal that was
+    // about the value it just replaced — otherwise the card keeps saying "Self-hosted needs an
+    // endpoint" after the user put the mode back to the factory default, and Save stays blocked.
+    this.saveBlocked = undefined;
     this.persistDraft();
     this.publish();
   }
@@ -771,6 +786,7 @@ export class HindsightCardController {
     if (this.effective("serverMode") !== "daemon" && !switchToLocal) return;
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     this.setupRequestedAt = Date.now();
+    this.setupAnswerBaselineAt = parseSetupStatus(this.scope.getSnapshot().value?.setupStatus)?.at;
     this.setupWriteFailed = false;
     this.armSetupAnswerTimer();
     // WHAT IT WRITES: the mode (when the click moves it), the master switch (unless the user just
@@ -1198,6 +1214,12 @@ export class HindsightCardController {
   private recallClaimOps(ops: readonly SettingsOp[]): SettingsOp[] {
     const touched = (field: string): boolean => ops.some((op) => op.path[0] === field);
     if (!RECALL_AUTO_FIELDS.some(touched)) return [];
+    // Claiming writes the group "with the value already in force". Without a successful effective
+    // read there IS no value in force: `inForce()` would fall back to the settings document and its
+    // schema defaults (observation / low / 2000) and write them over a file this page never saw, so
+    // one edit narrowed `types` and reset the cap. The user's own edit still travels; the untouched
+    // siblings wait until the read succeeds (the page shows the unreadable state and its Retry).
+    if (this.effectiveConfig === undefined) return [];
     // An older build already owns these through its own marker; naming them again would be
     // redundant, and would change what a legacy document means.
     if (this.scope.getSnapshot().value?.recallPolicyOwned === true) return [];
@@ -1606,9 +1628,10 @@ export class HindsightCardController {
   private projection(): CardState {
     const shell = this.form.shell();
     const setup = parseSetupStatus(this.scope.getSnapshot().value?.setupStatus);
-    // The host stamps its own clock, on this same machine: an answer newer than the request is an
-    // answer, and anything older is the previous run still on screen.
-    const answered = setup !== undefined && this.setupRequestedAt !== undefined && setup.at >= this.setupRequestedAt;
+    // An answer is a status this page was NOT already showing when it asked — identity, not an
+    // ordering between the host's clock (stamped into the status) and this page's clock.
+    const answered =
+      setup !== undefined && this.setupRequestedAt !== undefined && setup.at !== this.setupAnswerBaselineAt;
     const asking = this.setupRequestedAt !== undefined && !answered;
     // A host half that is not running writes nothing at all; after this long, saying "starting" is a
     // lie the user cannot act on, so the page stops claiming it.

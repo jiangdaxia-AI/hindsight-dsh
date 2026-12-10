@@ -24,7 +24,7 @@ export interface StatusClient {
   listDocumentIds(tag: string, tagsMatch?: "all" | "all_strict"): Promise<Set<string>>;
   listPages(): Promise<unknown>;
   knowledgePagesSupported?: boolean;
-  activeOperations(): Promise<number>;
+  activeOperations(): Promise<number | null>;
 }
 
 /** How much recent history the deepen engine targets with per-commit diffs. */
@@ -120,6 +120,9 @@ export async function syncStatus(
     synced:
       gitlogPresent &&
       (client.knowledgePagesSupported === false || pages.length > 0) &&
-      (activeOps ?? 0) === 0,
+      // `activeOps === null` means the server COULD NOT ANSWER about its extractions. Treating that
+      // as "none running" certified a drain this report never observed; only an answered zero is
+      // "no extraction still active".
+      activeOps === 0,
   };
 }
