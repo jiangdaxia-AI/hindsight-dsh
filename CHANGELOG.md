@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.4 — 2026-12-10
+
+### Fixed
+
+- **An unreadable recall class or depth is reported honestly without making the page unsavable.**
+  The effective card used to map a `recallOptions.types` this build cannot spell to `observation`
+  and an unreadable `budget` to `low`, claiming values the file never held and contradicting
+  `statusPolicyOf` beside it. It now marks them in `missing[]` — the existing "unknown" chip renders
+  them, so no locale key is invented — while the two fields stay schema-valid. The opaque original
+  rides through `recallOptionsBase` untouched, and a recall-group Save claims only the control the
+  user actually edited: the previous group claim wrote the value in force back for its siblings, so
+  a profile carrying an unreadable value could not save *anything* (`Config` rejects `"unknown"`).
+  The pre-channel budget keeps its provenance through `paths` and `banks` resolution, so an explicit
+  channel depth no longer reconstructs an opaque value as `low`.
+
+### Changed
+
+- **The settings page is grouped into four local views** — Overview / Memory / Connection /
+  Diagnostics — over the same controller, staged draft and Save/Discard form. Overview keeps the
+  status line, the effective behaviour and the libraries together; the detailed controls move to the
+  other three. Navigation is the host `Button`, the single 640px breakpoint is unchanged, and the
+  effective card keeps its `superseded` and `effectiveNotApplicable` markers with assertions. The
+  layout-order decision is documented in DESIGN.md separately from the implementation.
+
 ## 0.4.3 — 2026-12-10
 
 ### Fixed
