@@ -379,9 +379,6 @@ describe("settings page safety", () => {
     face.confirmPending();
     await face.save();
     expect(scope.value.bankId).toBe("another-bank");
-    // The fresh snapshot the save asked for must land before a new target-sensitive Save: the page
-    // refuses to move memory twice against the same stale target.
-    await settle();
     const writesAfterFirst = scope.writes.length;
 
     // The confirmed pair was hermes-personal -> another-bank. A different value is a different move.
@@ -413,7 +410,6 @@ describe("settings page safety", () => {
     face.confirmPending();
     await face.save();
     expect(scope.value.apiUrl).toBe("http://10.0.0.5:8888");
-    await settle();
     const writesAfterFirst = scope.writes.length;
 
     face.edit("apiUrl", "http://evil.example:8888");

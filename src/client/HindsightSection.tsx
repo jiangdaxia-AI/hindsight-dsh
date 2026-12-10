@@ -25,13 +25,12 @@
  * in roughly 564px: one column, full-width controls, a wrapping index, and nothing that needs a
  * second column to exist.
  */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Button,
   type FieldState,
   IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
-  Modal,
   RiskConfirmation,
   SettingsForm,
   SettingsSecretField,
@@ -97,15 +96,11 @@ export interface SectionProps {
   requestStage: (field: "serverMode" | "bankId" | "apiUrl", value: string) => void;
   confirmPending: () => void;
   cancelPending: () => void;
-  /** Re-read the document after a confirmed revision conflict, keeping the draft. */
-  reviewConflict: () => void;
   checkEndpoint: () => void;
   refreshLibraries: (all?: boolean) => void;
   askRemove: (bankId: string) => void;
   cancelRemove: () => void;
   confirmRemove: () => void;
-  /** Test-only: render one view without a click. The slot never passes this. */
-  initialView?: View;
 }
 
 const labelStyle: CSSProperties = { color: "var(--dsw-alias-label-primary)", fontSize: 13, fontWeight: 500, lineHeight: 1.5 };
@@ -139,9 +134,9 @@ const cardStyle: CSSProperties = {
 };
 const cardTitleStyle: CSSProperties = {
   color: "var(--dsw-alias-label-primary)",
-  fontSize: 13,
-  fontWeight: 600,
-  lineHeight: "20px",
+  fontSize: 16,
+  fontWeight: 500,
+  lineHeight: "24px",
   margin: 0,
   padding: "12px 0 2px",
 };
@@ -635,7 +630,6 @@ function LibrarySkeletons() {
 function LibrariesCard({
   t,
   state,
-  stale,
   onRefresh,
   onAskRemove,
   onCancelRemove,
@@ -644,7 +638,6 @@ function LibrariesCard({
   t: Translate;
   state: LibrariesState;
   /** The fresh effective snapshot after a save has not landed yet: no delete against an old target. */
-  stale: boolean;
   onRefresh: () => void;
   onAskRemove: (bankId: string) => void;
   onCancelRemove: () => void;
@@ -706,7 +699,7 @@ function LibrariesCard({
         </p>
       ) : null}
       {state.removedLabel === undefined ? null : (
-        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-success-primary)", margin: "6px 0 0" }}>
+        <p style={{ ...hintStyle, color: "var(--dsw-alias-state-success-primary)", margin: "6px 0 0" }} aria-live="polite">
           {t("libraryRemoved", { name: state.removedLabel })}
         </p>
       )}
@@ -764,7 +757,7 @@ function LibrariesCard({
               // Locked per row: the bank being deleted (whose confirm button became the in-flight
               // delete) and nothing else — a delete in flight must not block the rest of the list,
               // and a stale target blocks the delete until the fresh snapshot lands.
-              disabled={stale || (busy && row.bankId === state.deleting)}
+              disabled={busy && row.bankId === state.deleting}
               onRemove={() => {
                 onAskRemove(row.bankId);
               }}
@@ -819,7 +812,7 @@ interface Readiness {
  * memory is "on" comes from the value in force, never from the draft.
  */
 function readinessOf(t: Translate, state: CardState, daemon: boolean): Readiness {
-  if (state.setupUnavailable) {
+  if (daemon && state.setupUnavailable) {
     return {
       state: "warning",
       title: t("setupOutdated"),
@@ -828,7 +821,7 @@ function readinessOf(t: Translate, state: CardState, daemon: boolean): Readiness
       running: false,
     };
   }
-  if (state.setupUnanswered) {
+  if (daemon && state.setupUnanswered) {
     return {
       state: "error",
       title: t("setupUnanswered"),
@@ -837,7 +830,7 @@ function readinessOf(t: Translate, state: CardState, daemon: boolean): Readiness
       running: false,
     };
   }
-  if (state.setupPending || state.setup?.phase === "running") {
+  if (daemon && (state.setupPending || state.setup?.phase === "running")) {
     return {
       state: "ongoing",
       title: t("setupRunning"),
@@ -920,7 +913,7 @@ function readinessOf(t: Translate, state: CardState, daemon: boolean): Readiness
   return {
     state: "idle",
     title: t("statusOn"),
-    detail: `${t(`serverMode.${state.serverMode}`)} · ${t("connectionNotChecked")}`,
+    detail: `${t(`serverMode.${state.serverModeInForce}`)} · ${t("connectionNotChecked")}`,
     action: { label: t("checkNow"), kind: "check" },
     running: false,
   };
@@ -936,7 +929,6 @@ function effectiveAutoInject(state: CardState): string {
 function recallAllOffOf(state: CardState): boolean | undefined {
   const eff = state.effective;
   if (eff === undefined) return undefined;
-  if (typeof eff.recallChannelsAllOff === "boolean") return eff.recallChannelsAllOff;
   const depths = [eff.syncRecallDepth, eff.backgroundPromptDepth, eff.backgroundAssistantDepth];
   const known = depths.every((depth) => (RECALL_CHANNEL_DEPTHS as readonly string[]).includes(depth));
   return known ? depths.every((depth) => depth === "off") : undefined;
@@ -970,7 +962,7 @@ function MemoryOverview({
   onToggleEnabled: (next: boolean) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
-  const running = state.setupPending || state.setup?.phase === "running";
+  const running = daemon && (state.setupPending || state.setup?.phase === "running");
   useEffect(() => {
     if (!running && !state.setupUnanswered) return;
     const timer = setInterval(() => {
@@ -1198,7 +1190,9 @@ function ViewNav({ t, view, onSelect }: { t: Translate; view: View; onSelect: (n
   return (
     <nav data-hindsight-nav="true" aria-label={t("views")} style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
       {VIEWS.map((candidate) => (
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
           key={candidate}
           type="button"
           data-view={candidate}
@@ -1206,7 +1200,7 @@ function ViewNav({ t, view, onSelect }: { t: Translate; view: View; onSelect: (n
           onClick={() => onSelect(candidate)}
         >
           {t(`view.${candidate}`)}
-        </button>
+        </Button>
       ))}
     </nav>
   );
@@ -1224,6 +1218,23 @@ function ConfirmTarget({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const previous = typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null);
+    // The Apply button is the first control in the dialog, so focusing the box's first button both
+    // lands the user on the affirmative action and keeps the trap inside the card.
+    (boxRef.current?.querySelector?.("button") as HTMLElement | null | undefined)?.focus?.();
+    const onKey = (event: { key?: string; preventDefault?: () => void }) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault?.();
+      onCancel();
+    };
+    if (typeof document !== "undefined") document.addEventListener?.("keydown", onKey);
+    return () => {
+      if (typeof document !== "undefined") document.removeEventListener?.("keydown", onKey);
+      previous?.focus?.();
+    };
+  }, [onCancel]);
   const subject =
     pending.field === "bankId"
       ? t("confirmBank")
@@ -1235,35 +1246,28 @@ function ConfirmTarget({
             ? t("confirmOptIn")
             : t("confirmMode");
   return (
-    <Modal
-      open
-      onClose={onCancel}
-      title={subject}
-      closeLabel={t("confirmCancel")}
-      description={`${t("confirmFrom")} ${pending.from || "—"} → ${pending.to || "—"}`}
-      footer={
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>
-          {/* Cancel is the first control, which is where the host modal puts initial focus. */}
-          <Button variant="outline" size="sm" type="button" data-modal-autofocus="true" onClick={onCancel}>
-            {t("confirmCancel")}
-          </Button>
-          <Button variant="primary" size="sm" type="button" onClick={onConfirm}>
-            {t("confirmApply")}
-          </Button>
-        </div>
-      }
-    >
-      <p style={hintStyle} data-confirm-staging-hint="true">
-        {t("confirmStagingHint")}
+    <div ref={boxRef} style={noticeStyle} role="alertdialog" aria-modal="true" aria-label={subject} data-confirm={pending.field} tabIndex={-1}>
+      <p style={{ ...labelStyle, margin: 0 }}>{subject}</p>
+      <p style={hintStyle} data-confirm-staging-hint="true">{t("confirmStagingHint")}</p>
+      <p style={{ ...hintStyle, margin: "4px 0 8px" }}>
+        {t("confirmFrom")} <code style={effectiveValueStyle}>{pending.from || "—"}</code> →{" "}
+        <code style={effectiveValueStyle}>{pending.to || "—"}</code>
       </p>
       {pending.also?.map(({ field, from, to }) => (
-        <p key={field} style={hintStyle}>
-          {t(field)}: <code style={effectiveValueStyle}>{from || "—"}</code> → <code style={effectiveValueStyle}>{to || "—"}</code>
-        </p>
+        <p key={field} style={hintStyle}>{t(field)}: <code>{from || "—"}</code> → <code>{to || "—"}</code></p>
       ))}
-    </Modal>
+      <div style={{ display: "flex", gap: 8 }}>
+        <Button variant="primary" size="sm" type="button" onClick={onConfirm}>
+          {t("confirmApply")}
+        </Button>
+        <Button variant="outline" size="sm" type="button" onClick={onCancel}>
+          {t("confirmCancel")}
+        </Button>
+      </div>
+    </div>
   );
 }
+
 
 /** A number/text value field, wired to the form's edit verb. */
 function valueFieldOf({
@@ -1731,10 +1735,17 @@ function ConnectionView({
 /** One label/value pair in the diagnostics snapshot. */
 function SnapshotRow({ t, state, field, value }: { t: Translate; state: CardState; field: string; value: string }) {
   const unknown = state.unknownEffective.includes(field);
+  const eff = state.effective;
+  const applies = eff === undefined || (
+    ["autoInjectEveryTurn"].includes(field) ? eff.enabled && ["pages", "recall"].includes(eff.autoInject) :
+    field === "backgroundRecall" ? eff.enabled && eff.autoInject === "recall" :
+    ["syncRecallDepth", "syncRecallMaxTokens", "backgroundPromptDepth", "backgroundPromptMaxTokens", "backgroundAssistantDepth", "backgroundAssistantMaxTokens"].includes(field) ? eff.enabled && eff.autoInject !== "none" :
+    ["retainSessions", "compactionAware", "autoSeed", "codeFactEnabled"].includes(field) ? eff.enabled : true);
+  const marker = (eff?.supersededRecallKeys ?? []).includes(field) ? ` · ${t("superseded")}` : "";
   return (
     <div style={snapshotRowStyle} data-effective-field={field}>
       <dt style={hintStyle}>{t(field)}</dt>
-      <dd style={effectiveValueStyle}>{unknown ? t("unknownValue") : value}</dd>
+      <dd style={effectiveValueStyle}>{unknown ? t("unknownValue") : value + marker + (applies ? "" : ` · ${t("effectiveNotApplicable")}`)}</dd>
     </div>
   );
 }
@@ -1771,7 +1782,7 @@ function DiagnosticsView({
           </Button>
         }
       >
-        <p style={{ ...hintStyle, margin: "2px 0 6px", overflowWrap: "anywhere" }}>
+        <p style={{ ...hintStyle, margin: "2px 0 6px", overflowWrap: "anywhere" }} aria-live="polite">
           {state.check.status === "idle"
             ? t("checkIdle")
             : state.check.status === "checking"
@@ -1842,7 +1853,7 @@ function DiagnosticsView({
 }
 
 /** The save/blocked/adoption/conflict lines, next to the form's own footer. */
-function SaveFeedback({ t, state, onReview, onDiscard }: { t: Translate; state: CardState; onReview: () => void; onDiscard: () => void }) {
+function SaveFeedback({ t, state }: { t: Translate; state: CardState }) {
   const blocked =
     state.saveBlocked === "pending"
       ? t("saveBlockedPending")
@@ -1852,44 +1863,13 @@ function SaveFeedback({ t, state, onReview, onDiscard }: { t: Translate; state: 
           ? t("readOnly")
           : state.saveBlocked === "endpoint"
             ? t("saveBlockedEndpoint")
-            : state.saveBlocked === "stale"
-              ? t("saveBlockedStale")
-              : state.saveBlocked === "conflict"
-                ? t("saveBlockedConflict")
-                : undefined;
-  const format = (field: string, value: unknown) => formatFieldValue(t, field, value) || t("emptyValue");
+            : undefined;
   return (
-    <div data-save-feedback="true">
+    <div data-save-feedback="true" aria-live="polite">
       {blocked === undefined ? null : (
         <p style={{ ...hintStyle, color: "var(--dsw-alias-state-warn-primary)", margin: "8px 0 0" }} data-save-blocked={state.saveBlocked}>
           {blocked}
         </p>
-      )}
-      {state.saveConflict === undefined ? null : (
-        <div style={noticeStyle} data-save-conflict="true">
-          <p style={{ ...labelStyle, margin: 0 }}>{t("conflictTitle")}</p>
-          <p style={{ ...hintStyle, margin: "4px 0 8px" }}>{t("conflictBody")}</p>
-          <dl style={{ display: "grid", gap: 6, margin: "0 0 8px" }}>
-            {state.saveConflict.rows.map((row) => (
-              <div key={row.field} style={{ minWidth: 0 }} data-conflict-field={row.field}>
-                <dt style={labelStyle}>{t(row.field)}</dt>
-                <dd style={{ ...hintStyle, display: "flex", flexWrap: "wrap", gap: "2px 10px", margin: "2px 0 0" }}>
-                  <span>{`${t("conflictBefore")}: `}<code style={effectiveValueStyle}>{format(row.field, row.before)}</code></span>
-                  <span>{`${t("conflictNow")}: `}<code style={effectiveValueStyle}>{format(row.field, row.now)}</code></span>
-                  <span>{`${t("conflictDraft")}: `}<code style={effectiveValueStyle}>{format(row.field, row.draft)}</code></span>
-                </dd>
-              </div>
-            ))}
-          </dl>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <Button variant="outline" size="sm" type="button" onClick={onReview}>
-              {t("conflictReview")}
-            </Button>
-            <Button variant="ghost" size="sm" type="button" onClick={onDiscard}>
-              {t("conflictDiscard")}
-            </Button>
-          </div>
-        </div>
       )}
       {state.saveNote === "no-change" ? (
         <p style={hintStyle} data-save-note="no-change">
@@ -1913,12 +1893,12 @@ function SaveFeedback({ t, state, onReview, onDiscard }: { t: Translate; state: 
 export function HindsightSection(props: SectionProps) {
   const { t } = props;
   const state = props.useHindsightCard((snapshot) => snapshot);
-  const [view, setView] = useState<View>(props.initialView ?? "overview");
+  const [view, setView] = useState<View>("overview");
   // The unsaved-draft guard deliberately lives in the plugin entrypoint (`index.tsx`), not here:
   // the host's Settings dialog unmounts this section on every close path, so an effect here would
   // drop the guard exactly while the controller still holds the draft. See `watchDirty`.
   const disabled = !state.writable || state.saving;
-  const daemon = state.serverMode === "daemon";
+  const daemon = state.serverModeInForce === "daemon";
   const allOff = recallAllOffOf(state);
   return (
     <SettingsForm
@@ -1936,13 +1916,8 @@ export function HindsightSection(props: SectionProps) {
       {/* One column, 720px. The slot's own width is ~564px, and DESIGN promises the same page at
           375px; these rules size by CONTAINER (with a width fallback), not by window. */}
       <style>
-        {"[data-hindsight-page]{max-width:720px;width:100%;min-width:0;container-type:inline-size}" +
-          "[data-hindsight-nav]{display:flex;flex-wrap:wrap;gap:4px;border-bottom:0.5px solid var(--dsw-alias-border-l2);margin:0 0 12px;padding:0 0 6px}" +
-          "[data-hindsight-nav] button{background:transparent;border:0;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:13px;font-weight:500;line-height:20px;min-height:32px;padding:6px 10px}" +
-          "[data-hindsight-nav] button[aria-current=\"page\"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}" +
-          "[data-hindsight-nav] button:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:2px}" +
-          "@media (hover:hover){[data-hindsight-nav] button:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}" +
-          "@container (max-width:520px){[data-hindsight-page] [data-switch-row],[data-hindsight-page] [data-select-row]{flex-direction:column;align-items:stretch;gap:8px}[data-hindsight-page] [data-switch-row] button,[data-hindsight-page] [data-status-action] button{min-height:44px}}" +
+        {"[data-hindsight-page]{max-width:720px;width:100%;min-width:0}" +
+          "[data-hindsight-nav]{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px;padding:0 0 6px}" +
           "@media (max-width:640px){[data-hindsight-page] [data-switch-row],[data-hindsight-page] [data-select-row]{flex-direction:column;align-items:stretch;gap:8px}[data-hindsight-page] [data-switch-row] button,[data-hindsight-page] [data-status-action] button{min-height:44px}}"}
       </style>
       <div style={pageStyle} data-hindsight-page="true">
@@ -1977,7 +1952,6 @@ export function HindsightSection(props: SectionProps) {
             <LibrariesCard
               t={t}
               state={state.libraries}
-              stale={state.effectiveStale}
               onRefresh={props.refreshLibraries}
               onAskRemove={props.askRemove}
               onCancelRemove={props.cancelRemove}
@@ -2000,7 +1974,7 @@ export function HindsightSection(props: SectionProps) {
           <ConnectionView
             t={t}
             state={state}
-            daemon={daemon}
+            daemon={state.serverMode === "daemon"}
             disabled={disabled}
             onStage={props.stage}
             onResetStaged={props.resetStagedField}
@@ -2013,7 +1987,7 @@ export function HindsightSection(props: SectionProps) {
           <DiagnosticsView t={t} state={state} daemon={daemon} disabled={disabled} onCheck={props.checkEndpoint} />
         )}
 
-        <SaveFeedback t={t} state={state} onReview={props.reviewConflict} onDiscard={props.discard} />
+        <SaveFeedback t={t} state={state} />
       </div>
     </SettingsForm>
   );

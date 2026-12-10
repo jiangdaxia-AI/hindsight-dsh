@@ -293,7 +293,7 @@ export const Button = (props: {
 }) =>
   createElement(
     "button",
-    { type: props.type, "aria-label": props["aria-label"], disabled: props.disabled, onClick: props.onClick },
+    { ...props },
     props.icon ?? null,
     props.children ?? null,
   );

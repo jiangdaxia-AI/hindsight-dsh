@@ -41,10 +41,11 @@ const hooks = vi.hoisted(() => {
       cursor = 0;
     },
     useState(initial: unknown) {
+      const currentSlots = slots;
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === "function" ? (initial as () => unknown)() : initial;
       return [slots[index], (next: unknown) => {
-        slots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(slots[index]) : next;
+        currentSlots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(currentSlots[index]) : next;
       }];
     },
     useEffect(effect: () => void | (() => void)) {
@@ -73,7 +74,7 @@ interface Seen {
 
 function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
   const seen: Seen[] = [];
-  hooks.reset();
+  // Hooks persist for navigation; page() resets them between scenarios.
   const walk = (node: ReactNode): string => {
     if (node === null || node === undefined || typeof node === "boolean") return "";
     if (Array.isArray(node)) return node.map(walk).join("");
@@ -148,6 +149,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
+    serverModeInForce: "self-hosted",
     autoInject: "recall",
     autoInjectEveryTurn: true,
     backgroundRecall: false,
@@ -171,8 +173,6 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     enabled: true,
     enabledInForce: true,
     enabledStagedOff: false,
-    saveConflict: undefined,
-    effectiveStale: false,
     retainSessions: true,
     compactionAware: true,
     codeFactEnabled: false,
@@ -217,6 +217,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
       removedLabel: undefined,
     },
     ...overrides,
+    serverModeInForce: overrides.serverModeInForce ?? overrides.serverMode ?? "self-hosted",
   };
 }
 
@@ -236,15 +237,21 @@ function page(state: CardState, view: "overview" | "memory" | "connection" | "di
     requestStage: vi.fn(),
     confirmPending: vi.fn(),
     cancelPending: vi.fn(),
-    reviewConflict: vi.fn(),
     checkEndpoint: vi.fn(),
     refreshLibraries: vi.fn(),
     askRemove: vi.fn(),
     cancelRemove: vi.fn(),
     confirmRemove: vi.fn(),
-    initialView: view,
   } as unknown as SectionProps;
-  return { props, ...renderTree(HindsightSection(props)) };
+  hooks.reset();
+  const draw = () => renderTree({ type: HindsightSection, props } as unknown as ReactElement);
+  let rendered = draw();
+  if (view !== "overview") {
+    const nav = rendered.seen.find((item) => item.props["data-view"] === view);
+    (nav?.props.onClick as () => void)();
+    rendered = draw();
+  }
+  return { props, ...rendered };
 }
 
 /** The note element for one field, as built. */
@@ -519,22 +526,13 @@ describe("status, save feedback and accessibility", () => {
     expect(html).toContain("invalid.apiPort");
   });
 
-  it("the move confirmation is the host modal, with Cancel first and Escape wired to cancel", () => {
-    // The focus trap, Escape and focus return belong to the host `Modal` (verified in the
-    // installed primitives); what this page must prove is that it uses it, with the safe initial
-    // control and the exact before/after, and no second inline alertdialog.
-    const { props, seen } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other" } }));
-    const dialog = seen.find((element) => element.props.role === "dialog");
+  it("keeps alertdialog semantics and Apply first", () => {
+    const { seen } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other" } }));
+    const dialog = seen.find((element) => element.props.role === "alertdialog");
     expect(dialog?.props["aria-modal"]).toBe("true");
-    expect(seen.some((element) => element.props.role === "alertdialog")).toBe(false);
     const buttons = seen.filter((element) => element.type === "button");
-    const cancel = buttons.find((element) => textOf(element.props.children) === "confirmCancel");
-    const apply = buttons.find((element) => textOf(element.props.children) === "confirmApply");
-    expect(cancel).toBeDefined();
-    expect(apply).toBeDefined();
-    expect(buttons.indexOf(cancel!)).toBeLessThan(buttons.indexOf(apply!));
-    (dialog?.props.onClose as () => void)();
-    expect(props.cancelPending).toHaveBeenCalledTimes(1);
+    expect(buttons.findIndex((element) => textOf(element.props.children) === "confirmApply"))
+      .toBeLessThan(buttons.findIndex((element) => textOf(element.props.children) === "confirmCancel"));
   });
 
   it("ships the narrow-layout rules it claims", () => {

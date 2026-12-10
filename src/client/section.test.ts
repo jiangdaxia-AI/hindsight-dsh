@@ -54,12 +54,13 @@ const hooks = vi.hoisted(() => {
       cursor = 0;
     },
     useState(initial: unknown) {
+      const currentSlots = slots;
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === "function" ? (initial as () => unknown)() : initial;
       return [
         slots[index],
         (next: unknown) => {
-          slots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(slots[index]) : next;
+          currentSlots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(currentSlots[index]) : next;
         },
       ];
     },
@@ -94,7 +95,7 @@ interface Seen {
  */
 function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
   const seen: Seen[] = [];
-  hooks.reset();
+  // Hooks persist for navigation; page() resets them between scenarios.
 
   const walk = (node: ReactNode): string => {
     if (node === null || node === undefined || typeof node === "boolean") return "";
@@ -153,6 +154,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "daemon",
+    serverModeInForce: "daemon",
     autoInject: "reflect",
     autoInjectEveryTurn: false,
     backgroundRecall: false,
@@ -176,8 +178,6 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     enabled: true,
     enabledInForce: true,
     enabledStagedOff: false,
-    saveConflict: undefined,
-    effectiveStale: false,
     retainSessions: true,
     compactionAware: true,
     codeFactEnabled: false,
@@ -243,16 +243,23 @@ function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "ov
     requestStage: vi.fn(),
     confirmPending: vi.fn(),
     cancelPending: vi.fn(),
-    reviewConflict: vi.fn(),
     checkEndpoint: vi.fn(),
     refreshLibraries: vi.fn(),
     askRemove: vi.fn(),
     cancelRemove: vi.fn(),
     confirmRemove: vi.fn(),
-    initialView: view,
     ...overrides,
+    serverModeInForce: overrides.serverModeInForce ?? overrides.serverMode ?? "self-hosted",
   } as unknown as SectionProps;
-  return { props, ...renderTree(HindsightSection(props)) };
+  hooks.reset();
+  const draw = () => renderTree({ type: HindsightSection, props } as unknown as ReactElement);
+  let rendered = draw();
+  if (view !== "overview") {
+    const nav = rendered.seen.find((item) => item.props["data-view"] === view);
+    (nav?.props.onClick as () => void)();
+    rendered = draw();
+  }
+  return { props, ...rendered };
 }
 
 /** The props handed to the one `RiskConfirmation` the page mounts. */

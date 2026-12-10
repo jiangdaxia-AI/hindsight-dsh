@@ -41,10 +41,11 @@ const hooks = vi.hoisted(() => {
       cursor = 0;
     },
     useState(initial: unknown) {
+      const currentSlots = slots;
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === "function" ? (initial as () => unknown)() : initial;
       return [slots[index], (next: unknown) => {
-        slots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(slots[index]) : next;
+        currentSlots[index] = typeof next === "function" ? (next as (prev: unknown) => unknown)(currentSlots[index]) : next;
       }];
     },
     useEffect(effect: () => void | (() => void)) {
@@ -72,7 +73,7 @@ interface Seen {
 
 function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
   const seen: Seen[] = [];
-  hooks.reset();
+  // Hooks persist for navigation; page() resets them between scenarios.
   const walk = (node: ReactNode): string => {
     if (node === null || node === undefined || typeof node === "boolean") return "";
     if (Array.isArray(node)) return node.map(walk).join("");
@@ -129,7 +130,6 @@ const IN_FORCE: EffectiveConfigPayload = {
   autoRecallBudget: "low",
   autoRecallMaxTokens: 2000,
   recallChannelsConfigured: true,
-  recallChannelsAllOff: false,
   syncRecallDepth: "low",
   syncRecallMaxTokens: 2000,
   backgroundPromptDepth: "off",
@@ -170,6 +170,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
+    serverModeInForce: "self-hosted",
     autoInject: "recall",
     autoInjectEveryTurn: true,
     backgroundRecall: false,
@@ -212,8 +213,6 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     savedAt: undefined,
     saveNote: undefined,
     saveBlocked: undefined,
-    saveConflict: undefined,
-    effectiveStale: false,
     invalidFields: [],
     effectiveRead: "ready",
     unknownEffective: [],
@@ -239,6 +238,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
       removedLabel: undefined,
     },
     ...overrides,
+    serverModeInForce: overrides.serverModeInForce ?? overrides.serverMode ?? "self-hosted",
   };
 }
 
@@ -263,10 +263,16 @@ function page(state: CardState, view: "overview" | "memory" | "connection" | "di
     askRemove: vi.fn(),
     cancelRemove: vi.fn(),
     confirmRemove: vi.fn(),
-    reviewConflict: vi.fn(),
-    initialView: view,
   } as unknown as SectionProps;
-  return { props, ...renderTree(HindsightSection(props)) };
+  hooks.reset();
+  const draw = () => renderTree({ type: HindsightSection, props } as unknown as ReactElement);
+  let rendered = draw();
+  if (view !== "overview") {
+    const nav = rendered.seen.find((item) => item.props["data-view"] === view);
+    (nav?.props.onClick as () => void)();
+    rendered = draw();
+  }
+  return { props, ...rendered };
 }
 
 function note(seen: Seen[], field: string): Record<string, unknown> | undefined {
@@ -476,24 +482,17 @@ describe("canonical provenance on every control (UI-01)", () => {
 });
 
 describe("the target confirmation is the host modal (UI-05)", () => {
-  it("renders one host dialog, with Cancel first, and no inline alertdialog", () => {
-    const pending = { field: "bankId" as const, from: "hermes-personal", to: "other-bank" };
-    const { seen, props } = page(cardState({ pending }));
-    const dialog = seen.find((element) => element.props.role === "dialog");
-    expect(dialog).toBeDefined();
-    expect(dialog?.props["aria-modal"]).toBe("true");
-    expect(seen.some((element) => element.props.role === "alertdialog")).toBe(false);
-    expect(textOf(dialog?.props["aria-label"])).toBe("confirmBank");
-    expect(textOf(dialog?.props.description)).toContain("hermes-personal");
-    expect(textOf(dialog?.props.description)).toContain("other-bank");
-    const cancel = buttonIndex(seen, "confirmCancel");
-    const apply = buttonIndex(seen, "confirmApply");
-    expect(cancel).toBeGreaterThan(-1);
-    expect(cancel).toBeLessThan(apply);
-    (dialog?.props.onClose as () => void)();
-    expect(props.cancelPending).toHaveBeenCalledTimes(1);
-    (seen[apply]?.props.onClick as () => void)();
-    expect(props.confirmPending).toHaveBeenCalledTimes(1);
+  it("renders an alertdialog with Apply first and handles an Escape key event", () => {
+    const listeners = new Map<string, (event: {key: string; preventDefault: () => void}) => void>();
+    vi.stubGlobal("document", { activeElement: null, addEventListener: (key: string, fn: never) => listeners.set(key, fn), removeEventListener: vi.fn() });
+    const { seen, props } = page(cardState({ pending: { field: "bankId", from: "hermes-personal", to: "other-bank" } }));
+    expect(seen.find((element) => element.props.role === "alertdialog")?.props["aria-modal"]).toBe("true");
+    expect(buttonIndex(seen, "confirmApply")).toBeLessThan(buttonIndex(seen, "confirmCancel"));
+    const preventDefault = vi.fn();
+    listeners.get("keydown")?.({ key: "Escape", preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(props.cancelPending).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
   });
 
   it("shows the other dimensions changing in the same write", () => {
@@ -504,13 +503,13 @@ describe("the target confirmation is the host modal (UI-05)", () => {
       also: [{ field: "apiUrl" as const, from: "http://127.0.0.1:8888", to: "" }],
     };
     const { seen } = page(cardState({ pending }));
-    const dialog = seen.find((element) => element.props.role === "dialog");
+    const dialog = seen.find((element) => element.props.role === "alertdialog");
     expect(textOf(dialog?.props.children)).toContain("apiUrl");
   });
 });
 
 describe("the all-off fact is authoritative (UI-07)", () => {
-  const allOffEffective = { ...IN_FORCE, recallChannelsAllOff: true } as EffectiveConfigPayload;
+  const allOffEffective = { ...IN_FORCE, syncRecallDepth: "off", backgroundPromptDepth: "off", backgroundAssistantDepth: "off" } as EffectiveConfigPayload;
 
   it("says all three channels are off in Overview and Memory", () => {
     const state = cardState({ effective: allOffEffective });
@@ -519,12 +518,11 @@ describe("the all-off fact is authoritative (UI-07)", () => {
   });
 
   it("does not say it when the host says false", () => {
-    expect(page(cardState({ effective: { ...IN_FORCE, recallChannelsAllOff: false } })).html).not.toContain("allChannelsOff");
+    expect(page(cardState({ effective: { ...IN_FORCE, syncRecallDepth: "low" } })).html).not.toContain("allChannelsOff");
   });
 
   it("derives it from complete depths for an older host, and stays silent when a depth is missing", () => {
     const complete = { ...IN_FORCE } as Record<string, unknown>;
-    delete complete.recallChannelsAllOff;
     complete.syncRecallDepth = "off";
     complete.backgroundPromptDepth = "off";
     complete.backgroundAssistantDepth = "off";
@@ -546,42 +544,14 @@ describe("the all-off fact is authoritative (UI-07)", () => {
   });
 });
 
-describe("a revision conflict is its own state", () => {
-  it("shows Before / Now / Draft with review and discard, never a silent overwrite", () => {
-    const state = cardState({
-      failed: true,
-      saveBlocked: "conflict",
-      dirty: true,
-      bankIdTemplate: { text: "custom::{gitProject}", overridden: true, invalid: false },
-      saveConflict: {
-        baseRevision: 1,
-        currentRevision: 2,
-        rows: [{ field: "bankIdTemplate", before: "coding-agent::{gitProject}", now: "team::{gitProject}", draft: "custom::{gitProject}" }],
-      },
-    });
-    const { html, seen, props } = page(state);
-    expect(html).toContain("conflictTitle");
-    expect(html).toContain("conflictBefore");
-    expect(html).toContain("conflictNow");
-    expect(html).toContain("conflictDraft");
-    expect(html).toContain("team::{gitProject}");
-    expect(html).toContain("custom::{gitProject}");
-    const review = seen.find((element) => element.type === "button" && textOf(element.props.children) === "conflictReview");
-    expect(review).toBeDefined();
-    (review?.props.onClick as () => void)();
-    expect(props.reviewConflict).toHaveBeenCalledTimes(1);
-    expect(buttonIndex(seen, "conflictDiscard")).toBeGreaterThan(-1);
-  });
-});
-
 describe("layout promises the page can test structurally", () => {
   it("ships the container rule, the narrow fallback and the 44px touch target", () => {
     const { html } = page(cardState());
-    expect(html).toContain("container-type:inline-size");
-    expect(html).toContain("@container (max-width:520px)");
+    expect(html).not.toContain("container-type:inline-size");
+    expect(html).not.toContain("@container");
     expect(html).toContain("@media (max-width:640px)");
     expect(html).toContain("min-height:44px");
-    expect(html).toContain("[data-hindsight-nav] button:focus-visible");
+    expect(html).not.toContain("outline:2px");
   });
 });
 

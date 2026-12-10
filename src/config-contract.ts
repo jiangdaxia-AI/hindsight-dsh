@@ -81,13 +81,6 @@ export interface EffectiveConfig {
   recallToolMaxTokens: number;
   /** True when at least one of the six channel keys is present in the effective config. */
   recallChannelsConfigured: boolean;
-  /**
-   * True when all three resolved channels are off — the explicit "no automatic memory".
-   *
-   * Optional on purpose: a host half from before UI-07 omits it, and the page must then treat the
-   * fact as unknown (or derive it only from three complete depths) rather than infer `false`.
-   */
-  recallChannelsAllOff?: boolean;
   /** Synchronous channel (A) depth: off | low | mid | high. */
   syncRecallDepth: string;
   /** Synchronous channel cap in tokens; 0 = no `max_tokens` sent. */
@@ -201,7 +194,6 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     ...(targetFallback && { targetFallback }),
     missing,
     ...(typeof raw.apiUrlExplicit === "boolean" ? { apiUrlExplicit: raw.apiUrlExplicit } : {}),
-    ...(typeof raw.recallChannelsAllOff === "boolean" ? { recallChannelsAllOff: raw.recallChannelsAllOff } : {}),
     ...(Array.isArray(raw.pageFields) && { pageFields: raw.pageFields.filter((key): key is string => typeof key === "string") }),
     source: raw.source === "page" ? "page" : "file",
     serverMode: text("serverMode") || "daemon",

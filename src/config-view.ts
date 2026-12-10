@@ -34,6 +34,7 @@ export type ConfigView = Pick<
   | "backgroundRecall"
   | "injectTimeoutMs"
   | "recallOptions"
+  | "recallOmit"
   | "recallToolBudget"
   | "recallToolMaxTokens"
   | "recallChannels"
@@ -139,15 +140,23 @@ export function effectiveConfigOf(
     injectTimeoutMs: cfg.injectTimeoutMs,
     autoRecallTypes: recall.types,
     autoRecallBudget: legacy.budget,
-    autoRecallMaxTokens: legacy.maxTokens ?? 0,
+    // A cap the page cleared to 0 is written as an ABSENT key plus `recallOmit` (fields.ts), which
+    // is exactly what `statusPolicyOf` reads as `cap none`. `legacy.maxTokens` maps that same
+    // absence to the runtime's 2000 default, so the card must consult the stated omission or the
+    // two front doors disagree about a deliberate 0. The omission counts as the LEGACY knob's own
+    // only while no channel key owns the cap: a channel cap (`capExplicit`) that removes
+    // `max_tokens` from the body leaves the legacy value as the file's, which the card keeps
+    // reporting (a scoped `recallOptions` replacement must survive a save).
+    autoRecallMaxTokens:
+      cfg.recallOptions?.max_tokens === undefined &&
+      cfg.recallOmit?.includes("max_tokens") === true &&
+      cfg.recallChannels?.sync.capExplicit !== true
+        ? 0
+        : (legacy.maxTokens ?? 0),
     recallOptions: baseOptions,
     recallToolBudget: cfg.recallToolBudget,
     recallToolMaxTokens: cfg.recallToolMaxTokens ?? 0,
     recallChannelsConfigured: channels.configured,
-    // The host's own answer to "does automatic memory deliver anything at all" — resolved from the
-    // channels, not from the three select values the page could see. Tri-state on the wire: absent
-    // for an older host half, never coerced to `false` there.
-    recallChannelsAllOff: channels.allOff === true,
     syncRecallDepth: channels.sync.depth,
     syncRecallMaxTokens: channels.sync.maxTokens ?? 0,
     backgroundPromptDepth: channels.backgroundPrompt.depth,
