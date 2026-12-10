@@ -124,6 +124,10 @@ async function main() {
     const client = new HindsightClient({
       apiUrl: API_URL,
       apiToken: API_TOKEN,
+      apiHeaders: cfg.apiHeaders,
+      pageScope: cfg.pageScope,
+      recallTags: cfg.recallTags,
+      recallTagsMatch: cfg.recallTagsMatch,
       bank: FINAL_BANK!,
       // Names the repository in every seeded page's query, so page synthesis can tell this
       // project's decisions from those of a dependency it merely discusses (#3476).
@@ -148,6 +152,7 @@ async function main() {
         harness: HARNESS,
         bankId: FINAL_BANK!,
         sessionId,
+        stampBranch: false,
       });
 
     await client.configureBank({

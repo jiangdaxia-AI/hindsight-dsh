@@ -41,7 +41,8 @@ import { diag } from "./core/diag";
 import { BackgroundRecall } from "./core/background-recall";
 import { formatRecallFallback, RECALL_INJECT_LEAD } from "./core/inject";
 import { DeliveredFactLedger, filterRecallFragment } from "./core/recall-channels";
-import type { ToolSpec } from "./core/knowledge-tools";
+import { buildKnowledgeTools, type ToolSpec } from "./core/knowledge-tools";
+import { HindsightClient } from "./core/hindsight";
 import { describeError, log } from "./core/log";
 import {
   planRehydration,
@@ -52,9 +53,28 @@ import {
 } from "./core/rehydration";
 import { buildRetainStamp, type RetainStamp } from "./core/retain-stamp";
 import { RuntimeCore } from "./core/runtime";
+import { withKeptToolInputs } from "./core/transcript-util";
 import { HINDSIGHT_PLUGIN, readDshEvents, type DshSessionEvent } from "./core/transcript-dsh";
 
 const HARNESS = "dsh";
+export interface DshSessionPersistence {
+  open(id: string, access: "read", opts?: {signal?: AbortSignal}): Promise<{ inheritedEventCount?: number; read(offset?: number, length?: number, opts?: {signal?: AbortSignal}): Promise<{ events: readonly DshSessionEvent[] }>; close(): Promise<void> }>;
+}
+const sessionStores: { store: DshSessionPersistence }[] = [];
+let sessionStore: DshSessionPersistence | undefined;
+export async function readPastSession(store: DshSessionPersistence, sessionId: string, signal?: AbortSignal): Promise<import("./core/chat").TransportTurn[]> {
+  const handle = await store.open(sessionId, "read", {signal});
+  try {
+    const { events } = await handle.read(undefined, undefined, {signal});
+    const prefix = handle.inheritedEventCount ?? 0;
+    if (!Number.isSafeInteger(prefix) || prefix < 0 || prefix > events.length) throw new Error("Invalid inherited session prefix");
+    return readDshEvents(events.slice(prefix));
+  }
+  finally { await handle.close(); }
+}
+export async function readStoredSession(sessionId: string, signal?: AbortSignal): Promise<import("./core/chat").TransportTurn[]> {
+  return sessionStore ? readPastSession(sessionStore, sessionId, signal) : [];
+}
 
 /** Cordis plugin name (loader diagnostics, and the `source.plugin` on everything we inject). */
 export const name = HINDSIGHT_PLUGIN;
@@ -73,6 +93,7 @@ interface DshSession {
   readonly events?: readonly DshSessionEvent[];
   /** Public accessor on DeepSeek Harness alpha.4+ (replaces the removed `events` property). */
   snapshotEvents?(): readonly DshSessionEvent[];
+  readonly inheritedEventCount?: number;
   /**
    * The ordered surface the model is actually sent (dsh's `Session.surface`): surface-event seqs in
    * model-visible order, with compacted ranges already removed. This is the authoritative answer to
@@ -292,11 +313,27 @@ let runtimeOverrides: (() => RawConfig | undefined) | undefined;
  *
  * @param source - returns the host's layer, or `undefined` to fall back to file + environment.
  */
+const runtimeSources: { source: (() => RawConfig | undefined) | undefined }[] = [];
+export function refreshRuntimeConfigSource(source: () => RawConfig | undefined): void {
+  if (runtimeSources.at(-1)?.source === source) setRuntimeConfigSource(source);
+}
+export function ownRuntimeConfigSource(source: (() => RawConfig | undefined) | undefined): () => void {
+  const owner = { source };
+  runtimeSources.push(owner);
+  setRuntimeConfigSource(source);
+  return () => {
+    const index = runtimeSources.indexOf(owner);
+    if (index < 0) return;
+    const wasTop = index === runtimeSources.length - 1;
+    runtimeSources.splice(index, 1);
+    if (wasTop) setRuntimeConfigSource(runtimeSources.at(-1)?.source);
+  };
+}
 export function setRuntimeConfigSource(source: (() => RawConfig | undefined) | undefined): void {
   runtimeOverrides = source;
   configGeneration += 1;
   assistantRecall.clear();
-  for (const workspace of workspaces.values()) void workspace?.core.flush();
+  for (const workspace of workspaces.values()) { workspace?.core.stopReplay(); void workspace?.core.flush(); }
   workspaces.clear();
 }
 
@@ -342,10 +379,11 @@ function workspaceFor(root: string): Workspace | undefined {
   const core = new RuntimeCore(client, bankId, cfg, HARNESS, root);
   // The write-back path reads the log back off the live agent — dsh keeps the whole session in
   // memory, so unlike opencode there is nothing to refetch over HTTP.
+  core.setPastSessionSource((id, signal) => withKeptToolInputs(cfg.keepToolInputs, () => readStoredSession(id, signal)));
   core.setTranscriptSource(async (sessionId) => {
     const agent = liveAgents.get(sessionId);
     // alpha.4+ removed Session.events; snapshotEvents() is the public accessor.
-    return agent ? readDshEvents(dshSessionEvents(agent.session)) : [];
+    return agent ? readDshEvents(dshSessionEvents(agent.session).slice(agent.session.inheritedEventCount ?? 0), cfg.keepToolInputs) : [];
   });
   const stampFor = (sessionId: string): RetainStamp =>
     buildRetainStamp(cfg, { directory: root, harness: HARNESS, bankId, sessionId });
@@ -1000,7 +1038,16 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
     },
 
     close(): void {
+      for (const workspace of workspaces.values()) workspace?.core.stopReplay();
       for (const session of assistantTurns.keys()) stopAssistant(session);
+      for (const sessionId of new Set([...backgroundTurns.keys(), ...liveAgents.keys()])) {
+        backgroundRecall.dispose(sessionId);
+        deliveredFacts.forget(sessionId);
+        for (const workspace of workspaces.values()) workspace?.core.disposeSession(sessionId);
+      }
+      backgroundTurns.clear();
+      liveAgents.clear();
+      injectedBlocks.clear();
     },
 
     disposed({ agent }: { agent: DshAgent }): void {
@@ -1021,7 +1068,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
         // handing it to `retainIfGrown` closes it: the dedupe gate makes whichever path lands
         // first the winner and the other a no-op, so there is no double-write either.
         try {
-          workspace.core.retainIfGrown(sessionId, readDshEvents(dshSessionEvents(agent.session)), "dispose");
+          workspace.core.retainIfGrown(sessionId, readDshEvents(dshSessionEvents(agent.session).slice(agent.session.inheritedEventCount ?? 0), workspace.core.keptToolInputRules), "dispose");
         } catch {
           /* a snapshot that cannot be read is the pre-existing behaviour: flush only */
         }
@@ -1372,12 +1419,11 @@ export function backgroundStatusTool(): DshLocalTool {
  * from the CALLING agent's workspace, because one process serves many repositories.
  */
 function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
-  // The registry is populated at plugin load, before any session exists, so the NAMES and schemas
-  // come from the launch directory's workspace and each call rebinds to its own caller's bank. The
-  // one consequence: if memory is off for the launch directory specifically (a `banks.<id>`
-  // opt-out) the tools are absent even for other repositories this process later serves.
-  const template = workspaceFor(fallbackRoot);
-  if (!template) return; // memory disabled where this process was launched
+  // No workspace resolution at registration: launch cwd must not select/create/seed a bank.
+  void fallbackRoot;
+  // Registration is descriptive only: a disabled launch cwd must not hide tools from enabled
+  // workspaces served later. The inert client is never sent a request; execute binds the caller.
+  const registrationSpecs = buildKnowledgeTools(new HindsightClient({ apiUrl: "http://127.0.0.1:9077", bank: "registration-only" }), "registration-only");
   for (const definition of [...compactionToolDefinitions(), backgroundStatusTool()]) {
     toolCtx.tools.register({
       name: definition.name,
@@ -1403,7 +1449,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
       },
     });
   }
-  for (const spec of specsOf(template)) {
+  for (const spec of registrationSpecs) {
     toolCtx.tools.register({
       name: spec.name,
       description: spec.description,
@@ -1414,7 +1460,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
       },
       async execute(args: Record<string, unknown>, exec: DshToolRunContext): Promise<string> {
         // Bind to the caller's repository, not to whichever workspace happened to load first.
-        const workspace = exec?.agent ? workspaceForAgent(exec.agent) : template;
+        const workspace = exec?.agent ? workspaceForAgent(exec.agent) : undefined;
         if (!workspace) return "Hindsight memory is disabled for this workspace.";
         const bound = specsOf(workspace).find((candidate) => candidate.name === spec.name);
         if (!bound) return `Hindsight tool ${spec.name} is unavailable.`;
@@ -1426,7 +1472,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
   // reaches a model is the failure mode worth catching, and this is the one line that shows it.
   const exposed = toolCtx.tools.schemas?.() ?? [];
   log.debug(HARNESS, "tools registered", {
-    count: specsOf(template).length,
+    count: registrationSpecs.length,
     hostCatalog: exposed.length,
     hindsight: exposed.filter((schema) => schema.name?.startsWith("hindsight_")).length,
   });
@@ -1479,6 +1525,19 @@ export function apply(ctx: DshContext): void {
   // recall, injection and write-back.
   ctx.inject(["tools"], (toolCtx) => {
     registerTools(toolCtx, process.cwd());
+  });
+  ctx.inject(["sessionPersistence"], (child) => {
+    const scoped = child as unknown as { sessionPersistence?: DshSessionPersistence; on?(event: string, callback: () => void): void };
+    if (!scoped.sessionPersistence) return;
+    const owned = { store: scoped.sessionPersistence };
+    sessionStores.push(owned);
+    sessionStore = owned.store;
+    scoped.on?.("dispose", () => {
+      const index = sessionStores.indexOf(owned);
+      if (index < 0) return;
+      sessionStores.splice(index, 1);
+      sessionStore = sessionStores.at(-1)?.store;
+    });
   });
 }
 

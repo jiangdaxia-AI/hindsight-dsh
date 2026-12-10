@@ -103,11 +103,11 @@ describe("an optional signal closes the request it was given", () => {
     await box.close();
   });
 
-  it("reports a 404 as no matches, exactly like the synchronous path", async () => {
+  it("reports an explicit missing-bank 404 as no matches, exactly like the synchronous path", async () => {
     const box = await stub();
     box.handler = (_req, res) => {
       res.writeHead(404, { "content-type": "application/json" });
-      res.end("{}");
+      res.end(JSON.stringify({ detail: "bank not found" }));
     };
     const client = clientOf(box.url);
     await expect(client.recallRaw("q", {}, { timeoutMs: 5_000, signal: new AbortController().signal })).resolves.toEqual(

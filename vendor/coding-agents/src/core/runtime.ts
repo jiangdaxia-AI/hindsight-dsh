@@ -24,13 +24,14 @@
  *   - flush()                       : host is exiting -> wait (bounded) for in-flight write-backs
  * No opencode/claude specifics live here — only the memory logic.
  */
-import type { Config } from "./config";
+import { type Config } from "./config";
+import { loadSessionContext } from "./session-context";
 import { AutoInject } from "./auto-inject";
 import { maybeAutoUpdate } from "./auto-update";
 import { DAEMON_WAIT_RETAIN_MS, DAEMON_WAIT_SESSION_START_MS, ensureDaemon } from "./daemon";
 import { diag } from "./diag";
 import { describeError, log, setLogLevel } from "./log";
-import type { HindsightClient } from "./hindsight";
+import { HindsightClient } from "./hindsight";
 import { buildKnowledgePreamble } from "./knowledge-injection";
 import { boundRecallQuery } from "./auto-inject";
 import { formatRecallFallback } from "./inject";
@@ -38,13 +39,14 @@ import { channelRecallOptions, type RecallChannelName, type RecallChannels } fro
 import { buildKnowledgeTools, type ToolSpec } from "./knowledge-tools";
 import { buildPageTrigger } from "./missions";
 import { retainLiveSession, type TransportTurn } from "./chat";
-import { memoryCursorStore } from "./retain-cursor";
+import type { RetainCursorStore } from "./retain-cursor";
 import { memoryUsageCursorStore, recordUsage } from "./usage";
 import { buildRetainStamp } from "./retain-stamp";
 import { buildSessionStartContext } from "./session-start";
 import { syncCompanionSkill } from "./skill-sync";
 import { buildStepOutput } from "./hook";
-import { readSessionCache, sessionCacheFile, writeSessionCache } from "./session-cache";
+import { fileCursorStore, orphanedCursors, readSessionCache, sessionCacheFile, writeSessionCache } from "./session-cache";
+const replaying = new Set<string>();
 
 const HARNESS = "opencode";
 /** How long `flush` holds a host's exit for in-flight write-backs: room for one retain request. */
@@ -54,11 +56,51 @@ export class RuntimeCore {
   private readonly turnCount = new Map<string, number>(); // sessionId -> user-turn counter (cadence)
   private readonly sessionState = new Map<string, { startTs: string; retainedTurns: number }>();
   /** Live write-back cursors. In memory, unlike the hook harnesses': this host outlives the session. */
-  private readonly cursors = memoryCursorStore();
+  private readonly cursors: RetainCursorStore;
   /** Turns already written to the usage log (core/usage.ts), per session. */
   private readonly usageCursors = memoryUsageCursorStore();
   /** Pulls a session's CURRENT transcript from the host (set by the adapter); see onSessionIdle. */
-  private fetchTranscript?: (sessionId: string) => Promise<TransportTurn[]>;
+  private fetchTranscript?: (sessionId: string, signal?: AbortSignal) => Promise<TransportTurn[]>;
+  private replayGeneration = 0;
+  private replayController?: AbortController;
+  stopReplay(): void { this.replayGeneration++; this.replayController?.abort(); }
+  private fetchPastSession?: (sessionId: string, signal?: AbortSignal) => Promise<TransportTurn[]>;
+  setPastSessionSource(fetch: (sessionId: string, signal?: AbortSignal) => Promise<TransportTurn[]>): void { this.fetchPastSession = fetch; }
+  private async replayOrphans(current: string): Promise<void> {
+    if (!this.fetchPastSession || replaying.has(this.harness)) return;
+    replaying.add(this.harness);
+    const deadline = Date.now() + 10_000;
+    const generation = this.replayGeneration;
+    try {
+      for (const { sessionId, cursor } of orphanedCursors(this.harness, { idleMs: 60_000, maxAgeMs: 7 * 86400_000 })) {
+        if (generation !== this.replayGeneration) break;
+        if (sessionId === current || Date.now() + 2_000 > deadline) continue;
+        if (!cursor.origin || cursor.origin.directory !== this.projectDir || cursor.origin.apiUrl !== this.cfg.apiUrl || cursor.bank !== this.bankId) continue;
+        const cfg = this.cfg;
+        const bankId = this.bankId;
+        if (cfg.disabled || !cfg.retainSessions) continue;
+        let turns: TransportTurn[];
+        const controller = new AbortController(); this.replayController = controller;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let abortListener: (() => void) | undefined;
+        try {
+          turns = await Promise.race([this.fetchPastSession(sessionId, controller.signal), new Promise<TransportTurn[]>((_, reject) => {
+            abortListener = () => reject(new Error("Stored session replay read cancelled"));
+            controller.signal.addEventListener("abort", abortListener, {once:true});
+            timer = setTimeout(() => controller.abort(), Math.max(1, deadline - Date.now()));
+          })]);
+        } catch { continue; } finally {
+          if (timer) clearTimeout(timer);
+          if (abortListener) controller.signal.removeEventListener("abort", abortListener);
+          if (this.replayController === controller) this.replayController = undefined;
+        }
+        if (generation !== this.replayGeneration || Date.now() >= deadline || !turns.length) continue;
+        const client = new HindsightClient({ apiUrl: cfg.apiUrl, apiToken: cfg.apiToken, apiHeaders: cfg.apiHeaders, bank: bankId, maxParallelRetains: cfg.maxParallelRetains, observationScopes: cfg.observationScopes });
+        try { await retainLiveSession(client, sessionId, turns, turns[0]?.timestamp ?? new Date().toISOString(), this.harness, { cursors: this.cursors, stamp: cursor.stamp, retryUntil: deadline }); }
+        catch (e) { diag(this.harness, "retain_replay_failed", { error: describeError(e) }); break; }
+      }
+    } finally { replaying.delete(this.harness); }
+  }
   /** Write-backs started and not yet settled — what `flush` waits for. */
   private readonly inFlight = new Set<Promise<void>>();
   /**
@@ -77,6 +119,7 @@ export class RuntimeCore {
    * multi-session host needs to know which sessions have had theirs; see `stepContext`.
    */
   private readonly deferredSessions = new Set<string>();
+  private readonly standingContext = new Map<string, { live: boolean; task: Promise<string>; delivered: boolean; controller: AbortController }>();
   /** Host-notice channel (opencode/Kilo: client.tui.showToast via the adapter). Optional, fail-open. */
   private notify?: (title: string, message: string) => void;
 
@@ -94,12 +137,15 @@ export class RuntimeCore {
      *  `{gitProject}` in retainTags names the repo the bank was derived from. */
     private readonly projectDir: string = process.cwd()
   ) {
+    this.cursors = fileCursorStore(harness);
     setLogLevel(cfg.logLevel);
     // Read off this workspace's Config, so a repo with its own `banks.<id>` override gets its own
     // patience — the same reason every other budget here is resolved from `cfg` and not from a
     // process-wide default.
     this.synthesis = new AutoInject({ patienceMs: cfg.reflectPatienceMs });
   }
+
+  get keptToolInputRules() { return this.cfg.keepToolInputs; }
 
   setNotifier(notify: (title: string, message: string) => void): void {
     this.notify = notify;
@@ -110,13 +156,13 @@ export class RuntimeCore {
    * no-ops, so hosts that can't refetch keep the old (lagging) turn-driven write-back rather than
    * retaining a stale transcript.
    */
-  setTranscriptSource(fetch: (sessionId: string) => Promise<TransportTurn[]>): void {
+  setTranscriptSource(fetch: (sessionId: string, signal?: AbortSignal) => Promise<TransportTurn[]>): void {
     this.fetchTranscript = fetch;
   }
 
   /** The hindsight_* knowledge + recall tools, bound to this bank, for the harness to register natively. */
   toolSpecs(): ToolSpec[] {
-    return buildKnowledgeTools(this.client, this.bankId, {
+    const tools = buildKnowledgeTools(this.client, this.bankId, {
       repoDir: this.projectDir,
       harness: this.harness,
       pageTrigger: buildPageTrigger(this.cfg),
@@ -133,10 +179,11 @@ export class RuntimeCore {
           bankId: this.bankId,
         }),
     });
+    return this.cfg.writeTools ? tools : tools.filter(tool => tool.annotations.readOnlyHint);
   }
 
   get writeBackEnabled(): boolean {
-    return this.cfg.retainSessions;
+    return !this.cfg.disabled && this.cfg.retainSessions;
   }
 
   /**
@@ -252,6 +299,16 @@ export class RuntimeCore {
     const deferred = deferMarkerConsumed || output.deferred === true;
 
     const blocks: string[] = [];
+    if (turn && this.cfg.sessionContext.length) {
+      let standing = this.standingContext.get(sessionId);
+      if (!standing) {
+        const controller = new AbortController();
+        standing = { live: true, delivered: false, controller, task: loadSessionContext(this.client, this.cfg.sessionContext, this.harness, controller.signal) };
+        this.standingContext.set(sessionId, standing);
+      }
+      const text = await standing.task;
+      if (standing.live && !standing.delivered) { standing.delivered = true; if (text) blocks.push(text); }
+    }
     // The SessionStart-equivalent preamble, injected once on the first turn (later turns get the
     // periodic refresh below). Built HERE, from this session's own roster, rather than reused from
     // plugin load: that one is a process-lifetime snapshot, so a host started before the pages
@@ -262,6 +319,8 @@ export class RuntimeCore {
         buildKnowledgePreamble(output.pages, {
           reflectOnNewGoals: this.cfg.autoInject !== "reflect",
           extra: this.cfg.toolGuideExtra,
+          writeTools: this.cfg.writeTools,
+          moments: this.cfg.toolGuideMoments,
           harness: this.harness,
         })
       );
@@ -400,6 +459,9 @@ export class RuntimeCore {
    * one apart from there. Cleared together, the two counters cannot disagree at any boundary.
    */
   disposeSession(sessionId: string): void {
+    const standing = this.standingContext.get(sessionId);
+    if (standing) { standing.live = false; standing.controller.abort(); }
+    this.standingContext.delete(sessionId);
     this.synthesis.dispose(sessionId);
     this.turnCount.delete(sessionId);
     this.sessionState.delete(sessionId);
@@ -619,6 +681,7 @@ export class RuntimeCore {
       .then(() =>
         retainLiveSession(this.client, sessionId, turns, startTs, this.harness, {
           cursors: this.cursors,
+          origin: { directory: this.projectDir, apiUrl: this.cfg.apiUrl },
           stamp: buildRetainStamp(this.cfg, {
             directory: this.projectDir,
             harness: this.harness,
@@ -642,7 +705,7 @@ export class RuntimeCore {
           session: sessionId,
           trigger,
         })
-      );
+      ).then(() => this.replayOrphans(sessionId));
     this.inFlight.add(write);
     void write.finally(() => this.inFlight.delete(write));
   }

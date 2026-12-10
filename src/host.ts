@@ -33,13 +33,15 @@
 import {
   apply as applyHindsight,
   inject as runtimeInject,
-  setRuntimeConfigSource,
+  refreshRuntimeConfigSource,
+  ownRuntimeConfigSource,
 } from "../vendor/coding-agents/src/dsh";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
 import { applyBankConfig, HOST_OVERRIDES_ENV, loadConfig } from "../vendor/coding-agents/src/core/config";
+import { ownEnv } from "./owned-env";
 import { deriveBankIdOrSkip } from "../vendor/coding-agents/src/core/bank";
-import { hasUvx, isServerHealthy, startDaemonDetached } from "../vendor/coding-agents/src/core/daemon";
+import { hasUvx, isServerHealthy, startDaemonDetached, ownPrivateDaemonEnv } from "../vendor/coding-agents/src/core/daemon";
 import { resolveHostMemory } from "../vendor/coding-agents/src/core/host-client";
 import { log } from "../vendor/coding-agents/src/core/log";
 import { SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-credentials";
@@ -165,9 +167,26 @@ function apiTokenOf(settings: Partial<DshSettings>): string | undefined {
  *
  * Exported for the test that proves a cleared setting clears the file.
  */
-export function publishSpawnCredentials(apiToken: string | undefined): void {
+const credentialOwners: { body?: string }[] = [];
+let credentialBase: { body: string; mode: number } | undefined;
+function ownSpawnCredentials() {
+  if (!credentialOwners.length) { try { credentialBase = { body: readFileSync(SPAWN_CREDENTIALS_PATH,"utf8"), mode: statSync(SPAWN_CREDENTIALS_PATH).mode & 0o777 }; } catch { credentialBase = undefined; } }
+  const owner: {body?:string} = {}; credentialOwners.push(owner);
+  return {
+    set(token: string | undefined, headers?: Record<string,string>) { if (!credentialOwners.includes(owner)) return; owner.body = token === undefined && !headers ? "" : JSON.stringify({apiToken:token,apiHeaders:headers}); if (credentialOwners.at(-1) === owner) publishSpawnCredentials(token,headers); },
+    dispose() {
+      const index=credentialOwners.indexOf(owner);if(index<0)return;const top=index===credentialOwners.length-1;credentialOwners.splice(index,1);
+      if(top && owner.body!==undefined) { try {
+        // Never delete a caller-provided path; restore only the bytes this owner actually wrote.
+        if(readFileSync(SPAWN_CREDENTIALS_PATH,"utf8")===owner.body){const next=credentialOwners.at(-1)?.body ?? credentialBase?.body ?? "";writeFileSync(SPAWN_CREDENTIALS_PATH,next,{mode:0o600});chmodSync(SPAWN_CREDENTIALS_PATH,credentialOwners.length?0o600:(credentialBase?.mode ?? 0o600));}
+      } catch { /* fail-open; no destructive path operation */ } }
+      if(!credentialOwners.length)credentialBase=undefined;
+    },
+  };
+}
+export function publishSpawnCredentials(apiToken: string | undefined, apiHeaders?: Record<string, string>): void {
   try {
-    const body = apiToken === undefined ? "" : JSON.stringify({ apiToken });
+    const body = apiToken === undefined && !apiHeaders ? "" : JSON.stringify({ apiToken, apiHeaders });
     writeFileSync(SPAWN_CREDENTIALS_PATH, body, { mode: 0o600 });
     // `mode` above only applies when the file is CREATED. A file left wider by an older build, a
     // rotation or a manual touch kept that mode while receiving the live token; the 0600 promise
@@ -350,8 +369,21 @@ function settleSettingsWrite(attempt: () => Promise<unknown>, label: string): Pr
  */
 export function apply(ctx: HostContext, config?: unknown): void {
   const source = () => toRuntimeConfig(readSettings(config));
+  let releaseSource: (() => void) | undefined;
+  const ownedOverrides = ownEnv(HOST_OVERRIDES_ENV);
+  const ownedDaemonEnv = ownPrivateDaemonEnv();
+  const ownedCredentials = ownSpawnCredentials();
+  let live = true;
+  const cleanup = () => {
+    live = false;
+    releaseSource?.(); releaseSource = undefined;
+    ownedOverrides.dispose();
+    ownedDaemonEnv.dispose();
+    ownedCredentials.dispose();
+  };
   try {
-    setRuntimeConfigSource(source);
+    releaseSource = ownRuntimeConfigSource(source);
+    ctx.on("dispose", cleanup);
     /**
      * Hand this process's resolved layer to every child it spawns — CREDENTIALS EXCEPTED.
      *
@@ -370,9 +402,10 @@ export function apply(ctx: HostContext, config?: unknown): void {
      * "process.env.HINDSIGHT_HOST_OVERRIDES"` in any session comes back credential-free.
      */
     const publishHostOverrides = (): void => {
-      const { apiToken: _redacted, ...layer } = source();
-      process.env[HOST_OVERRIDES_ENV] = JSON.stringify(layer);
-      publishSpawnCredentials(apiTokenOf(readSettings(config)));
+      if (!live) return;
+      const { apiToken: _redacted, apiHeaders: _headers, ...layer } = source();
+      ownedOverrides.set(JSON.stringify(layer));
+      ownedCredentials.set(apiTokenOf(readSettings(config)), _headers);
     };
     publishHostOverrides();
     /** The last setup request this process has acted on; an unchanged value is not a new request. */
@@ -457,7 +490,9 @@ export function apply(ctx: HostContext, config?: unknown): void {
       const generation = ++daemonModelGeneration;
       void (async () => {
         try {
-          await ensureDaemonProcessEnv();
+          const env = { ...process.env };
+          await ensureDaemonProcessEnv(env);
+          if (live && generation === daemonModelGeneration) ownedDaemonEnv.set(env);
         } catch {
           /* the daemon keeps whatever spawn environment it already had */
         }
@@ -466,9 +501,11 @@ export function apply(ctx: HostContext, config?: unknown): void {
             (await modelFromChoice(readSettings(config), harnessFactsHere())) ?? (await harnessModel(harnessLookup()));
           // A newer refresh started while this one was resolving: its pick is the one in force, and
           // this write (or unpin) would re-pin the daemon to the retired model.
-          if (generation !== daemonModelGeneration) return;
+          if (!live || generation !== daemonModelGeneration) return;
           const previous = lastInstalledModel;
-          installDaemonLlmEnv(model);
+          const env = { ...process.env };
+          applyDaemonLlmEnv(model, env);
+          ownedDaemonEnv.set(env);
           lastInstalledModel = model ?? undefined;
           // A CLEARED pick must unpick the profile too, not only this process's environment: the
           // starter persists every HINDSIGHT_API_* into the profile's .env, and `--merge` never
@@ -487,6 +524,7 @@ export function apply(ctx: HostContext, config?: unknown): void {
         }
       })();
     };
+    ctx.on("dispose", () => { ++daemonModelGeneration; ownedDaemonEnv.set({}); });
     refreshDaemonModelEnv();
 
     /**
@@ -585,7 +623,9 @@ export function apply(ctx: HostContext, config?: unknown): void {
           needsRestartFor(parseSetupStatus(current().setupStatus)?.service, model),
         startDaemon: (model: DaemonModel | undefined, opts?: { restart?: boolean }) => {
           // The child inherits this process's environment, and the server reads the model from it.
-          applyDaemonLlmEnv(model);
+          const env = { ...process.env };
+          applyDaemonLlmEnv(model, env);
+          ownedDaemonEnv.set(env);
           startDaemonDetached(resolved(), HARNESS, undefined, opts);
         },
         healthy: (url, timeoutMs) => isServerHealthy(url, timeoutMs),
@@ -873,7 +913,8 @@ export function apply(ctx: HostContext, config?: unknown): void {
     // workspaces that were built against the old ones. The same event carries the page's one-click
     // setup request, which is a field write like any other.
     ctx.on("loader/volatile-update", () => {
-      setRuntimeConfigSource(source);
+      if (!live) return;
+      refreshRuntimeConfigSource(source);
       publishHostOverrides();
       publishModelChoices();
       refreshDaemonModelEnv();
@@ -915,6 +956,7 @@ export function apply(ctx: HostContext, config?: unknown): void {
       daemonModels: daemonModelCount || undefined,
     });
   } catch (error) {
+    cleanup();
     // Fail open, and loudly. A third-party plugin that throws here fails its Loader entry, and on
     // this host that is enough to stop the application from opening at all — a memory feature must
     // never be able to do that. The session simply runs without memory, and the reason is on the

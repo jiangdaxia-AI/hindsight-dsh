@@ -82,7 +82,7 @@ describe("precedence: call > config > invariant default", () => {
     expect(recalls[1]?.body).toEqual({
       types: ["world"],
       tags: ["knowledge:code-fact"],
-      tags_match: "all",
+      tags_match: "all_strict",
       budget: "high",
     });
   });

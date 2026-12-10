@@ -29,7 +29,7 @@ function serve(operations: { status: number; body: unknown }): Promise<void> {
       ? operations
       : url.includes("tags=source%3Agit")
         ? { status: 200, body: { items: [{ id: "gitlog:repo" }], total: 1 } }
-        : url.includes("/knowledge-base/tree")
+        : url.includes("/knowledge-base/tree") || url.includes("/pages/tree")
           ? { status: 200, body: { roots: [{ id: "kp-1", kind: "page", name: "Decisions" }] } }
           : { status: 200, body: { items: [], total: 0 } };
     res.writeHead(hit.status, { "content-type": "application/json" });

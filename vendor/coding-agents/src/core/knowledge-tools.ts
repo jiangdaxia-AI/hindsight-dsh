@@ -33,6 +33,7 @@ import {
 } from "./config";
 import { diagFilePath } from "./diag";
 import { describeError } from "./log";
+import { publicEndpoint } from "./secrets";
 import type { RetainStamp } from "./retain-stamp";
 import type { PageTrigger } from "./missions";
 
@@ -133,7 +134,7 @@ function guarded(fn: (args: any) => Promise<unknown>): (args: any) => Promise<To
  */
 const FACT_KIND_FILTERS: Record<string, Record<string, unknown>> = {
   all: {},
-  code: { types: ["world"], tags: ["knowledge:code-fact"], tags_match: "all" },
+  code: { types: ["world"], tags: ["knowledge:code-fact"], tags_match: "all_strict" },
   experience: { types: ["experience"] },
   preference: { types: ["observation"] },
 };
@@ -218,7 +219,7 @@ export function buildKnowledgeTools(
 ): ToolSpec[] {
   const extra = opts.toolGuideExtra?.trim();
   const crediting = extra ? `${CREDIT_REMINDER} ${extra}` : CREDIT_REMINDER;
-  return [
+  const specs: ToolSpec[] = [
     {
       name: "hindsight_sync_status",
       description:
@@ -265,7 +266,7 @@ export function buildKnowledgeTools(
           config: {
             path: configPath,
             exists: existsSync(configPath),
-            api_url: cfg.apiUrl,
+            api_url: publicEndpoint(cfg.apiUrl),
             api_token_configured: Boolean(cfg.apiToken),
             disabled: cfg.disabled,
           },
@@ -294,7 +295,7 @@ export function buildKnowledgeTools(
         "Search this repository's Hindsight knowledge pages for content relevant to a query — " +
         "hybrid full-text + semantic search, server-side. Call this when the user's question may " +
         "be answered by the project's accumulated knowledge (architecture, conventions, decisions, " +
-        "initiatives) rather than by reading code. Returns ranked pages with a relevance snippet; " +
+        "initiatives) rather than by reading code. Returns ranked candidates with opening-text snippets, which are not guaranteed matching passages or evidence of relevance; " +
         // Same sentence the payload carries, from the same constant: two copies of a rule this
         // fiddly drift apart, and the description is what a host shows when the tool is listed.
         "read a full page with hindsight_read_knowledge_page. " +
@@ -325,6 +326,7 @@ export function buildKnowledgeTools(
               ...(h.source_query ? { description: h.source_query } : {}),
               snippet: h.snippet,
             })),
+            ranking: "Server rank order; snippets may be opening text, not a query match. Judge relevance before using a candidate.",
             crediting,
           });
         } catch (e) {
@@ -452,14 +454,15 @@ export function buildKnowledgeTools(
       inputSchema: {
         title: z.string(),
         summary: z.string(),
+        page_id: z.string().optional(),
         relates_to_page_id: z.string().optional(),
       },
       annotations: NON_DESTRUCTIVE_WRITE_ANNOTATIONS,
-      handler: guarded(async ({ title, summary, relates_to_page_id }) =>
+      handler: guarded(async ({ title, summary, page_id, relates_to_page_id }) =>
         client.captureInitiative({
           title,
           summary,
-          relatesToPageId: relates_to_page_id,
+          relatesToPageId: page_id ?? relates_to_page_id,
           ...(opts.stampFor ? { stamp: opts.stampFor() } : {}),
           ...(opts.pageTrigger ? { pageTrigger: opts.pageTrigger } : {}),
         })
@@ -475,9 +478,9 @@ export function buildKnowledgeTools(
         "when you verify that a retrieved memory is wrong or outdated, ingest a document titled " +
         "'Correction: <topic>' stating what memory claimed, what is actually true, and the " +
         "evidence — the newer fact supersedes the stale one in future retrieval.",
-      inputSchema: { title: z.string(), content: z.string() },
+      inputSchema: { title: z.string(), content: z.string(), document_id: z.string().min(1).optional() },
       annotations: NON_DESTRUCTIVE_WRITE_ANNOTATIONS,
-      handler: guarded(async ({ title, content }) => {
+      handler: guarded(async ({ title, content, document_id }) => {
         const slug = title
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
@@ -485,10 +488,7 @@ export function buildKnowledgeTools(
         // ASCII-only slugs erased non-Latin titles (or shared the "doc" fallback),
         // overwriting unrelated documents. Hash the original title, not its content,
         // so re-ingestion still updates it; "--" cannot occur in a legacy slug.
-        const docId =
-          /[^\x00-\x7f]/.test(title) || !slug
-            ? `${slug || "doc"}--${createHash("sha256").update(title).digest("hex")}`
-            : slug;
+        const docId = document_id ?? `${slug || "doc"}--${createHash("sha256").update(title).digest("hex")}`;
         const stamp = opts.stampFor?.();
         const metadata = {
           ...stamp?.metadata,
@@ -512,4 +512,36 @@ export function buildKnowledgeTools(
       }),
     },
   ];
+  // SDK validation is not guaranteed by native hosts. Publish AND execute the same schema.
+  for (const spec of specs) {
+    const shape: Record<string, ZodRawShape[string]> = { ...spec.inputSchema };
+    for (const key of ["query", "title", "summary", "content", "page_id", "relates_to_page_id", "document_id"]) {
+      if (!(key in spec.inputSchema)) continue;
+      const required = key !== "document_id" && key !== "relates_to_page_id" && !(key === "page_id" && spec.name === "hindsight_capture_initiative");
+      // Preserve title bytes for document identity; reject blank rather than normalize it.
+      let field = z.string().refine(value => value.trim().length > 0, "must not be blank");
+      shape[key] = required ? field : field.optional();
+    }
+    spec.inputSchema = shape;
+    const schema = z.object(shape);
+    const handler = spec.handler;
+    spec.handler = async raw => {
+      try {
+        const args = schema.parse(raw ?? {}) as Record<string, unknown>;
+        if (args.page_id && args.relates_to_page_id && args.page_id !== args.relates_to_page_id)
+          throw new Error("page_id and relates_to_page_id conflict");
+        if (typeof args.query === "string") args.query = args.query.trim();
+        return await handler(args);
+      } catch (e) { return err(e); }
+    };
+  }
+  const aliases: Record<string, string> = {
+    hindsight_search_knowledge_pages: "hindsight_search_pages",
+    hindsight_list_knowledge_pages: "hindsight_list_pages",
+    hindsight_read_knowledge_page: "hindsight_read_page",
+  };
+  return specs.flatMap(spec => aliases[spec.name] ? [
+    { ...spec, name: aliases[spec.name], description: spec.description.replaceAll("hindsight_search_knowledge_pages", "hindsight_search_pages").replaceAll("hindsight_list_knowledge_pages", "hindsight_list_pages").replaceAll("hindsight_read_knowledge_page", "hindsight_read_page") },
+    spec,
+  ] : [spec]);
 }

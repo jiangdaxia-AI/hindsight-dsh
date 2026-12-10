@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { DEFAULT_SEED_LIMIT } from "./seed";
 import { isOptedIn, pathSection } from "./bank";
 import { log } from "./log";
+import { setKeptToolInputs, type KeptToolInput } from "./transcript-util";
+import { parseSessionContext, type SessionContextRef } from "./session-context";
 import {
   DEFAULT_OBSERVATION_SCOPES,
   DEFAULT_PAGE_SEARCH_LIMIT,
@@ -71,7 +73,17 @@ export interface RawConfig {
    * whatever `apiUrl` it already names. */
   serverMode?: "cloud" | "self-hosted" | "daemon";
   apiUrl?: string; // Hindsight API base URL (default https://api.hindsight.vectorize.io — Cloud; set to http://localhost:8888 for a local server)
-  apiToken?: string; // bearer token (optional)
+  apiToken?: string;
+  apiHeaders?: Record<string, string>;
+  writeTools?: boolean;
+  injectQueryMaxChars?: number;
+  autoInjectEveryTurns?: number;
+  toolGuideMoments?: string;
+  pageScope?: string;
+  recallTags?: string[];
+  recallTagsMatch?: "all" | "any" | "all_strict" | "any_strict";
+  keepToolInputs?: Record<string, KeptToolInput>;
+  sessionContext?: string[]; // standing stored page/mental-model references (optional)
   /** Daemon mode: port the local daemon listens on (default 9077).
    *  NOT 8888 — that is the conventional port for a server you run yourself, and a daemon must
    *  never squat on it. A healthy server already on this port is adopted rather than restarted. */
@@ -492,6 +504,16 @@ export interface Config {
    *  that builds a client keeps working without knowing which mode is active. */
   apiUrl: string;
   apiToken?: string;
+  apiHeaders: Record<string, string>;
+  writeTools: boolean;
+  injectQueryMaxChars?: number;
+  autoInjectEveryTurns: number;
+  toolGuideMoments?: string;
+  pageScope?: string;
+  recallTags: string[];
+  recallTagsMatch: "all" | "any" | "all_strict" | "any_strict";
+  keepToolInputs: Record<string, KeptToolInput>;
+  sessionContext: SessionContextRef[];
   apiPort: number;
   /** Undefined = never told the daemon to auto-exit; see RawConfig above. */
   daemonIdleTimeout?: number;
@@ -984,6 +1006,16 @@ export function resolveConfig(raw: RawConfig = {}): Config {
         ? `http://127.0.0.1:${apiPort}`
         : (raw.apiUrl ?? "https://api.hindsight.vectorize.io"),
     apiToken: raw.apiToken || undefined,
+    apiHeaders: resolveApiHeaders(raw.apiHeaders),
+    writeTools: raw.writeTools !== false,
+    injectQueryMaxChars: typeof raw.injectQueryMaxChars === "number" && Number.isFinite(raw.injectQueryMaxChars) && raw.injectQueryMaxChars >= 1 ? Math.floor(raw.injectQueryMaxChars) : undefined,
+    autoInjectEveryTurns: typeof raw.autoInjectEveryTurns === "number" && Number.isFinite(raw.autoInjectEveryTurns) && raw.autoInjectEveryTurns >= 1 ? Math.floor(raw.autoInjectEveryTurns) : 0,
+    toolGuideMoments: typeof raw.toolGuideMoments === "string" ? raw.toolGuideMoments : undefined,
+    pageScope: typeof raw.pageScope === "string" ? raw.pageScope : undefined,
+    recallTags: Array.isArray(raw.recallTags) ? raw.recallTags.filter((t): t is string => typeof t === "string" && !!t.trim()).map(t => t.trim()) : [],
+    recallTagsMatch: ["all", "any", "all_strict", "any_strict"].includes(raw.recallTagsMatch ?? "") ? raw.recallTagsMatch! : "all",
+    keepToolInputs: keptToolRules(raw.keepToolInputs),
+    sessionContext: parseSessionContext(raw.sessionContext),
     apiPort,
     daemonIdleTimeout: raw.daemonIdleTimeout,
     daemonProfile: raw.daemonProfile || DEFAULT_DAEMON_PROFILE,
@@ -1174,6 +1206,13 @@ function applyLayer(raw: RawConfig, layer: RawConfig, harness?: string): RawConf
  * does not survive flattening into one env var. They stay file-only.
  */
 const ENV_KEYS = {
+  apiHeaders: "HINDSIGHT_API_HEADERS",
+  recallTagsMatch: "HINDSIGHT_RECALL_TAGS_MATCH",
+  recallTags: "HINDSIGHT_RECALL_TAGS",
+  pageScope: "HINDSIGHT_PAGE_SCOPE",
+  toolGuideMoments: "HINDSIGHT_TOOL_GUIDE_MOMENTS",
+  autoInjectEveryTurns: "HINDSIGHT_AUTO_INJECT_EVERY_TURNS",
+  injectQueryMaxChars: "HINDSIGHT_INJECT_QUERY_MAX_CHARS",
   serverMode: "HINDSIGHT_SERVER_MODE",
   apiUrl: "HINDSIGHT_API_URL",
   apiToken: "HINDSIGHT_API_TOKEN",
@@ -1193,6 +1232,8 @@ const ENV_KEYS = {
   harness: "HINDSIGHT_HARNESS",
   disabled: "HINDSIGHT_DISABLED",
   retainSessions: "HINDSIGHT_RETAIN_SESSIONS",
+  writeTools: "HINDSIGHT_WRITE_TOOLS",
+  sessionContext: "HINDSIGHT_SESSION_CONTEXT",
   compactionAware: "HINDSIGHT_COMPACTION_AWARE",
   compactionRetain: "HINDSIGHT_COMPACTION_RETAIN",
   compactionMaxChars: "HINDSIGHT_COMPACTION_MAX_CHARS",
@@ -1248,6 +1289,7 @@ const ENV_KEYS = {
 
 /** Fields parsed as booleans/numbers/comma-separated lists; everything else is taken as a string. */
 const ENV_BOOLEANS = new Set<keyof RawConfig>([
+  "writeTools",
   "dynamicBankId",
   "resolveWorktrees",
   "optInOnly",
@@ -1264,8 +1306,9 @@ const ENV_BOOLEANS = new Set<keyof RawConfig>([
   "autoUpdate",
   "manageBankConfig",
 ]);
-const ENV_LISTS = new Set<keyof RawConfig>(["retainTags", "optInPaths", "manageBanks"]);
+const ENV_LISTS = new Set<keyof RawConfig>(["retainTags", "optInPaths", "manageBanks", "sessionContext", "recallTags"]);
 const ENV_NUMBERS = new Set<keyof RawConfig>([
+  "injectQueryMaxChars", "autoInjectEveryTurns",
   "apiPort",
   "daemonIdleTimeout",
   "maxParallelRetains",
@@ -1300,7 +1343,9 @@ export function readEnvConfig(env: NodeJS.ProcessEnv = process.env): RawConfig {
   for (const [key, name] of Object.entries(ENV_KEYS) as [keyof RawConfig, string][]) {
     const value = env[name];
     if (value === undefined || value.trim() === "") continue;
-    if (ENV_BOOLEANS.has(key)) {
+    if (key === "apiHeaders") {
+      try { out[key] = resolveApiHeaders(JSON.parse(value)); } catch { console.error(`hindsight: ignoring ${name} — invalid header JSON`); }
+    } else if (ENV_BOOLEANS.has(key)) {
       out[key] = ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
     } else if (ENV_LISTS.has(key)) {
       // Empty entries dropped, so a trailing comma or "a,,b" is a typo rather than an empty tag.
@@ -1381,7 +1426,12 @@ export function loadConfig(opts: LoadOptions | string = {}): Config {
   // "opencode", whose silent default misfiled every other harness's background seed into an
   // `opencode::<project>` bank (#3247). An explicit `harness:` in the config file still wins.
   if (!raw.harness && o.harness) raw.harness = o.harness;
-  return resolveConfig(raw);
+  // Local-first is a DSH fallback only. Explicit URL/token/mode from any layer wins.
+  if (o.harness === "dsh" && raw.serverMode === undefined && raw.apiUrl === undefined && !raw.apiToken)
+    raw.serverMode = "daemon";
+  const cfg = resolveConfig(raw);
+  setKeptToolInputs(cfg.keepToolInputs);
+  return cfg;
 }
 
 /** Bank-resolution fields are meaningless inside a `banks.<id>` section (they can't change the id
@@ -1594,6 +1644,49 @@ function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
     out.serverMode = conn.serverMode;
     out.apiUrl = conn.apiUrl;
     out.apiPort = conn.apiPort;
+  }
+  return out;
+}
+
+/** The valid `keepToolInputs` rules; each bad one is dropped on its own, with a warning. */
+function keptToolRules(value: unknown): Record<string, KeptToolInput> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, KeptToolInput> = {};
+  for (const [tool, rule] of Object.entries(value)) {
+    if (typeof rule === "string" && rule) {
+      out[tool] = rule;
+      continue;
+    }
+    const r = rule as { field?: unknown; match?: unknown } | null;
+    const field = r && typeof r === "object" && typeof r.field === "string" ? r.field : "";
+    const match = r && typeof r === "object" && typeof r.match === "string" ? r.match : undefined;
+    try {
+      if (match !== undefined) new RegExp(match);
+    } catch {
+      log.warn(
+        "config",
+        `keepToolInputs.${tool}: invalid regex ${JSON.stringify(match)}, rule ignored`
+      );
+      continue;
+    }
+    if (!field) {
+      log.warn("config", `keepToolInputs.${tool}: needs a field name, rule ignored`);
+      continue;
+    }
+    out[tool] = match === undefined ? field : { field, match };
+  }
+  return out;
+}
+
+
+function resolveApiHeaders(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (!/^[!#$%&\'*+.^_`|~0-9A-Za-z-]+$/.test(key) || typeof val !== "string" || /[\r\n]/.test(val)) {
+      log.warn("config", "ignoring invalid apiHeaders entry"); continue;
+    }
+    out[key] = val;
   }
   return out;
 }

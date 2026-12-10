@@ -109,7 +109,7 @@ describe("the legacy presets keep their exact bodies", () => {
   const cases: Array<[Record<string, unknown> | undefined, Record<string, unknown>]> = [
     [undefined, { budget: "mid" }],
     [{ kind: "all" }, { budget: "mid" }],
-    [{ kind: "code" }, { types: ["world"], tags: ["knowledge:code-fact"], tags_match: "all", budget: "mid" }],
+    [{ kind: "code" }, { types: ["world"], tags: ["knowledge:code-fact"], tags_match: "all_strict", budget: "mid" }],
     [{ kind: "preference" }, { types: ["observation"], budget: "mid" }],
     [{ kind: "experience" }, { types: ["experience"], budget: "mid" }],
     // A typo still widens to the whole bank rather than returning nothing.
@@ -155,7 +155,11 @@ describe("dsh's native projection carries the real parameter shapes", () => {
     const specs = buildKnowledgeTools(client, "coding-agent::repo", {});
     // Nine shared specs. dsh registers two more of its own (hindsight_list_compacted /
     // hindsight_read_compacted), which are hand-written in dsh.ts and never pass through here.
-    expect(specs).toHaveLength(9);
+    expect(specs.map(spec => spec.name)).toEqual(expect.arrayContaining([
+      "hindsight_search_pages", "hindsight_list_pages", "hindsight_read_page",
+      "hindsight_search_knowledge_pages", "hindsight_list_knowledge_pages", "hindsight_read_knowledge_page",
+    ]));
+    expect(new Set(specs.map(spec => spec.name)).size).toBe(specs.length);
     for (const spec of specs) {
       const schema = toDshParameters(spec) as { properties: Record<string, { type?: string }> };
       for (const [name, property] of Object.entries(schema.properties)) {

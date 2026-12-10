@@ -214,6 +214,8 @@ export async function buildStepOutput(args: {
       buildRosterRefresh(pages, {
         reflectOnNewGoals: cfg.autoInject !== "reflect",
         extra: cfg.toolGuideExtra,
+        writeTools: cfg.writeTools,
+        moments: cfg.toolGuideMoments,
         harness,
       })
     );
@@ -321,6 +323,10 @@ export async function runHook(
   const client = makeClient({
     apiUrl: cfg.apiUrl,
     apiToken: cfg.apiToken,
+      apiHeaders: cfg.apiHeaders,
+      pageScope: cfg.pageScope,
+      recallTags: cfg.recallTags,
+      recallTagsMatch: cfg.recallTagsMatch,
     bank: bankId,
     maxParallelRetains: cfg.maxParallelRetains,
     observationScopes: cfg.observationScopes,

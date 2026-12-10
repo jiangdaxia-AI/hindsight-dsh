@@ -53,7 +53,7 @@ function indexLine(pages: PageRef[]): string {
  * context. (Omits hindsight_diagnose — pure troubleshooting, no workflow trigger.)
  */
 const TOOL_GUIDE =
-  "- hindsight_search_knowledge_pages(query) — FIRST STOP, and the way IN to everything below. The code " +
+  "- hindsight_search_pages(query) (legacy hindsight_search_knowledge_pages) — FIRST STOP, and the way IN to everything below. The code " +
   "shows what is true today but not what was decided or why; memory shows what was decided or said " +
   "back then but not whether it still holds. Work built from either alone goes wrong: from code alone " +
   "it quietly re-litigates settled questions, from memory alone it acts on stale claims. Search " +
@@ -65,7 +65,7 @@ const TOOL_GUIDE =
   "    • you are implementing something new, or two parts have to fit together;\n" +
   "    • the user asks why something is the way it is, or what is left to do;\n" +
   "    • you are about to commit, and need to know what the change was supposed to honour.\n" +
-  "  It ranks the pages by relevance and returns the matching passage, which a page title cannot tell " +
+  "  It returns server-ranked candidates and snippets that may be opening text, not matching passages. Judge relevance before using a candidate; a title alone cannot tell " +
   "you. What it returns is a past record, not a live reading: a claim that something was fixed, " +
   "passes, or works is what someone said then — check it against the code before you rely on it, " +
   "and say so when the two disagree.\n" +
@@ -75,7 +75,7 @@ const TOOL_GUIDE =
   '"> 🧠 **From Hindsight memory (<page>)** — <the specific facts you drew on>". Rewriting a ' +
   "snippet in your own words does not make it yours. A search that turned up nothing useful needs " +
   "no mention at all — just carry on.\n" +
-  "- hindsight_list_knowledge_pages / hindsight_read_knowledge_page — BEFORE substantial work, list the pages and " +
+  "- hindsight_list_pages / hindsight_read_page (legacy hindsight_list_knowledge_pages / hindsight_read_knowledge_page) — BEFORE substantial work, list the pages and " +
   "read the relevant ones to ground yourself in this repo's architecture, conventions, and past decisions instead " +
   "of re-deriving them from the code; follow any [[page:<id>]] links you see.\n" +
   "- hindsight_reflect(query) — when pages are too shallow and you need the WHY: deep reasoning over the " +
@@ -83,7 +83,7 @@ const TOOL_GUIDE =
   'use deliberately, and credit results with a blockquote header "> 🧠 **From Hindsight memory** — <summary>").\n' +
   "- hindsight_capture_initiative(title, summary) — right after the user approves a plan or finishes brainstorming a " +
   "new feature/capability and you are about to start implementing (BEFORE you write any code), call this to " +
-  "record it as a tracked page; then call it AGAIN with relates_to_page_id set to that page whenever the goal, " +
+  "record it as a tracked page; then call it AGAIN with page_id (legacy relates_to_page_id) set to that page whenever the goal, " +
   "scope, or rationale materially changes mid-work, so the page tracks the current plan and not the opening one. " +
   "Skip bug fixes, small tweaks, chores, and trivial course-corrections.\n" +
   "- hindsight_ingest_document(title, content) — save an external document or durable notes/findings you want " +
@@ -122,6 +122,8 @@ export interface ToolGuideOpts {
   reflectOnNewGoals?: boolean;
   /** cfg.toolGuideExtra: the team's own guidance, added after ours rather than replacing it. */
   extra?: string;
+  writeTools?: boolean;
+  moments?: string;
   /**
    * The harness this guide is injected into. Only the hosts listed in
    * `COMPACTION_TOOL_HARNESSES` register the compaction-recovery tools, so only they are told
@@ -138,9 +140,15 @@ function toolGuide(opts?: ToolGuideOpts): string {
   const compaction = COMPACTION_TOOL_HARNESSES.includes(opts?.harness ?? "")
     ? `\n${COMPACTION_TOOL_GUIDE}`
     : "";
+  let guide = TOOL_GUIDE;
+  if (opts?.moments !== undefined) {
+    const begin = guide.indexOf("    •"); const end = guide.indexOf("  It returns");
+    if (begin >= 0 && end > begin) guide = guide.slice(0, begin) + opts.moments + "\n" + guide.slice(end);
+  }
+  if (opts?.writeTools === false) guide = guide.slice(0, guide.indexOf("- hindsight_capture_initiative"));
   return (
     (opts?.reflectOnNewGoals ? PAGES_FIRST_ON_GOALS : "") +
-    TOOL_GUIDE +
+    guide +
     compaction +
     (extra ? `\n${extra}` : "")
   );
@@ -154,9 +162,9 @@ export function buildKnowledgePreamble(pages: PageRef[], opts?: ToolGuideOpts): 
     "This repository has a Hindsight memory + knowledge base (curated, continuously-updated pages plus the raw " +
     "memory behind them). The tools below are registered, but you must actually CALL them at the right moments:\n" +
     `${toolGuide(opts)}\n` +
-    "ALSO your correction tool: when you verify a Hindsight memory is wrong or stale, ingest a " +
+    (opts?.writeTools === false ? "" : "ALSO your correction tool: when you verify a Hindsight memory is wrong or stale, ingest a " +
     '"Correction: <topic>" doc stating what memory claimed, what is true now, and the evidence — ' +
-    "newer facts supersede older ones.\n" +
+    "newer facts supersede older ones.\n") +
     `${body}\n` +
     "This tool guide and the page list are re-injected for you periodically as things change.\n" +
     "</hindsight_knowledge>"
@@ -175,7 +183,12 @@ export function buildRosterRefresh(pages: PageRef[], opts?: ToolGuideOpts): stri
     "<hindsight_knowledge_refresh>\n" +
     rosterBlock +
     "Reminder — this repo's Hindsight tools are available; call them at the right moments:\n" +
-    `${toolGuide(opts)}\n` +
+    "Search hindsight_search_pages (legacy hindsight_search_knowledge_pages) before substantial work, bugs/tests, integration, or decisions; read candidates via hindsight_read_page (legacy hindsight_read_knowledge_page). Snippets may be opening text, not matching passages.\n" +
+    'Credit any memory contributing to your reply: > 🧠 **From Hindsight memory (<page>)** — <specific facts>. Verify past claims against current code.\n' +
+    (opts?.writeTools === false ? "" : "Capture an approved new initiative before coding; update the same page_id when scope changes. Ingest verified corrections, not routine chores.\n") +
+    (COMPACTION_TOOL_HARNESSES.includes(opts?.harness ?? "") ? "Use hindsight_list_compacted / hindsight_read_compacted before claiming a forgotten session detail is unavailable.\n" : "") +
+    (opts?.moments ? `${opts.moments}\n` : "") +
+    (opts?.extra ? `${opts.extra}\n` : "") +
     "</hindsight_knowledge_refresh>"
   );
 }

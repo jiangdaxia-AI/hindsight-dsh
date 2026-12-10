@@ -231,7 +231,8 @@ export interface KnowledgePage {
  * (`codingBankManifest`, #2492) — a mission-only fix would never reach an existing bank, while a
  * reworded query re-syncs through `seedPages()`'s drift PATCH on the next run.
  */
-export function pageScopeRule(project?: string): string {
+export function pageScopeRule(project?: string, pageScope?: string): string {
+  if (pageScope !== undefined) return pageScope.trim() ? ` ${pageScope.trim()}` : "";
   if (project === undefined)
     return (
       ` This bank is shared by several projects: attribute each thing you include to the ` +
@@ -337,9 +338,10 @@ export type CustomPagesConfig = Record<string, CustomPage>;
 export function pagesFor(
   project: string | undefined,
   pages: PagesConfig = {},
-  customPages: CustomPagesConfig = {}
+  customPages: CustomPagesConfig = {},
+  pageScope?: string
 ): KnowledgePage[] {
-  const scope = pageScopeRule(project);
+  const scope = pageScopeRule(project, pageScope);
   // Matched case-insensitively on the same key `seedPages` matches live pages by, so a config
   // entry and the page it names can't disagree about which page that is.
   const byName = new Map(
