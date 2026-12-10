@@ -1198,6 +1198,12 @@ export class HindsightCardController {
   private recallClaimOps(ops: readonly SettingsOp[]): SettingsOp[] {
     const touched = (field: string): boolean => ops.some((op) => op.path[0] === field);
     if (!RECALL_AUTO_FIELDS.some(touched)) return [];
+    // Claiming writes the group "with the value already in force". Without a successful effective
+    // read there IS no value in force: `inForce()` would fall back to the settings document and its
+    // schema defaults (observation / low / 2000) and write them over a file this page never saw, so
+    // one edit narrowed `types` and reset the cap. The user's own edit still travels; the untouched
+    // siblings wait until the read succeeds (the page shows the unreadable state and its Retry).
+    if (this.effectiveConfig === undefined) return [];
     // An older build already owns these through its own marker; naming them again would be
     // redundant, and would change what a legacy document means.
     if (this.scope.getSnapshot().value?.recallPolicyOwned === true) return [];
