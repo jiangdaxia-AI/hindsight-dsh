@@ -150,16 +150,19 @@ export function recallTypesExpressible(types: unknown): boolean {
  * {@link recallTypesExpressible}): the page then does not claim the key, and the projection leaves
  * the original array in force. `opts.claimTypes` is the opposite — the user picked a combo in this
  * save, so the control is authoritative and the passthrough must not carry the old array back.
+ * An opaque `budget` follows the same rule, until `claimBudget` records a deliberate depth pick.
  */
 export function recallOptionsBaseOf(
   options: Record<string, unknown> | undefined,
-  opts: { claimTypes?: boolean } = {}
+  opts: { claimTypes?: boolean; claimBudget?: boolean } = {}
 ): string {
   if (!options || typeof options !== "object" || Array.isArray(options)) return "";
   const rest: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(options)) {
     if (!(RENDERED_RECALL_KEYS as readonly string[]).includes(key)) rest[key] = value;
     else if (key === "types" && opts.claimTypes !== true && !recallTypesExpressible(value)) rest[key] = value;
+    else if (key === "budget" && opts.claimBudget !== true &&
+      !(typeof value === "string" && (RECALL_BUDGETS as readonly string[]).includes(value))) rest[key] = value;
   }
   return Object.keys(rest).length ? JSON.stringify(rest) : "";
 }

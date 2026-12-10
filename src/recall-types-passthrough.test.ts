@@ -31,7 +31,8 @@ import {
   recallTypesExpressible,
 } from "./fields";
 import { effectiveConfigOf } from "./config-view";
-import { toRuntimeConfig } from "./settings";
+import { Config, toRuntimeConfig } from "./settings";
+import { readSettings } from "./host";
 import { resolveConfig, type RawConfig } from "../vendor/coding-agents/src/core/config";
 
 /** An in-memory stand-in for the shared settings form (the browser's own scope). */
@@ -74,6 +75,14 @@ class FakeScope implements SettingsScope {
   }
 
   async mutate(ops: SettingsOp[]): Promise<boolean> {
+    const next = { ...this.value };
+    for (const op of ops) {
+      if (op.op === "set") next[op.path[0]!] = op.value;
+      if (op.op === "unset") delete next[op.path[0]!];
+    }
+    // Real Loader validation: unlike a permissive fake this rejects an unknown enum sentinel.
+    const validate = Config as unknown as (value: unknown) => Record<string, unknown>;
+    readSettings(validate(next));
     this.writes.push(ops);
     for (const op of ops) {
       if (op.op === "set" && op.path.length === 1) this.value[op.path[0]!] = op.value;
@@ -267,6 +276,62 @@ describe("saving a page that cannot spell the classes in force", () => {
     const ops = scope.writes.flat();
     const setOf = (field: string) => ops.find((op) => op.op === "set" && op.path[0] === field);
     expect(setOf("autoRecallTypes")).toEqual({ op: "set", path: ["autoRecallTypes"], value: "observation+world" });
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("opaque budgets survive schema-validated saves", () => {
+  it.each([false, true])("keeps a readable budget in an adopted=%s document", async (adopted) => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(payload())));
+    const scope = new FakeScope({ adopted, autoRecallBudget: "high" });
+    const { card, face } = controllerFor(scope);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    face.edit("autoRecallMaxTokens", "1000");
+    await face.save();
+    expect(toRuntimeConfig(scope.value).recallOptions?.budget).toBe("high");
+    card.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it("leaves recall unclaimed on an unrelated adopted-document save", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(payload())));
+    const scope = new FakeScope({ adopted: true });
+    const { card, face } = controllerFor(scope);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    card.stage("logLevel", "debug");
+    await face.save();
+    expect(toRuntimeConfig(scope.value).recallOptions).toBeUndefined();
+    card.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([undefined, "mid", "off"])("keeps legacy values with sync depth %s", async (depth) => {
+    const file = { ...FILE, ...(depth === undefined ? {} : { syncRecallDepth: depth }),
+      recallOptions: { types: ["hypothesis"], budget: "maximum", max_tokens: 4096 } };
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ ok: true,
+      ...effectiveConfigOf(resolveConfig(file as never), "file") })));
+    const { scope, card, face } = await loaded();
+    expect(face.hooks.hindsightCard.getSnapshot().unknownEffective).toEqual(
+      expect.arrayContaining(["autoRecallTypes", "autoRecallBudget"]));
+    face.edit("autoRecallMaxTokens", "1000");
+    await face.save();
+    expect(face.hooks.hindsightCard.getSnapshot().saveNote).toBe("saved");
+    const doc = documentAfter(scope);
+    expect(JSON.parse(String(doc.ownedFields))).not.toContain("autoRecallBudget");
+    expect(JSON.parse(String(doc.ownedFields))).not.toContain("autoRecallTypes");
+    const projected = toRuntimeConfig(doc);
+    expect(projected.recallOptions).toMatchObject({ types: ["hypothesis"], budget: "maximum", max_tokens: 1000 });
+    const cfg = resolveConfig({ ...file, ...projected } as never);
+    expect(cfg.legacyRecall.rawBudget).toBe("maximum");
+    expect(cfg.recallOptions.budget).toBe(depth === "mid" ? "mid" : "maximum");
+    card.stage("autoRecallTypes", "world");
+    await face.save();
+    expect(toRuntimeConfig(documentAfter(scope)).recallOptions).toMatchObject({ types: ["world"], budget: "maximum" });
+    // Deliberately choosing even the fallback depth is a real edit, not an inert no-op.
+    card.stage("autoRecallBudget", "low");
+    await face.save();
+    expect(toRuntimeConfig(documentAfter(scope)).recallOptions?.budget).toBe("low");
+    card.dispose();
     vi.unstubAllGlobals();
   });
 });

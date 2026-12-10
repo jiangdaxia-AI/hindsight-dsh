@@ -1237,6 +1237,7 @@ export class HindsightCardController {
     const extra: SettingsOp[] = [];
     for (const field of RECALL_AUTO_FIELDS) {
       if (touched(field) || (field === "autoRecallMaxTokens" && this.draftEdits.get(field)?.trim() === "")) continue;
+      if (this.effectiveConfig.missing?.includes(field)) continue;
       if (field === "autoRecallTypes" && typesOpaque) continue;
       const inForce = this.effective(field);
       if (inForce === undefined) continue;
@@ -1248,6 +1249,7 @@ export class HindsightCardController {
       path: ["recallOptionsBase"],
       value: recallOptionsBaseOf(this.effectiveConfig?.recallOptions, {
         claimTypes: touched("autoRecallTypes"),
+        claimBudget: touched("autoRecallBudget"),
       }),
     });
     return extra;
@@ -1261,7 +1263,7 @@ export class HindsightCardController {
       // names are filtered defensively in case an older draft carried one.
       if (field === "bankIdConfirmed" || field === "apiUrlConfirmed") continue;
       // A control put back on the value in force plans no write (G-15).
-      if (value === this.inForce(field)) continue;
+      if (value === this.inForce(field) && !this.effectiveConfig?.missing?.includes(field)) continue;
       user.push({ op: "set", path: [field], value });
     }
     user.push(...this.formFieldOps());
@@ -1295,7 +1297,7 @@ export class HindsightCardController {
    * means "every field this document carries", and rewriting it here would change its meaning, so
    * the legacy document is left alone.
    *
-   * EXCEPT the six channel keys. They postdate that marker, and the validated document always
+   * EXCEPT the automatic recall group and six channel keys. They postdate that marker, and the validated document always
    * carries their schema defaults, so `adopted` must not claim them (see the projection). Writing
    * one on such a document is therefore real consent and has to be recorded in the manifest, or the
    * value would be saved and never used.
@@ -1311,9 +1313,10 @@ export class HindsightCardController {
     for (const op of ops) {
       const key = op.path[0];
       if (typeof key !== "string" || !isRuntimeKey(key)) continue;
-      // A legacy whole-page document keeps deciding every key it predates; only a channel key
-      // needs the explicit manifest. (An `unset` of a key the manifest never named is a no-op.)
-      if (adopted && !(RECALL_CHANNEL_FIELDS as readonly string[]).includes(key)) continue;
+      // A legacy whole-page document keeps deciding every key it predates; the later automatic
+      // recall group and channel keys need explicit ownership. Unrelated saves leave them alone.
+      if (adopted && !(RECALL_CHANNEL_FIELDS as readonly string[]).includes(key) &&
+        !(RECALL_AUTO_FIELDS as readonly string[]).includes(key)) continue;
       if (op.op === "set") next.add(key);
       else next.delete(key);
     }
