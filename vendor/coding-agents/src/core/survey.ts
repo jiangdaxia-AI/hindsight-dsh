@@ -43,6 +43,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeLaunch } from "./node-exec";
+import { log } from "./log";
 import { binOnPath } from "./util";
 import { resolveHostConfig } from "./host-client";
 import {
@@ -340,13 +341,11 @@ export async function startCodebaseSurvey(
 
     // Survey-agent priority: the current harness's own CLI first, then any other available agent.
     const preferred = opts.harness ?? "claude-code";
-    const order: SurveyHarness[] = [
-      preferred,
-      "claude-code",
-      "codex",
-      "antigravity-cli",
-      "opencode",
-    ];
+    if (!["claude-code", "codex", "antigravity-cli", "opencode"].includes(preferred)) {
+      log.info("survey", "skipped: current harness has no supported CLI recipe", { harness: preferred });
+      return false;
+    }
+    const order: SurveyHarness[] = [preferred];
     const seen = new Set<SurveyHarness>();
 
     for (const harness of order) {

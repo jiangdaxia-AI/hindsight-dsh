@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.5 — 2026-12-11
+
+### Fixed
+
+- **DSH history import finds the newest session file.** The importer looked for exactly
+  `session.jsonl.zstd` and `session.jsonl`, so a harness that had moved to a versioned
+  `session.vN.jsonl` imported nothing at all. It now takes the highest generation (compressed wins
+  an equal-version tie) and skips the events a forked session inherits from its parent, so a fork is
+  imported as what it added rather than as a copy of the session it came from.
+
+### Changed
+
+- **A survey no longer borrows another agent's CLI.** The survey picked a recipe by trying
+  `claude-code`, `codex`, `antigravity-cli`, `opencode` in order when the current harness had none,
+  which spawned a foreign CLI against this session's history. It now uses the current harness's own
+  recipe or none: `dsh` has no supported recipe yet, so a survey on dsh logs
+  `skipped: current harness has no supported CLI recipe` and returns without running. Honest
+  skipping replaces a cross-harness guess; the survey feature is unchanged for the harnesses that do
+  have a recipe.
+
 ## 0.4.4 — 2026-12-10
 
 ### Fixed
