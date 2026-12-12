@@ -27,9 +27,10 @@
  * hooks skip the session (`deriveBankIdOrSkip`). Guessing there is how a linked worktree ended up
  * with a permanent bank of its own (#3950): a skipped session is recoverable, a scattered one is not.
  */
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, normalize, sep } from "node:path";
+import { basename, dirname, join, normalize, resolve, sep } from "node:path";
 import { diag } from "./diag";
 import { probeGitLayout } from "./git-layout";
 import { log } from "./log";
@@ -314,6 +315,18 @@ export function deriveBankId(
   const dynamic = config.dynamicBankId ?? !config.bankId;
   if (!dynamic) return config.bankId || DEFAULT_BANK_NAME;
 
+  // Only the implicit default changes identity. Explicit legacy templates are an intentional
+  // sharing/routing decision and must remain byte-for-byte compatible. Never probe old banks.
+  if (!config.bankIdTemplate) {
+    const project = config.resolveWorktrees === false ? null : mainWorktreeRoot(directory, sessionRoot);
+    if (project?.status === "failed") throw new BankResolutionError("git probe failed — refusing to guess a bank id");
+    let identity = project?.status === "resolved" ? project.root : (sessionRoot || directory);
+    if (!identity) throw new BankResolutionError("project root required — refusing to guess a bank id");
+    identity = resolve(identity);
+    try { identity = realpathSync(identity); } catch { identity = normalize(identity); }
+    const digest = createHash("sha256").update(identity).digest("hex").slice(0, 16);
+    return `coding-agent::${dirName(identity)}-${digest}`;
+  }
   const resolvers: Record<string, () => string> = {
     harness: () => harness,
     project: () => dirName(directory),
