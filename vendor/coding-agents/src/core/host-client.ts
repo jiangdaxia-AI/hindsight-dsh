@@ -43,6 +43,12 @@ export function resolveHostConfig(
   // `disabled` is the signal every caller already handles (#3950).
   if (bankId === null) return { cfg: { ...cfg0, disabled: true }, bankId: "" };
   const resolved = applyBankConfig(cfg0, bankId, directory);
+  try {
+    const host = new URL(resolved.cfg.apiUrl).hostname;
+    if (["api.hindsight.ai", "api.hindsight.vectorize.io"].includes(host) && !resolved.cfg.apiToken &&
+        !Object.keys(resolved.cfg.apiHeaders).some(key => key.toLowerCase() === "authorization"))
+      return { cfg: { ...resolved.cfg, disabled: true }, bankId: "" };
+  } catch { /* malformed URL is reported by the request boundary */ }
   // The repository the bank is ABOUT, for page scoping — the same rule as deepen.ts: only a bank
   // that is this repo's, not one a `banks.<id>.bank` rename points several repos at (#4490).
   const project = resolved.bankId === bankId ? bankProjectName(resolved.cfg, directory) : undefined;
@@ -65,6 +71,10 @@ export function resolveHostMemory(harness: string, directory: string, overrides?
     client: new HindsightClient({
       apiUrl: cfg.apiUrl,
       apiToken: cfg.apiToken,
+      apiHeaders: cfg.apiHeaders,
+      pageScope: cfg.pageScope,
+      recallTags: cfg.recallTags,
+      recallTagsMatch: cfg.recallTagsMatch,
       bank: bankId,
       // Names the repo in the initiative pages this host captures, as the seeded pages do.
       project,

@@ -9,7 +9,9 @@ import { toRuntimeConfig } from "./settings";
 import { spawnCredentialEnv, SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-credentials";
 
 let dir: string;
+const mountedContextDisposers: (() => void)[] = [];
 afterEach(() => {
+  for (const dispose of mountedContextDisposers.splice(0).reverse()) dispose();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -21,6 +23,7 @@ function stubContext(services: Record<string, unknown> = {}) {
   const events: string[] = [];
   const errors: unknown[] = [];
   const listeners = new Map<string, Set<() => void>>();
+  mountedContextDisposers.push(() => [...(listeners.get("dispose") ?? [])].forEach(listener => listener()));
   let toolCallback: (() => void) | undefined;
   const ctx = {
     on(event: string, listener: () => void) {

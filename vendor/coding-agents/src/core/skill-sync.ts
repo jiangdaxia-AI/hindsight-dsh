@@ -26,8 +26,10 @@ import { resolveSkillDirs } from "./skill-dirs";
  *  packaged SKILL.md rather than on a fixture that cannot notice a missing skill build. */
 function packagedSkillDir(): string {
   const here = dirname(fileURLToPath(import.meta.url));
-  const dist = join(here, "..", "skill");
-  return existsSync(join(dist, "SKILL.md")) ? dist : join(here, "..", "..", "skill");
+  // Flat dist bundle and vendored source tree both resolve the package's named companion.
+  const candidates = [join(here, "..", "skill", "hindsight-coding-agent"),
+    join(here, "..", "..", "..", "..", "skill", "hindsight-coding-agent")];
+  return candidates.find(path => existsSync(join(path, "SKILL.md"))) ?? candidates[0];
 }
 
 export function syncCompanionSkill(

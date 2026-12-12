@@ -49,7 +49,7 @@ function depsOf(
     apiUrl: "http://127.0.0.1:9077",
     bankId: "coding-agent::demo",
     ...(over.disabled === true ? { disabled: true } : {}),
-    ...(over.cfg ? over.cfg : {}),
+    ...(over.cfg ? { ...over.cfg, sessionContext: over.cfg.sessionContext.map(ref => `${ref.kind}:${ref.ref}`) } : {}),
   });
   const bankId = over.bankId === undefined ? "coding-agent::demo" : over.bankId;
   return {

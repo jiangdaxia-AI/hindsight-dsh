@@ -22,7 +22,7 @@
  * still runs on what remains, for text that arrived inside a genuine prompt.
  */
 import type { TransportTurn } from "./chat";
-import { actionLine, stripInjectedMemory } from "./transcript-util";
+import { toolTurn, stripInjectedMemory, withKeptToolInputs, type KeptToolInput } from "./transcript-util";
 
 /**
  * The Cordis plugin name. Messages this integration injects carry `source.kind: 'plugin:hindsight'`
@@ -82,8 +82,21 @@ function stampOf(event: DshSessionEvent): { timestamp?: string } {
  * Normalize a dsh session event log into transcript turns: user/assistant prose plus compact
  * `role:"action"` turns for tool calls. Never throws on malformed entries.
  */
-export function readDshEvents(events: readonly DshSessionEvent[]): TransportTurn[] {
+export function readDshEvents(events: readonly DshSessionEvent[], rules?: Record<string, KeptToolInput>): TransportTurn[] {
+  return rules ? withKeptToolInputs(rules, () => readDshEvents(events)) : renderDshEvents(events);
+}
+function renderDshEvents(events: readonly DshSessionEvent[]): TransportTurn[] {
   const turns: TransportTurn[] = [];
+  const pending = new Map<string, {index:number; name:string; input:unknown; turn?:number; step?:number}>();
+  const seen = new Set<string>();
+  const results = new Set<string>();
+  const ambiguous = new Set<string>();
+  const validCoordinate = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const demote = (id: string) => {
+    ambiguous.add(id);
+    const call = pending.get(id);
+    if (call) turns[call.index] = {...turns[call.index], ...toolTurn(call.name, call.input, true)};
+  };
   for (const event of events || []) {
     if (!event || typeof event !== "object") continue;
     const stamp = stampOf(event);
@@ -98,13 +111,40 @@ export function readDshEvents(events: readonly DshSessionEvent[]): TransportTurn
       const text = stripInjectedMemory(textOf(message)).trim();
       if (text) turns.push({ role: "assistant", content: text, ...stamp });
     } else if (event.type === "tool/call") {
-      const call = event.data as { name?: string; arguments?: string } | undefined;
+      const call = event.data as { name?: string; arguments?: string; callId?:string; turn?:number; step?:number } | undefined;
       if (!call?.name) continue;
-      turns.push({
-        role: "action",
-        content: actionLine(call.name, parseArgs(call.arguments)),
-        ...stamp,
-      });
+      const input = parseArgs(call.arguments);
+      // A call is not proof that its reply was delivered. Upgrade only its exact successful result.
+      turns.push({ ...toolTurn(call.name, input, true), ...stamp });
+      if(typeof call.callId === "string" && call.callId) {
+        if (seen.has(call.callId) || results.has(call.callId)) demote(call.callId);
+        else {
+          seen.add(call.callId);
+          pending.set(call.callId,{index:turns.length-1,name:call.name,input,turn:call.turn,step:call.step});
+        }
+      }
+    } else if (event.type === "tool/result") {
+      const result = event.data as {turn?:number;step?:number;error?:unknown;message?:{role?:string;toolCallId?:string;source?:{kind?:string;callId?:string};isError?:boolean}} | undefined;
+      const message = result?.message;
+      const ids = [...new Set([message?.toolCallId, message?.source?.callId].filter((id): id is string => typeof id === "string" && id.length > 0))];
+      // Keep history after a success: any repeated or contradictory identity revokes promotion.
+      const duplicate = ids.some(id => results.has(id));
+      for (const id of ids) results.add(id);
+      if (duplicate || ids.length !== 1 || message?.toolCallId !== message?.source?.callId) {
+        for (const id of ids) demote(id);
+        continue;
+      }
+      const id = ids[0];
+      if (!id || ambiguous.has(id)) continue;
+      const call = pending.get(id);
+      // No legacy promotion without an explicit public ToolResultMessage identity. Older/malformed
+      // logs still render compact actions; they are never guessed to be delivered human prose.
+      if (!call || message?.role !== "tool" || message.source?.kind !== "tool" ||
+          !validCoordinate(call.turn) || !validCoordinate(call.step) ||
+          !validCoordinate(result?.turn) || !validCoordinate(result?.step) ||
+          call.turn !== result.turn || call.step !== result.step) { demote(id); continue; }
+      if (result.error !== undefined || (message.isError !== undefined && message.isError !== false)) { demote(id); continue; }
+      turns[call.index] = {...turns[call.index], ...toolTurn(call.name, call.input)};
     }
   }
   return turns;

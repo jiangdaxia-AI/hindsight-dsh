@@ -439,6 +439,10 @@ export async function runSessionStartHook(
     const client = makeClient({
       apiUrl: cfg.apiUrl,
       apiToken: cfg.apiToken,
+      apiHeaders: cfg.apiHeaders,
+      pageScope: cfg.pageScope,
+      recallTags: cfg.recallTags,
+      recallTagsMatch: cfg.recallTagsMatch,
       bank: bankId,
       maxParallelRetains: cfg.maxParallelRetains,
       observationScopes: cfg.observationScopes,

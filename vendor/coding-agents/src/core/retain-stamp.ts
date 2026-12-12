@@ -24,6 +24,7 @@ import { applyTemplate, type Resolvers } from "./template";
 import { log } from "./log";
 import { projectNameOf } from "./bank";
 import { basename } from "node:path";
+import { gitBranch } from "./git";
 
 /** Tag namespaces the plugin owns — see the filter in buildRetainStamp. */
 const RESERVED_TAG_PREFIX = /^(source|harness):/;
@@ -38,6 +39,7 @@ export interface RetainStampContext {
   bankId: string;
   /** Agent session when the document comes from one; absent for non-session documents. */
   sessionId?: string;
+  stampBranch?: boolean;
 }
 
 export interface RetainStamp {
@@ -59,6 +61,7 @@ function resolversFor(ctx: RetainStampContext): Resolvers {
     // otherwise a shared bank ends up with `project:app` and `project:app-wt2` for one repository.
     gitProject: () => projectNameOf(ctx.directory, ctx.sessionRoot),
     project: () => (ctx.directory ? basename(ctx.directory) : "unknown"),
+    branch: () => gitBranch(ctx.directory) ?? "unknown",
     harness: () => ctx.harness,
     bankId: () => ctx.bankId,
     sessionId: () => ctx.sessionId ?? "unknown",
@@ -76,7 +79,8 @@ export function buildRetainStamp(cfg: RetainStampConfig, ctx: RetainStampContext
   const hasTags = Boolean(cfg.retainTags?.length);
   const hasMetadata = Boolean(cfg.retainMetadata && Object.keys(cfg.retainMetadata).length);
   const hasContext = Boolean(cfg.retainContext?.trim());
-  if (!hasTags && !hasMetadata && !hasContext) return { tags: [], metadata: {} };
+  const branch = ctx.stampBranch === false ? null : gitBranch(ctx.directory);
+  if (!hasTags && !hasMetadata && !hasContext) return { tags: [], metadata: branch ? { branch } : {} };
 
   // Built lazily and memoized: {gitProject} shells out to git, and a config using it in both a tag
   // and a metadata value should not pay for that twice per retain.
@@ -111,6 +115,7 @@ export function buildRetainStamp(cfg: RetainStampConfig, ctx: RetainStampContext
   for (const [key, value] of Object.entries(cfg.retainMetadata ?? {})) {
     metadata[key] = applyTemplate(value, resolvers, "retainMetadata");
   }
+  if (branch) metadata.branch = branch;
   // Resolved to undefined rather than "" when a template collapses to nothing, so a bad template
   // falls back to the caller's default instead of stripping the context off the retain entirely.
   const context = hasContext

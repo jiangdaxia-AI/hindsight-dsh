@@ -101,6 +101,17 @@ let seq = 0;
  * an `undefined` argument that means "continuation" must not also be what "prompt omitted" looks
  * like.)
  */
+it("N-turn retrieval cadence survives a fresh runtime and uses the current query only", async () => {
+  const s = scenario({ autoInject: "pages", autoInjectEveryTurns: 3 });
+  await s.step(new AutoInject({ patienceMs: 0 }));
+  const afterFirst = s.calls.pages;
+  await s.step(new AutoInject({ patienceMs: 0 }));
+  await s.step(new AutoInject({ patienceMs: 0 }));
+  expect(s.calls.pages).toBe(afterFirst);
+  await s.step(new AutoInject({ patienceMs: 0 }));
+  expect(s.calls.pages).toBe(afterFirst + 1);
+  expect(s.cache().injectionUserTurns).toBe(4);
+});
 function scenario(raw: Partial<RawConfig> = {}, opts: ClientOptions = {}) {
   seq += 1;
   const sessionId = `session-${seq}`;

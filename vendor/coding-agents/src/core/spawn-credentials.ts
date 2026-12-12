@@ -52,8 +52,9 @@ export function spawnCredentialEnv(
     typeof raw === "object" && raw !== null && typeof (raw as { apiToken?: unknown }).apiToken === "string"
       ? (raw as { apiToken: string }).apiToken.trim()
       : "";
-  if (!token) return {};
-  // Below an explicit entry in the base environment: the child's own config file, or anything it
-  // inherited, is a more specific statement than the host's page was.
-  return { [SPAWN_TOKEN_ENV]: token };
+  const headers = typeof raw === "object" && raw !== null ? (raw as { apiHeaders?: unknown }).apiHeaders : undefined;
+  const validHeaders = headers && typeof headers === "object" && !Array.isArray(headers) &&
+    Object.entries(headers).every(([key, value]) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key) && typeof value === "string" && !/[\r\n]/.test(value));
+  // Explicit entries in the child's base environment still win at nodeLaunch.
+  return { ...(token ? { [SPAWN_TOKEN_ENV]: token } : {}), ...(validHeaders ? { HINDSIGHT_API_HEADERS: JSON.stringify(headers) } : {}) };
 }

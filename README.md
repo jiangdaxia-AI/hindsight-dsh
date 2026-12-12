@@ -13,6 +13,30 @@ preamble, and as a set of `hindsight_*` tools. The memory engine is
 [Hindsight](https://github.com/vectorize-io/hindsight); this package is the dsh face of it, and owns
 the coding-agent runtime it runs on.
 
+## Upstream provenance
+
+This fork retains its original MIT attribution (Vectorize AI, Inc., and jiangdaxia) in `LICENSE`.
+The original vendored runtime lineage is recorded separately in `vendor/VENDOR.json`; parity changes
+in this build were selectively reviewed from `hindsight-integrations/coding-agents` version0.9.1,
+commit `534f2c46fb791810ac6b13579bdd0c13acab57ff`. The inventory pins this fork's actual source,
+not a claim that the fork equals upstream. Other-host installers/adapters and known unsafe upstream
+fallback behavior are intentionally not copied. Fork UI, model selection, background recall,
+compaction and code-fact capabilities remain first-party extensions.
+
+## Bank identity migration safety
+
+The implicit dynamic default is now `coding-agent::<name>-<root-hash>`: the hash is derived from
+its canonical project root, so unrelated repositories with the same basename do not silently share
+memory. Linked worktrees resolve to the main root by default; `resolveWorktrees: false` keeps
+checkout-local identity. Explicit `bankId`, `mapPathToBank` and `bankIdTemplate` routing is unchanged.
+
+**An existing basename-only bank is not automatically adopted, copied, renamed, deleted or reset.**
+After upgrading, an implicit bank may therefore look empty. Inspect the old bank deliberately before
+choosing whether to keep it. To continue using it, set its exact old `bankId` explicitly (and leave
+`dynamicBankId` unset or false), or set an explicit mapping/template. Do not select an old shared bank
+unless sharing with every repository routed there is intentional. No migration operation runs on
+startup, and this package does not claim that existing memory has been transferred.
+
 ## Why this exists
 
 An agent starts every session knowing nothing about the repository it is about to change. The usual
@@ -435,8 +459,44 @@ npm checks it against the trusted publisher configured on the package, and the c
 the job. A rename of the repository or of the workflow file has to be re-configured on npm, since
 that pairing is the trust.
 
-`files` ships `dist`, `lib`, `cordis.patch.yml` and this README — not `vendor/` or `src/`, which are
+`files` ships `dist`, `lib`, `skill`, `cordis.patch.yml` and this README — not `vendor/` or `src/`, which are
 build-time only.
+
+## Additional runtime configuration and compatible tools
+
+Canonical tools are `hindsight_search_pages`, `hindsight_list_pages`, `hindsight_read_page`.
+The old `hindsight_search_knowledge_pages`, `hindsight_list_knowledge_pages`,
+`hindsight_read_knowledge_page` remain aliases of the same handlers/bank policy. Search returns
+server-ranked candidates, not a relevance guarantee: snippets may be opening text. No arbitrary
+RRF score cutoff is imposed. Capture accepts `page_id` or legacy `relates_to_page_id` (conflicting
+values are rejected), returns the server page id and created/updated action, and reports partial
+completion explicitly. Ingest hashes the exact original title, including ASCII punctuation/case;
+an explicit `document_id` deliberately targets a known old document instead.
+
+These advanced shared-config fields do not silently become page-owned on an unrelated Save:
+
+| Field | Default / behavior |
+|---|---|
+| `apiHeaders` | `{}`; fixed secret headers, `HINDSIGHT_API_HEADERS` JSON object; bearer token wins over case-insensitive configured Authorization |
+| `writeTools` | `true`; false hides capture/ingest and their guide instructions, not automatic retention |
+| `sessionContext` | `[]`; ordered `page:<id>`, `mental_model:<id>`, bare model id; parallel stored reads, once/session, bounded5s |
+| `injectQueryMaxChars` | unset; positive search/recall query cap, not reflect prompt truncation |
+| `autoInjectEveryTurns` | `0`; retrieval source cadence/current prompt, reflect remains once/session; old `autoInjectEveryTurn` still honored |
+| `toolGuideMoments` | unset; replace search trigger examples only, never crediting requirements |
+| `pageScope` | unset; explicit source-query scoping sentence; empty string intentionally removes default scope |
+| `keepToolInputs` | `{}`; tool name → input field or `{field,match}` regex, optional named `text` capture; bounded and injection-stripped |
+| `recallTags` / `recallTagsMatch` | `[]` / `all`; recall+reflect filters, NOT page authorization/isolation; code-fact provenance stays `all_strict` |
+
+Scalar environment fallbacks use `HINDSIGHT_` plus SCREAMING_SNAKE field names; list values are
+comma-separated. Structured maps such as `keepToolInputs` stay file-only. Explicit file/harness/
+path/bank and page-owned values retain their documented precedence. Live retain stamps support
+`{branch}` and authoritative `metadata.branch`; history imports do not stamp today's branch onto
+old chats. `per_source` observation scopes keep the global scope plus individual source scopes.
+
+Two hand-maintained companion skills ship under `skill/hindsight-coding-agent` and
+`skill/hindsight-coding-agent-setup`, with canonical/legacy names and DSH-only compaction/recall
+features. They are package assets, not an instruction to install or modify a user's skills during
+verification.
 
 ## Maintainers
 

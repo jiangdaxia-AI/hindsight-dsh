@@ -180,6 +180,19 @@ function onPath(bin: string): boolean {
 
 /** Environment handed to the daemon: the LLM choice, the idle timeout, and any HINDSIGHT_API_* the
  *  user already exports (so provider-specific knobs pass through without being enumerated here). */
+let privateDaemonEnv: NodeJS.ProcessEnv = {};
+/** Host-only model overrides. Never published into process.env or unrelated child environments. */
+const privateEnvOwners: { env: NodeJS.ProcessEnv }[] = [];
+export function ownPrivateDaemonEnv(): { set(env: NodeJS.ProcessEnv): void; dispose(): void } {
+  const owner = { env: {} as NodeJS.ProcessEnv }; privateEnvOwners.push(owner);
+  return {
+    set(env) { if (!privateEnvOwners.includes(owner)) return; owner.env = env; if (privateEnvOwners.at(-1) === owner) setPrivateDaemonEnv(env); },
+    dispose() { const index = privateEnvOwners.indexOf(owner); if (index < 0) return; const top = index === privateEnvOwners.length - 1; privateEnvOwners.splice(index, 1); if (top) setPrivateDaemonEnv(privateEnvOwners.at(-1)?.env ?? {}); },
+  };
+}
+export function setPrivateDaemonEnv(env: NodeJS.ProcessEnv): void {
+  privateDaemonEnv = Object.fromEntries(Object.entries(env).filter(([key, value]) => value !== undefined && /^(HINDSIGHT_API_|UV_|PATH$|VIRTUAL_ENV$)/.test(key)));
+}
 export function daemonEnv(
   cfg: Config,
   env: NodeJS.ProcessEnv = process.env
@@ -258,7 +271,10 @@ export function startDaemonDetached(
       // that is never asked to start, with nothing logged anywhere.
       env: {
         ...launch.env,
+        ...privateDaemonEnv,
         HINDSIGHT_SERVER_MODE: cfg.serverMode,
+        HINDSIGHT_API_URL: cfg.apiUrl,
+        ...(Object.keys(cfg.apiHeaders).length ? { HINDSIGHT_API_HEADERS: JSON.stringify(cfg.apiHeaders) } : {}),
         HINDSIGHT_API_PORT: String(cfg.apiPort),
         ...(cfg.daemonProfile ? { HINDSIGHT_DAEMON_PROFILE: cfg.daemonProfile } : {}),
       },

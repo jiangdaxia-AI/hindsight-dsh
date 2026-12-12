@@ -263,6 +263,7 @@ interface SessionState {
   attempts: number;
   /** The cache already holds this session's answer: nothing more to run, nothing more to deliver. */
   cacheResolved: boolean;
+  userTurns?: number;
   /** The session's synthesis, from the moment it starts until it is delivered. */
   run?: Run;
 }
@@ -325,9 +326,13 @@ export class AutoInject {
 
     // Whether this step re-asks the configured RETRIEVAL source (cfg.autoInjectEveryTurn).
     // Retrieval only: a synthesis is an LLM call and keeps its once-per-session slot.
-    const everyTurn =
-      req.cfg.autoInjectEveryTurn === true &&
+    st.userTurns = (st.userTurns ?? 0) + 1;
+    writeSessionCache(req.cacheFile, { ...readSessionCache(req.cacheFile), injectionUserTurns: st.userTurns });
+    const cadence = req.cfg.autoInjectEveryTurns || (req.cfg.autoInjectEveryTurn ? 1 : 0);
+    const everyTurn = cadence > 0 && (st.userTurns === 1 || (st.userTurns - 1) % cadence === 0) &&
       (req.cfg.autoInject === "pages" || req.cfg.autoInject === "recall");
+    if (cadence > 0 && !everyTurn && (req.cfg.autoInject === "pages" || req.cfg.autoInject === "recall"))
+      return { source: "none", failed: false };
 
     // (2) A real user turn. A new/empty bank defers its first synthesis so the tool-guide preamble
     // goes in first; the marker is consumed here, exactly once, so the NEXT turn stays eligible.
@@ -453,6 +458,7 @@ export class AutoInject {
     const st: SessionState = {
       harness: req.harness,
       attempts: cached.reflectAttempts ?? 0,
+      userTurns: Number.isSafeInteger(cached.injectionUserTurns) && (cached.injectionUserTurns ?? -1) >= 0 ? cached.injectionUserTurns : 0,
       cacheResolved: cached.reflectAnswer !== undefined,
     };
     this.states.set(req.sessionId, st);
@@ -610,6 +616,7 @@ export class AutoInject {
     prompt: string,
     mode: "pages" | "recall"
   ): Promise<Retrieval | null | undefined> {
+    if (req.cfg.injectQueryMaxChars) prompt = prompt.slice(0, req.cfg.injectQueryMaxChars);
     // A synchronous depth of `off` is a choice not to run the RAW channel. It is an empty answer,
     // not a failure: the caller must not report "memory failed" for a channel the user disabled.
     if (mode === "recall" && req.cfg.recallChannels.configured && req.cfg.recallChannels.sync.depth === "off") {

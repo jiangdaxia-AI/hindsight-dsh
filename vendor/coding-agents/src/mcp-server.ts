@@ -51,7 +51,7 @@ export function selectTools(
         recallMaxTokens: cfg.recallToolMaxTokens,
         toolGuideExtra: cfg.toolGuideExtra,
         stampFor: () => buildRetainStamp(cfg, { directory: cwd, harness, bankId }),
-      });
+      }).filter(tool => cfg.writeTools || tool.annotations.readOnlyHint);
 }
 
 /**

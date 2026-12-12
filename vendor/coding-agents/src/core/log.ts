@@ -13,6 +13,7 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { redactSecrets } from "./secrets";
 
 /**
  * Every log this plugin keeps (plugin.log, diag.jsonl, usage.jsonl) lives here.
@@ -46,7 +47,7 @@ export function appendLogLine(file: string, text: string): void {
   } catch {
     /* no file yet, or another process just rotated it */
   }
-  appendFileSync(file, text, { mode: 0o600 });
+  appendFileSync(file, redactSecrets(text), { mode: 0o600 });
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -112,5 +113,5 @@ export function describeError(value: unknown, maxChars = 200): string {
     if (withCode && parts.at(-1) !== withCode) parts.push(withCode);
     current = error.cause;
   }
-  return (parts.join(": ") || String(value)).slice(0, maxChars);
+  return redactSecrets(parts.join(": ") || String(value)).slice(0, maxChars);
 }

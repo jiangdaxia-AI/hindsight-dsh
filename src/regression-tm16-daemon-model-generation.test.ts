@@ -119,8 +119,17 @@ describe("DSH-TM-16 the daemon model follows the newest settings revision", () =
     await flush();
     gates.OLD_KEY?.("old-key");
     await flush();
-    expect(process.env.HINDSIGHT_API_LLM_MODEL).toBe("current-model");
-    expect(process.env.HINDSIGHT_API_LLM_API_KEY).toBe("new-key");
+    expect(process.env.HINDSIGHT_API_LLM_MODEL).toBeUndefined();
+    expect(process.env.HINDSIGHT_API_LLM_API_KEY).toBeUndefined();
+    const { startDaemonDetached } = await import("../vendor/coding-agents/src/core/daemon");
+    const { resolveConfig } = await import("../vendor/coding-agents/src/core/config");
+    let childEnv: NodeJS.ProcessEnv = {};
+    startDaemonDetached(resolveConfig({ serverMode: "daemon" }), "dsh", ((_cmd: unknown, _args: unknown, opts: { env: NodeJS.ProcessEnv }) => {
+      childEnv = opts.env; return { on() {}, unref() {} };
+    }) as never);
+    expect(childEnv.HINDSIGHT_API_LLM_MODEL).toBe("current-model");
+    expect(childEnv.HINDSIGHT_API_LLM_API_KEY).toBe("new-key");
+    emit("dispose");
   });
 
   it("control: a single refresh installs its own pick", async () => {
@@ -138,13 +147,22 @@ describe("DSH-TM-16 the daemon model follows the newest settings revision", () =
     ];
     delete process.env.HINDSIGHT_API_LLM_MODEL;
     const { apply } = await import("./host");
-    const { ctx } = stubContext({
+    const { ctx, emit } = stubContext({
       settings: { describe: describeDoc, mutate: async () => true, update: async () => {}, configure: () => {} },
       credentials,
       llm,
     });
     apply(ctx as never, { enabled: true, serverMode: "daemon", llmChoice: "solo-route::solo-model" });
     await flush();
-    expect(process.env.HINDSIGHT_API_LLM_MODEL).toBe("solo-model");
+    expect(process.env.HINDSIGHT_API_LLM_MODEL).toBeUndefined();
+    const { startDaemonDetached } = await import("../vendor/coding-agents/src/core/daemon");
+    const { resolveConfig } = await import("../vendor/coding-agents/src/core/config");
+    let childEnv: NodeJS.ProcessEnv = {};
+    startDaemonDetached(resolveConfig({ serverMode: "daemon" }), "dsh", ((_cmd: unknown, _args: unknown, opts: { env: NodeJS.ProcessEnv }) => {
+      childEnv = opts.env; return { on() {}, unref() {} };
+    }) as never);
+    expect(childEnv.HINDSIGHT_API_LLM_MODEL).toBe("solo-model");
+    expect(childEnv.HINDSIGHT_API_LLM_API_KEY).toBe("solo-key");
+    emit("dispose");
   });
 });
