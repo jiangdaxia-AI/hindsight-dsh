@@ -1,3 +1,5 @@
+import { ContextualDsh, type ContextualOptions } from "./contextual-dsh";
+import type { DshContextualMode } from "../vendor/coding-agents/src/dsh";
 /**
  * The host half: this package's Cordis plugin.
  *
@@ -367,7 +369,8 @@ function settleSettingsWrite(attempt: () => Promise<unknown>, label: string): Pr
  * @param ctx - the Cordis host context.
  * @param config - the resolved Config, as Cordis passes it (see the module comment).
  */
-export function apply(ctx: HostContext, config?: unknown): void {
+/** Internal fixture/composition injection. Not a public setting or auto-detected capability. */
+export function apply(ctx: HostContext, config?: unknown, contextual?: { options: ContextualOptions; summary: DshContextualMode["summary"] }): void {
   const source = () => toRuntimeConfig(readSettings(config));
   let releaseSource: (() => void) | undefined;
   const ownedOverrides = ownEnv(HOST_OVERRIDES_ENV);
@@ -932,7 +935,7 @@ export function apply(ctx: HostContext, config?: unknown): void {
     // The local server extracts with a model of its own — always one of dsh's configured models,
     // resolved through the harness facts; there is no hand-typed route into the daemon anymore.
     const daemonModelCount = harnessModelChoices(harnessFactsHere()).length;
-    applyHindsight(ctx as never);
+    applyHindsight(ctx as never, contextual ? { adapter: new ContextualDsh(contextual.options), summary: contextual.summary } : undefined);
     // One line per process, in the plugin log every other Hindsight harness writes. It is the only
     // way to answer "is memory actually on, and where is it pointed" without a session in flight,
     // and it deliberately omits the token.
