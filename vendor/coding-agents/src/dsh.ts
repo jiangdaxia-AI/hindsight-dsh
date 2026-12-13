@@ -1490,7 +1490,18 @@ function specsOf(workspace: Workspace): ToolSpec[] {
  * Bind the memory lifecycle for the lifetime of `ctx`. Every listener is fail-open: RuntimeCore
  * never throws, and a workspace we cannot resolve simply leaves that session unmemoried.
  */
-export function apply(ctx: DshContext): void {
+export interface DshContextualMode {
+  adapter: {
+    preStep(session: DshSession, signal: AbortSignal, next: () => Promise<PreStepDecision>): Promise<{ kind: string; messages?: DshUserMessage[] }>;
+    committed(session: DshSession, event: DshSessionEvent): Promise<void>;
+    close(session: DshSession): Promise<void>;
+    tool(session: DshSession, callId: string, summary: string | undefined): Promise<void>;
+    beforeModel(sessionId: string): Promise<void>;
+  };
+  /** Public scoped tools registry presenter; no global name-only lookup. */
+  summary(exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string }): string | undefined;
+}
+export function apply(ctx: DshContext, contextual?: DshContextualMode): void {
   const hooks = createDshHooks(workspaceForAgent);
   // `agent/session-start` is 0.1.x's event; 0.2.x replaced it with `agent/created` and the old name
   // is simply absent. Bind BOTH: subscribing to an event a host does not have is inert, whereas
@@ -1506,13 +1517,33 @@ export function apply(ctx: DshContext): void {
   ctx.on("agent/created", (payload) => void hooks.sessionStart(payload));
   // `prepend: true` puts this listener outermost, so the injection is appended AFTER every other
   // contributor's messages — the memory block reads last, closest to the model's turn.
-  ctx.on("agent/pre-step", hooks.preStep, { prepend: true });
+  ctx.on("agent/pre-step", contextual ? (payload, next) => contextual.adapter.preStep(payload.agent.session, payload.signal, next) as Promise<PreStepDecision> : hooks.preStep, { prepend: true });
   ctx.on("agent/turn-stopping", hooks.turnStopping);
-  ctx.on("agent/disposed", hooks.disposed);
+  ctx.on("agent/disposed", payload => {
+    if (contextual) void contextual.adapter.close(payload.agent.session);
+    hooks.disposed(payload);
+  });
   // The only way to see `compaction/*`: those are durable SESSION events, not Cordis events. An
   // untagged listener receives every session in the process, which is what one-process-many-repos
   // requires; `hooks.onSessionEvent` drops the ones this plugin does not track.
-  ctx.on("session/event", hooks.onSessionEvent);
+  ctx.on("session/event", (session, event) => {
+    if (contextual) void contextual.adapter.committed(session, event);
+    hooks.onSessionEvent(session, event);
+  });
+  if (contextual) {
+    // These are supported public waterfall events. Keep the existing structural
+    // context narrow instead of importing a second runtime service identity.
+    const events = ctx as unknown as { on(event: "tools/execute", listener: (exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string }, next: () => Promise<unknown>) => Promise<unknown>): void };
+    const modelEvents = ctx as unknown as { on(event: "llm/stream", listener: (options: { sessionId?: string }, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>, options?: { prepend?: boolean }): void };
+    modelEvents.on("llm/stream", (options, next) => (async function* () {
+      if (options.sessionId !== undefined) await contextual.adapter.beforeModel(options.sessionId);
+      yield* next();
+    })(), { prepend: true });
+    events.on("tools/execute", async (exec, next) => {
+      if (exec.agent) await contextual.adapter.tool(exec.agent.session, exec.callId, contextual.summary(exec));
+      return next();
+    });
+  }
   // Plugin unload is this host's only real process-shutdown boundary. A persistent-plugin host has
   // no session-end hook to ride (the reason RuntimeCore has no client-side retain cadence), so
   // without this a write-back started moments before exit is simply lost — `flush` is the only

@@ -1,0 +1,185 @@
+import { randomUUID } from "node:crypto";
+import { ContextualStorage } from "./contextual-storage";
+import { ContextualRecall, type ContextualConfig, type ContextualTransport } from "../vendor/coding-agents/src/core/contextual-recall";
+import { factKey } from "../vendor/coding-agents/src/core/contextual-journal";
+export interface ContextualMessage { id?: string; role: "user"; content: { type: string; text?: string }[]; source: { kind: string } }
+export interface ContextualSession {
+  header: { id: string }; snapshotEvents?(): readonly ContextualEvent[]; events?: readonly ContextualEvent[];
+}
+export interface ContextualEvent { seq?: number; type?: string; data?: unknown }
+export interface ContextualComposition {
+  /** Explicit host-composition attestation, not inferred from flush=true/listener count. */
+  readonly verifiedWriter: true;
+  /** Must checkpoint this exact live session prefix. false is never a successful ACK. */
+  flush(session: ContextualSession): Promise<boolean>;
+  /** Read the durable prefix via the composition's public session persistence reader. */
+  durableEvents(session: ContextualSession): Promise<readonly ContextualEvent[]>;
+}
+export interface ContextualOptions {
+  storage: ContextualStorage; config: ContextualConfig; transport: ContextualTransport;
+  composition: ContextualComposition; sessionBytes: number; maxCaptureBytes: number;
+}
+/** Supported production supplier: public live sessions.flush plus read-only sessionPersistence.
+ * Merely constructing this supplier does NOT attest an active writer: every delivery must
+ * still pass positive flush AND read back the exact durable message before adapter dispatch. */
+export function contextualCompositionFromServices(services: {
+  sessions: { flush(session: ContextualSession): Promise<boolean> };
+  sessionPersistence: { open(id: string, access: "read"): Promise<{ read(): Promise<{ events: readonly ContextualEvent[] }>; close(): Promise<void> }> };
+}): ContextualComposition {
+  if (!services.sessions?.flush || !services.sessionPersistence?.open) throw new Error("Contextual persistence capability unavailable");
+  return {
+    verifiedWriter: true,
+    flush: session => services.sessions.flush(session),
+    async durableEvents(session) {
+      const reader = await services.sessionPersistence.open(session.header.id, "read");
+      try { return (await reader.read()).events; } finally { await reader.close(); }
+    },
+  };
+}
+const eventsOf = (s: ContextualSession) => s.snapshotEvents?.() ?? s.events ?? [];
+function messageOf(e: ContextualEvent): ContextualMessage | undefined {
+  return (e.type === "user/message" ? e.data : e.type === "assistant/message" ? (e.data as { message?: unknown })?.message : undefined) as ContextualMessage | undefined;
+}
+function contains(events: readonly ContextualEvent[], id: string, text?: string): boolean {
+  return events.some(e => {
+    const message = messageOf(e);
+    return e.type === "user/message" && message?.id === id && message.source.kind === "plugin:hindsight" &&
+      (text === undefined || message.content.filter(b => b.type === "text").map(b => b.text ?? "").join("\n") === text);
+  });
+}
+/** Internal opt-in only. Does not install a writer, checkpoint policy, timer, inbox or model wake. */
+export class ContextualDsh {
+  private owners = new Map<string, Promise<{ engine: ContextualRecall; session: ContextualSession }>>();
+  private closed = new WeakSet<ContextualSession>();
+  private busy = new Set<string>();
+  private queues = new Map<string, { tail: Promise<void>; count: number }>();
+  readonly failures = new Map<string, unknown>();
+  constructor(private readonly options: ContextualOptions) {
+    if (options.composition?.verifiedWriter !== true || !options.composition.flush || !options.composition.durableEvents) throw new Error("Contextual writer composition unverified");
+  }
+  private owner(session: ContextualSession) {
+    if (this.closed.has(session)) throw new Error("Contextual generation disposed");
+    const id = session.header.id;
+    let pending = this.owners.get(id);
+    if (!pending) {
+      pending = (async () => {
+        const journal = await this.options.storage.open(id, this.options.sessionBytes);
+        const engine = new ContextualRecall(journal, this.options.config, this.options.transport);
+        if (this.closed.has(session)) { engine.stop(); await this.options.storage.close(id); throw new Error("Contextual generation disposed"); }
+        return { engine, session };
+      })();
+      this.owners.set(id, pending);
+    }
+    return pending.then(owner => { if (owner.session !== session) throw new Error("Contextual session owner conflict"); return owner; });
+  }
+  private async reconcile(session: ContextualSession, closedAttempt: boolean) {
+    const { engine } = await this.owner(session), journal = engine.journal;
+    for (const prep of journal.state.prepared.values()) {
+      const result = journal.state.pending.find(p => p.searchId === prep.searchId);
+      if (!result) throw new Error("Contextual prepared result missing");
+      const text = prep.ids.map(id => result.facts.find(f => f.id === id)?.text ?? "").join("\n\n");
+      if (contains(eventsOf(session), prep.messageId, text)) {
+        const positive = await this.options.composition.flush(session);
+        if (!positive) throw new Error("Contextual checkpoint has no writer");
+        if (!contains(await this.options.composition.durableEvents(session), prep.messageId, text)) throw new Error("Contextual checkpoint prefix unconfirmed");
+        await journal.append({ type: "admitted", deliveryId: prep.deliveryId });
+      } else if (contains(await this.options.composition.durableEvents(session), prep.messageId, text)) {
+        await journal.append({ type: "admitted", deliveryId: prep.deliveryId });
+      } else if (closedAttempt) await journal.append({ type: "released", deliveryId: prep.deliveryId });
+    }
+  }
+  async capture(session: ContextualSession, event: ContextualEvent): Promise<void> {
+    const { engine } = await this.owner(session);
+    const message = messageOf(event);
+    if (!message || (event.type === "user/message" && message.source?.kind !== "user")) return;
+    if (!Number.isSafeInteger(event.seq)) throw new Error("Contextual event identity absent");
+    const id = `event-${event.seq}`;
+    if (engine.journal.state.entries.some(e => e.entryId === id)) return;
+    const text = message.content.filter(b => b.type === "text").map(b => b.text ?? "").join("\n");
+    if (Buffer.byteLength(text) > this.options.maxCaptureBytes) { engine.stop(); throw new Error("Contextual capture gap: byte quota"); }
+    await engine.add({ entryId: id, kind: event.type === "user/message" ? "user_text" : "assistant_text", text });
+  }
+  async tool(session: ContextualSession, callId: string, summary: string | undefined): Promise<void> {
+    if (!summary?.trim()) return;
+    const { engine } = await this.owner(session), id = `tool-${callId}`;
+    if (!callId || Buffer.byteLength(summary) > this.options.maxCaptureBytes) { engine.stop(); throw new Error("Contextual tool capture gap"); }
+    if (!engine.journal.state.entries.some(e => e.entryId === id)) await engine.add({ entryId: id, kind: "tool_title", text: summary });
+  }
+  async preStep(session: ContextualSession, signal: AbortSignal, next: () => Promise<{ kind: string; messages?: ContextualMessage[] }>) {
+    const id = session.header.id;
+    if (this.busy.has(id)) throw new Error("Concurrent contextual pre-step");
+    this.busy.add(id);
+    try {
+      await this.queues.get(id)?.tail;
+      if (this.failures.has(id)) throw this.failures.get(id);
+      const { engine } = await this.owner(session);
+      // A new serial driver attempt closes the previous reservation. Restore starts here too.
+      await this.reconcile(session, true);
+      for (const event of eventsOf(session)) await this.capture(session, event);
+      const decision = await next();
+      if (decision.kind !== "enter" || signal.aborted) return decision;
+      const state = engine.journal.state;
+      const reserved = new Set([...state.prepared.values()].flatMap(p => {
+        const result = state.pending.find(r => r.searchId === p.searchId);
+        return result ? p.ids.map(id => factKey(result.namespace, id)) : [];
+      }));
+      for (const result of state.pending) {
+        const facts = result.facts.filter(f => !state.delivered.has(factKey(result.namespace, f.id)) && !reserved.has(factKey(result.namespace, f.id)));
+        if (!facts.length) continue;
+        const deliveryId = randomUUID(), messageId = randomUUID();
+        await engine.journal.append({ type: "prepared", deliveryId, messageId, searchId: result.searchId, ids: facts.map(f => f.id) });
+        if (signal.aborted || this.closed.has(session)) { await engine.journal.append({ type: "released", deliveryId }); return decision; }
+        return { ...decision, messages: [...(decision.messages ?? []), { id: messageId, role: "user" as const, source: { kind: "plugin:hindsight" }, content: [{ type: "text", text: facts.map(f => f.text).join("\n\n") }] }] };
+      }
+      return decision;
+    } catch (error) { this.failures.set(id, error); throw error; }
+    finally { this.busy.delete(id); }
+  }
+  /** Awaited llm/stream wrapper: both ordinary and prepared calls pass here. */
+  async beforeModel(sessionId: string): Promise<void> {
+    const pending = this.owners.get(sessionId);
+    if (!pending) throw new Error("Contextual model session owner unavailable");
+    const { session } = await pending;
+    await this.queues.get(sessionId)?.tail;
+    if (this.failures.has(sessionId)) throw this.failures.get(sessionId);
+    await this.reconcile(session, false);
+  }
+  /** Called on a natural closed driver boundary, never on a bare AbortSignal. */
+  async boundary(session: ContextualSession): Promise<void> { await this.reconcile(session, true); }
+  committed(session: ContextualSession, event: ContextualEvent): Promise<void> {
+    const id = session.header.id;
+    if (this.closed.has(session)) return Promise.resolve();
+    if (!["user/message", "assistant/message", "step/end", "turn/end"].includes(event.type ?? "")) return Promise.resolve();
+    const queue = this.queues.get(id) ?? { tail: Promise.resolve(), count: 0 };
+    if (queue.count >= this.options.config.maxStagedEntries || Buffer.byteLength(JSON.stringify(event)) > this.options.maxCaptureBytes) {
+      this.failures.set(id, new Error("Contextual capture gap: staging quota"));
+      void this.owners.get(id)?.then(o => o.engine.stop());
+      return Promise.resolve();
+    }
+    queue.count++;
+    const copy = structuredClone(event);
+    queue.tail = queue.tail.then(async () => {
+      if (this.failures.has(id)) return;
+      await this.capture(session, copy);
+      await this.reconcile(session, copy.type === "step/end" || copy.type === "turn/end");
+    }).catch(error => { this.failures.set(id, error); }).finally(() => { queue.count--; });
+    this.queues.set(id, queue); return queue.tail;
+  }
+  async close(session: ContextualSession): Promise<void> {
+    this.closed.add(session);
+    await this.queues.get(session.header.id)?.tail;
+    this.queues.delete(session.header.id);
+    const pending = this.owners.get(session.header.id);
+    if (pending) {
+      try { const owner = await pending; owner.engine.stop(); await owner.engine.settle(); await this.options.storage.close(session.header.id); }
+      finally { this.owners.delete(session.header.id); }
+    }
+  }
+}
+/** Extract only known short summary surfaces; never stringify arguments or fallback to name. */
+export function contextualToolSummary(name: string, args: unknown, view?: { type?: string; title?: string; description?: string }): string | undefined {
+  if (name === "bash" || name === "functions.bash") {
+    return typeof args === "object" && args !== null && "description" in args && typeof args.description === "string" ? args.description : undefined;
+  }
+  return view?.type === "terminal" ? view.description : view?.title;
+}
