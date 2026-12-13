@@ -976,7 +976,7 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
         owner.tail = owner.tail.then(async () => { await owner!.adapter.configure(policy.config, policy.transport); await owner!.adapter.suspend(false); });
         await owner.tail;
         const owned = owner;
-        return { adapter: {
+        return { settle: () => owned.adapter.settle(), suspend: (value: boolean) => owned.adapter.suspend(value), adapter: {
           preStep: owned.adapter.preStep.bind(owned.adapter), committed: owned.adapter.committed.bind(owned.adapter),
           tool: owned.adapter.tool.bind(owned.adapter),
           beforeModel: async (sessionId: string) => { if (!services) throw new Error("Contextual services unavailable"); await owned.adapter.beforeModel(sessionId); },

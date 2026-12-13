@@ -277,6 +277,10 @@ interface SessionState {
  */
 export class AutoInject {
   private readonly states = new Map<string, SessionState>();
+  private readonly physical = new Map<string, Set<Promise<void>>>();
+  async settle(sessionId: string): Promise<void> {
+    while (this.physical.get(sessionId)?.size) await Promise.allSettled([...this.physical.get(sessionId)!]);
+  }
 
   /**
    * @param opts.patienceMs - how long one step waits for the synthesis before it takes the cheap
@@ -485,6 +489,10 @@ export class AutoInject {
         if (st.run === run) st.run = undefined;
       } else this.record(req, st, "");
     })();
+    const flights = this.physical.get(req.sessionId) ?? new Set<Promise<void>>();
+    this.physical.set(req.sessionId, flights); flights.add(run.promise);
+    const release = () => { flights.delete(run.promise); if (!flights.size) this.physical.delete(req.sessionId); };
+    void run.promise.then(release, release);
   }
 
   /** One reflect attempt, as a value. Never throws — a failure here is an ordinary outcome. */

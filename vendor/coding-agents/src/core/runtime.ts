@@ -425,6 +425,10 @@ export class RuntimeCore {
       transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
         { budget: request.budget }, { timeoutMs: this.cfg.injectTimeoutMs, signal: new AbortController().signal }) };
   }
+  async settleAutomatic(sessionId: string): Promise<void> {
+    await this.synthesis.settle(sessionId);
+    await this.standingContext.get(sessionId)?.task;
+  }
   get recallMode() { return this.cfg.recallMode; }
   get autoInjectMode(): string {
     return this.cfg.autoInject;

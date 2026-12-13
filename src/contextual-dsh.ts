@@ -97,6 +97,10 @@ export class ContextualDsh {
   async suspend(value: boolean): Promise<void> {
     for (const owner of this.owners.values()) (await owner).engine.suspend(value);
   }
+  async settle(): Promise<void> {
+    for (const queue of this.queues.values()) await queue;
+    for (const owner of this.owners.values()) await (await owner).engine.settle();
+  }
   async configure(config: ContextualConfig, transport?: ContextualTransport): Promise<void> {
     // Engine captures config and namespace at physical dispatch; configuring never starts a search.
     this.options.config = config;
