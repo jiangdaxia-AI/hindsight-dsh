@@ -52,6 +52,7 @@ export class ContextualDsh {
   private owners = new Map<string, Promise<{ engine: ContextualRecall; session: ContextualSession }>>();
   private closed = new WeakSet<ContextualSession>();
   private busy = new Set<string>();
+  private suspended = false;
   private queues = new Map<string, { tail: Promise<void>; count: number; control?: boolean }>();
   /** Project only permitted prose before admitting any storage owner or staging work. */
   private project(event: ContextualEvent) {
@@ -87,12 +88,41 @@ export class ContextualDsh {
       pending = (async () => {
         const journal = await this.options.storage.open(id, this.options.sessionBytes);
         const engine = new ContextualRecall(journal, this.options.config, this.options.transport);
+        engine.suspend(this.suspended);
         if (this.closed.has(session)) { engine.stop(); await this.options.storage.close(id); throw new Error("Contextual generation disposed"); }
         return { engine, session };
       })();
       this.owners.set(id, pending);
     }
     return pending.then(owner => { if (owner.session !== session) throw new Error("Contextual session owner conflict"); return owner; });
+  }
+  async suspend(value: boolean): Promise<void> {
+    // Set before the first await: owners still opening inherit this state before any add/check.
+    this.suspended = value;
+    for (const owner of this.owners.values()) (await owner).engine.suspend(this.suspended);
+  }
+  async settle(): Promise<void> {
+    // Queue objects are mutable; snapshot their actual tails. Recheck after every await phase
+    // so work enqueued while storage opens or a physical request settles cannot escape drain.
+    for (;;) {
+      const tails = [...this.queues.values()].map(queue => queue.tail);
+      const owners = [...this.owners.values()];
+      await Promise.all(tails);
+      await Promise.all(owners.map(async owner => (await owner).engine.settle()));
+      const currentTails = [...this.queues.values()].map(queue => queue.tail);
+      const currentOwners = [...this.owners.values()];
+      if (tails.length === currentTails.length && tails.every((tail, i) => tail === currentTails[i]) &&
+          owners.length === currentOwners.length && owners.every((owner, i) => owner === currentOwners[i])) return;
+    }
+  }
+  async configure(config: ContextualConfig, transport?: ContextualTransport): Promise<void> {
+    // Engine captures config and namespace at physical dispatch; configuring never starts a search.
+    this.options.config = config;
+    if (transport) this.options.transport = transport;
+    for (const owner of this.owners.values()) (await owner).engine.configure(config, transport);
+  }
+  async closeAll(): Promise<void> {
+    for (const owner of [...this.owners.values()]) await this.close((await owner).session);
   }
   private async reconcile(session: ContextualSession, closedAttempt: boolean) {
     const { engine } = await this.owner(session), journal = engine.journal;
@@ -139,6 +169,7 @@ export class ContextualDsh {
         return result ? p.ids.map(id => factKey(result.namespace, id)) : [];
       }));
       for (const result of state.pending) {
+        if (result.namespace.backendContextIdentity !== this.options.config.namespace.backendContextIdentity || result.namespace.bankId !== this.options.config.namespace.bankId) continue;
         const facts = result.facts.filter(f => !state.delivered.has(factKey(result.namespace, f.id)) && !reserved.has(factKey(result.namespace, f.id)));
         if (!facts.length) continue;
         const deliveryId = randomUUID(), messageId = randomUUID();
@@ -206,9 +237,9 @@ export class ContextualDsh {
   }
 }
 /** Extract only known short summary surfaces; never stringify arguments or fallback to name. */
-export function contextualToolSummary(name: string, args: unknown, view?: { type?: string; title?: string; description?: string }): string | undefined {
+export function contextualToolSummary(name: string, args: unknown, view?: { card?: string; type?: string; title?: string; description?: string }): string | undefined {
   if (name === "bash" || name === "functions.bash") {
     return typeof args === "object" && args !== null && "description" in args && typeof args.description === "string" ? args.description : undefined;
   }
-  return view?.type === "terminal" ? view.description : view?.title;
+  return (view?.card ?? view?.type) === "terminal" ? view?.description : ["generic", "diff"].includes(view?.card ?? "") ? view?.title : undefined;
 }

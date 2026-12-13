@@ -1,4 +1,5 @@
-import { ContextualDsh, type ContextualOptions } from "./contextual-dsh";
+import { ContextualStorage, type ContextualDomainFacility } from "./contextual-storage";
+import { ContextualDsh, contextualCompositionFromServices, contextualToolSummary, type ContextualOptions } from "./contextual-dsh";
 import type { DshContextualMode } from "../vendor/coding-agents/src/dsh";
 /**
  * The host half: this package's Cordis plugin.
@@ -918,6 +919,7 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
     ctx.on("loader/volatile-update", () => {
       if (!live) return;
       refreshRuntimeConfigSource(source);
+      void suspendContextual().catch(() => log.error(HARNESS, "contextual configuration lifecycle failed"));
       publishHostOverrides();
       publishModelChoices();
       refreshDaemonModelEnv();
@@ -935,7 +937,59 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
     // The local server extracts with a model of its own — always one of dsh's configured models,
     // resolved through the harness facts; there is no hand-typed route into the daemon anymore.
     const daemonModelCount = harnessModelChoices(harnessFactsHere()).length;
-    applyHindsight(ctx as never, contextual ? { adapter: new ContextualDsh(contextual.options), summary: contextual.summary } : undefined);
+    type Services = Parameters<typeof contextualCompositionFromServices>[0] & {
+      storageDomain: ContextualDomainFacility;
+      tools: { get(name: string, agent: unknown, toolSet?: unknown): { presentCall?(args: unknown): { card?: string; title?: string; description?: string } | undefined } | undefined };
+    };
+    let services: Services | undefined;
+    let storage: ContextualStorage | undefined;
+    let shuttingDown = false;
+    let serviceLifecycle: Promise<void> = Promise.resolve();
+    const adapters = new Map<string, { adapter: ContextualDsh; tail: Promise<void>; session: Parameters<ContextualDsh["close"]>[0] }>();
+    const suspendContextual = async () => {
+      for (const owner of adapters.values()) { owner.tail = owner.tail.then(() => owner.adapter.suspend(true)); await owner.tail; }
+    };
+
+    ctx.inject?.(["sessions", "sessionPersistence", "storageDomain", "tools"], child => {
+      services = child as Services;
+      storage = new ContextualStorage(services.storageDomain, 64 * 1024 * 1024);
+      (child as { effect?(callback: () => () => void): void }).effect?.(() => () => {
+        services = undefined;
+        serviceLifecycle = serviceLifecycle.then(async () => { for (const owner of adapters.values()) { await owner.tail; await owner.adapter.closeAll(); } adapters.clear(); });
+        void serviceLifecycle.catch(() => log.error(HARNESS, "contextual service disposal failed"));
+      });
+    });
+    const production = {
+      async resolve(agent: Parameters<NonNullable<Extract<Parameters<typeof applyHindsight>[1], { resolve: unknown }>>["resolve"]>[0], core: Parameters<NonNullable<Extract<Parameters<typeof applyHindsight>[1], { resolve: unknown }>>["resolve"]>[1]) {
+        await serviceLifecycle;
+        if (shuttingDown || !services || !storage) throw new Error("Contextual services unavailable");
+        const policy = core.contextualPolicy;
+        if (!policy.enabled) throw new Error("Contextual recall disabled");
+        const id = agent.session.header.id;
+        let owner = adapters.get(id);
+        if (owner && owner.session !== agent.session) { await owner.adapter.close(owner.session); adapters.delete(id); owner = undefined; }
+        if (!owner) {
+          owner = { session: agent.session, adapter: new ContextualDsh({ storage, composition: contextualCompositionFromServices(services),
+            config: policy.config, transport: policy.transport, sessionBytes: 8 * 1024 * 1024, maxCaptureBytes: 65536 }), tail: Promise.resolve() };
+          adapters.set(id, owner);
+        }
+        owner.tail = owner.tail.then(async () => { await owner!.adapter.configure(policy.config, policy.transport); await owner!.adapter.suspend(false); });
+        await owner.tail;
+        const owned = owner;
+        return { settle: () => owned.adapter.settle(), suspend: (value: boolean) => owned.adapter.suspend(value), adapter: {
+          preStep: owned.adapter.preStep.bind(owned.adapter), committed: owned.adapter.committed.bind(owned.adapter),
+          tool: owned.adapter.tool.bind(owned.adapter),
+          beforeModel: async (sessionId: string) => { if (!services) throw new Error("Contextual services unavailable"); await owned.adapter.beforeModel(sessionId); },
+          close: async (session: Parameters<ContextualDsh["close"]>[0]) => { try { await owned.adapter.close(session); } finally { adapters.delete(id); } },
+        }, summary(exec: Parameters<DshContextualMode["summary"]>[0]) {
+          if (/hindsight|recall|reflect|retain/.test(exec.name)) return undefined;
+          try { const view = services?.tools.get(exec.name, exec.agent, exec.toolSet)?.presentCall?.(exec.arguments);
+            return contextualToolSummary(exec.name, exec.arguments, view); } catch { return undefined; }
+        } };
+      },
+      async close() { shuttingDown = true; await serviceLifecycle; for (const owner of adapters.values()) { await owner.tail; await owner.adapter.closeAll(); } adapters.clear(); },
+    };
+    applyHindsight(ctx as never, contextual ? { adapter: new ContextualDsh(contextual.options), summary: contextual.summary } : production);
     // One line per process, in the plugin log every other Hindsight harness writes. It is the only
     // way to answer "is memory actually on, and where is it pointed" without a session in flight,
     // and it deliberately omits the token.

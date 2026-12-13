@@ -81,6 +81,8 @@ export function recallComboOf(types: unknown): RecallTypeCombo {
 }
 
 /** Depth of a recall search. Both the automatic and the explicit policy use this enum. */
+export const RECALL_MODES = ["legacy", "contextual"] as const;
+export const CONTEXTUAL_SOURCES = ["user_text", "assistant_text", "tool_title", "user_text+assistant_text", "user_text+tool_title", "assistant_text+tool_title", "user_text+assistant_text+tool_title"] as const;
 export const RECALL_BUDGETS = ["low", "mid", "high"] as const;
 export type RecallBudget = (typeof RECALL_BUDGETS)[number];
 
@@ -181,6 +183,11 @@ export function parseRecallOptionsBase(text: unknown): Record<string, unknown> {
 
 /** Every value the settings page can write, as the page and the host schema both see it. */
 export interface DshSettings {
+  recallMode: "legacy" | "contextual";
+  contextualWindow: number;
+  contextualQueryChars: number;
+  contextualBudget: RecallBudget;
+  contextualSources: (typeof CONTEXTUAL_SOURCES)[number];
   /**
    * Whether an OLDER build of this page saved the whole page at once.
    *
@@ -332,6 +339,8 @@ export interface DshSettings {
  * cannot answer a single request without a token.
  */
 export const DEFAULT_SETTINGS: DshSettings = {
+  recallMode: "legacy", contextualWindow: 12, contextualQueryChars: 2000,
+  contextualBudget: "low", contextualSources: "user_text+assistant_text+tool_title",
   adopted: false,
   ownedFields: "",
   enabled: true,
@@ -387,6 +396,7 @@ export const FIELD_LIMITS = {
 export const TEXT_FIELDS = ["apiUrl", "uvDir", "bankId", "bankIdTemplate"] as const;
 /** Fields the page reads and writes as numbers. */
 export const NUMBER_FIELDS = [
+  "contextualWindow", "contextualQueryChars",
   "apiPort",
   "injectTimeoutMs",
   "autoRecallMaxTokens",
@@ -397,6 +407,7 @@ export const NUMBER_FIELDS = [
 ] as const;
 /** Fields written through a select control, with the members they offer. */
 export const SELECT_FIELDS = {
+  recallMode: RECALL_MODES, contextualBudget: RECALL_BUDGETS, contextualSources: CONTEXTUAL_SOURCES,
   serverMode: SERVER_MODES,
   autoInject: AUTO_INJECT_MODES,
   rehydrateMode: REHYDRATE_MODES,
@@ -483,6 +494,7 @@ export function parseLlmChoice(value: string | undefined): { route: string; mode
  * rather than written as "".
  */
 export const RUNTIME_KEYS = [
+  "recallMode", "contextualWindow", "contextualQueryChars", "contextualBudget", "contextualSources",
   "enabled",
   "serverMode",
   "apiUrl",

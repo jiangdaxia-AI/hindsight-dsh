@@ -26,6 +26,32 @@ function registered(adapter: ContextualDsh) {
 }
 const user: ContextualEvent = { seq: 0, type: "user/message", data: { id: "u", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "hello" }] } };
 describe("contextual DSH delivery", () => {
+  it("suspended first-open intake drains actual tails and inherits suspension before first check", async () => {
+    const f = await fixture();
+    const original = f.options.storage.open.bind(f.options.storage);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(f.options.storage, "open").mockImplementation(async (...args) => { await blocked; return original(...args); });
+    const first = f.adapter.committed(f.session, user);
+    const suspension = f.adapter.suspend(true);
+    let drained = false;
+    const drain = f.adapter.settle().then(() => { drained = true; });
+    for (let i=0;i<20;i++) await Promise.resolve();
+    expect(drained).toBe(false); expect(f.options.transport).not.toHaveBeenCalled();
+    // Enqueue a newer tail while settle is blocked on the first storage open.
+    const second = f.adapter.committed(f.session, { ...user, seq: 1 });
+    release(); await Promise.all([first, second, suspension, drain]);
+    expect(drained).toBe(true);
+    expect(f.live.get("s")!.state.entries.map(e => e.entryId)).toEqual(["event-0", "event-1"]);
+    expect(f.options.transport).not.toHaveBeenCalled();
+    await f.adapter.suspend(false); await f.adapter.settle();
+    expect(f.options.transport).not.toHaveBeenCalled(); // resume is not a trigger
+    await f.adapter.committed(f.session, { ...user, seq: 2 }); await f.adapter.settle();
+    expect(f.options.transport).toHaveBeenCalledOnce();
+    expect(f.live.get("s")!.state.pending).toHaveLength(1);
+    await f.adapter.close(f.session);
+  });
+
   it("registered session events exclude huge forbidden envelopes before owner/staging; project short prose once", async () => {
     const f = await fixture(), callbacks = registered(f.adapter), huge = "x".repeat(20000);
     const internal = f.adapter as unknown as { owners: Map<string, unknown>; queues: Map<string, { count: number }> };

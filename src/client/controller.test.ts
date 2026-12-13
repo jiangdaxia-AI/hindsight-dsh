@@ -987,3 +987,16 @@ describe("a legacy recall edit keeps the legacy values", () => {
     expect(base).toEqual({ include: { entities: null } });
   });
 });
+
+describe("contextual settings page roundtrip", () => {
+  it("saves all contextual controls and reloads without erasing hidden legacy policy", async () => {
+    const scope = new FakeScope({ autoRecallBudget: "high", syncRecallDepth: "mid" });
+    const { card, face } = controllerFor(scope);
+    card.stage("recallMode", "contextual"); card.stage("contextualBudget", "mid"); card.stage("contextualSources", "user_text+tool_title");
+    face.edit("contextualWindow", "7"); face.edit("contextualQueryChars", "1500");
+    await face.save(); face.confirmPending(); await face.save();
+    expect(scope.value).toMatchObject({ recallMode: "contextual", contextualBudget: "mid", contextualSources: "user_text+tool_title", contextualWindow: 7, contextualQueryChars: 1500, autoRecallBudget: "high", syncRecallDepth: "mid" });
+    const reloaded = controllerFor(scope).face;
+    expect(reloaded.hooks.hindsightCard.getSnapshot().recallMode).toBe("contextual"); expect(reloaded.hooks.hindsightCard.getSnapshot().contextualBudget).toBe("mid");
+  });
+});

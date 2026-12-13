@@ -125,6 +125,7 @@ export interface CardState extends FormShell {
   recallToolMaxTokens: FieldState;
   /** The three independent automatic channels: their depths and their own caps. */
   syncRecallDepth: string;
+  contextualWindow?: FieldState; contextualQueryChars?: FieldState;
   syncRecallMaxTokens: FieldState;
   backgroundPromptDepth: string;
   backgroundPromptMaxTokens: FieldState;
@@ -147,6 +148,7 @@ export interface CardState extends FormShell {
   factoryDefaults: Readonly<Record<string, unknown>>;
   /** Form fields this page has explicitly reset to their factory default and not saved/discarded. */
   factoryResets: string[];
+  recallMode?: string; contextualBudget?: string; contextualSources?: string;
   rehydrateMode: string;
   logLevel: string;
   enabled: boolean;
@@ -261,6 +263,7 @@ export interface PendingSwitch {
 
 /** Booleans and enums, whose values are plain scalars this page stages itself. */
 const STAGED_FIELDS = [
+  "recallMode", "contextualBudget", "contextualSources",
   "serverMode",
   "autoInject",
   "autoRecallTypes",
@@ -293,6 +296,7 @@ const RECALL_AUTO_FIELDS = ["autoRecallTypes", "autoRecallBudget", "autoRecallMa
 
 /** Fields the host form model owns, in the order the page shows them. */
 const FORM_FIELDS = [
+  "contextualWindow", "contextualQueryChars",
   "apiUrl",
   "apiPort",
   "uvDir",
@@ -437,6 +441,7 @@ export class HindsightCardController {
       scope,
       [
         settingsTextField("apiUrl"),
+        settingsNumberField("contextualWindow"), settingsNumberField("contextualQueryChars"),
         settingsNumberField("apiPort"),
         settingsTextField("uvDir"),
         settingsTextField("bankId"),
@@ -1367,6 +1372,8 @@ export class HindsightCardController {
       if (!isNumericField(field)) continue;
       const limit = field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
         : field === "apiPort" ? FIELD_LIMITS.apiPort
+          : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
+          : field === "contextualQueryChars" ? { min: 1, max: 100000, integer: true }
           : { min: 0, max: MAX_RECALL_TOOL_TOKENS, integer: true };
       const value = Number(text);
       if (!Number.isFinite(value) || (limit.integer && !Number.isInteger(value)) ||
@@ -1666,6 +1673,7 @@ export class HindsightCardController {
       recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
       recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
       syncRecallDepth: String(this.effective("syncRecallDepth") ?? DEFAULT_SETTINGS.syncRecallDepth),
+      contextualWindow: this.form.field("contextualWindow"), contextualQueryChars: this.form.field("contextualQueryChars"),
       syncRecallMaxTokens: this.form.field("syncRecallMaxTokens"),
       backgroundPromptDepth: String(this.effective("backgroundPromptDepth") ?? DEFAULT_SETTINGS.backgroundPromptDepth),
       backgroundPromptMaxTokens: this.form.field("backgroundPromptMaxTokens"),
@@ -1676,6 +1684,9 @@ export class HindsightCardController {
       effective: this.effectiveConfig,
       factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,
       factoryResets: [...this.factoryResets],
+      recallMode: String(this.effective("recallMode") ?? "legacy"),
+      contextualBudget: String(this.effective("contextualBudget") ?? "low"),
+      contextualSources: String(this.effective("contextualSources") ?? "user_text+assistant_text+tool_title"),
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
       enabled: boolean("enabled"),

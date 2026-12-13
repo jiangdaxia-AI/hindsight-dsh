@@ -25,6 +25,7 @@ import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload, t
 /** The resolved values, as the page reads them. */
 export type ConfigView = Pick<
   Config,
+  | "recallMode" | "contextualWindow" | "contextualQueryChars" | "contextualBudget" | "contextualSources"
   | "serverMode"
   | "disabled"
   | "apiUrl"
@@ -134,6 +135,7 @@ export function effectiveConfigOf(
   delete baseOptions.max_tokens;
   return {
     source,
+    recallMode: cfg.recallMode, contextualWindow: cfg.contextualWindow, contextualQueryChars: cfg.contextualQueryChars, contextualBudget: cfg.contextualBudget, contextualSources: cfg.contextualSources,
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
     apiUrl: publicEndpoint(cfg.apiUrl),

@@ -64,6 +64,11 @@ export const DEFAULT_DAEMON_PROFILE = "coding-agent";
 /** Incremental git-sync settings (see core/sync.ts). */
 /** The config file's shape — every field optional; omitted fields take the documented default. */
 export interface RawConfig {
+  recallMode?: "legacy" | "contextual";
+  contextualWindow?: number;
+  contextualQueryChars?: number;
+  contextualBudget?: "low" | "mid" | "high";
+  contextualSources?: string;
   /** Where memory lives. All three modes speak the same HTTP API; they differ only in who runs it:
    *   "cloud"       — Hindsight Cloud (the default `apiUrl`)
    *   "self-hosted" — a Hindsight server you run; set `apiUrl` to it
@@ -499,6 +504,11 @@ export interface RawConfig {
 
 /** Fully-resolved config: every field present. */
 export interface Config {
+  recallMode: "legacy" | "contextual";
+  contextualWindow: number;
+  contextualQueryChars: number;
+  contextualBudget: "low" | "mid" | "high";
+  contextualSources: string;
   serverMode: "cloud" | "self-hosted" | "daemon";
   /** The EFFECTIVE base URL. In daemon mode this is already 127.0.0.1:{apiPort}, so every caller
    *  that builds a client keeps working without knowing which mode is active. */
@@ -1079,6 +1089,11 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
     backgroundRecall: raw.backgroundRecall === true,
     backgroundRecallFromAssistant: raw.backgroundRecallFromAssistant === true,
+    recallMode: raw.recallMode === "contextual" ? "contextual" : "legacy",
+    contextualWindow: Number.isSafeInteger(raw.contextualWindow) && raw.contextualWindow! > 0 && raw.contextualWindow! <= 1000 ? raw.contextualWindow! : 12,
+    contextualQueryChars: Number.isSafeInteger(raw.contextualQueryChars) && raw.contextualQueryChars! > 0 && raw.contextualQueryChars! <= 100000 ? raw.contextualQueryChars! : 2000,
+    contextualBudget: raw.contextualBudget === "mid" || raw.contextualBudget === "high" ? raw.contextualBudget : "low",
+    contextualSources: ["user_text", "assistant_text", "tool_title"].filter(k => (raw.contextualSources ?? "user_text+assistant_text+tool_title").split("+").includes(k)).join("+"),
     recallChannels,
     legacyRecall,
     recallOmit,

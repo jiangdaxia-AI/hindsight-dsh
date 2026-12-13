@@ -15,15 +15,18 @@ export class ContextualRecall {
   private dirty = false;
   private stopped = false;
   private paused = false;
+  private suspended = false;
+  suspend(value: boolean): void { this.suspended = value; if (value) this.dirty = false; }
   private serial = 0;
   private staged = 0;
   private intake: Promise<unknown> = Promise.resolve();
   failure?: unknown;
-  constructor(readonly journal: ContextualJournal, private config: ContextualConfig, private readonly transport: ContextualTransport) { this.configure(config); }
+  constructor(readonly journal: ContextualJournal, private config: ContextualConfig, private transport: ContextualTransport) { this.configure(config); }
   private validate(c: ContextualConfig): void {
     if (!Number.isSafeInteger(c.windowSize) || c.windowSize < 1 || !Number.isSafeInteger(c.maxStagedEntries) || c.maxStagedEntries < 1 || !Number.isSafeInteger(c.maxResultBytes) || c.maxResultBytes < 2) throw new Error("Invalid contextual config");
   }
-  configure(c: ContextualConfig): void {
+  configure(c: ContextualConfig, transport?: ContextualTransport): void {
+    if (transport) this.transport = transport;
     this.validate(c);
     this.config = Object.freeze({ ...c, allowed: Object.freeze([...c.allowed]), namespace: Object.freeze({ ...c.namespace }), bounds: Object.freeze({ ...c.bounds, ...(c.bounds.compatibility ? { compatibility: Object.freeze({ ...c.bounds.compatibility }) } : {}) }) });
   } // never itself triggers retrieval
@@ -48,15 +51,17 @@ export class ContextualRecall {
     return job;
   }
   private check(): void {
-    if (this.stopped || this.paused || this.flight) return;
+    if (this.stopped || this.paused || this.suspended || this.flight) return;
     try {
-      const W = this.window(), P = this.journal.state.P;
+      const W = this.window();
+      const previous = [...this.journal.state.searches.values()].filter(s => this.journal.state.successes.has(s.searchId)).at(-1);
+      const P = previous && previous.namespace.backendContextIdentity === this.config.namespace.backendContextIdentity && previous.namespace.bankId === this.config.namespace.bankId ? this.journal.state.P : [];
       if (!W.length || W.some(e => P.includes(e.entryId))) return;
       const query = buildContextualQuery(W, this.config.bounds);
       if (!query.I.length) return;
       // Freeze capture before the first await. Functions in verified bounds are consumed only above.
       const namespace = Object.freeze({ ...this.config.namespace });
-      const budget = this.config.budget, max = this.config.maxResultBytes;
+      const budget = this.config.budget, max = this.config.maxResultBytes, transport = this.transport;
       const searchId = `search-${this.journal.state.searches.size}-${++this.serial}`;
       // Each JSON fact costs at least 21 bytes; reserve worst-case bounded control per
       // possible fact plus escaped IDs. Conservative, explicit, no unbounded bypass.
@@ -66,7 +71,7 @@ export class ContextualRecall {
         try {
           await this.journal.append({ type: "started", searchId, namespace, query: { wireQuery: query.wireQuery, I: [...query.I], provenanceSpans: query.provenanceSpans.map(s => ({ ...s })) } });
           if (this.stopped) { this.flight = undefined; return; }
-          const facts = await this.transport(Object.freeze({ query, namespace, budget }));
+          const facts = await transport(Object.freeze({ query, namespace, budget }));
           if (this.stopped) { this.flight = undefined; return; } // a disposed generation cannot commit late response
           if (Buffer.byteLength(JSON.stringify(facts)) > max) throw new Error("Contextual result quota");
           await this.journal.append({ type: "success", searchId, facts: [...facts] }, release);
