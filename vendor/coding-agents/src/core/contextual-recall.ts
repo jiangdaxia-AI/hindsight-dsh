@@ -58,16 +58,18 @@ export class ContextualRecall {
       const namespace = Object.freeze({ ...this.config.namespace });
       const budget = this.config.budget, max = this.config.maxResultBytes;
       const searchId = `search-${this.journal.state.searches.size}-${++this.serial}`;
-      const release = this.journal.reserve(max + Buffer.byteLength(JSON.stringify(query)) + 2048);
+      // Each JSON fact costs at least 21 bytes; reserve worst-case bounded control per
+      // possible fact plus escaped IDs. Conservative, explicit, no unbounded bypass.
+      const release = this.journal.reserve(7 * max + Math.ceil(max / 21) * 8192 + Buffer.byteLength(JSON.stringify(query)) + 2048);
       this.dirty = false;
       this.flight = (async () => {
         try {
           await this.journal.append({ type: "started", searchId, namespace, query: { wireQuery: query.wireQuery, I: [...query.I], provenanceSpans: query.provenanceSpans.map(s => ({ ...s })) } });
+          if (this.stopped) { this.flight = undefined; return; }
           const facts = await this.transport(Object.freeze({ query, namespace, budget }));
           if (this.stopped) { this.flight = undefined; return; } // a disposed generation cannot commit late response
           if (Buffer.byteLength(JSON.stringify(facts)) > max) throw new Error("Contextual result quota");
-          release();
-          await this.journal.append({ type: "success", searchId, facts: [...facts] });
+          await this.journal.append({ type: "success", searchId, facts: [...facts] }, release);
           this.failure = undefined;
           const recheck = this.dirty;
           this.dirty = false; this.flight = undefined;

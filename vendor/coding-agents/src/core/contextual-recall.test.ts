@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ContextualJournal } from "./contextual-journal";
 import { ContextualRecall, type ContextualConfig, type ContextualTransport } from "./contextual-recall";
-const config: ContextualConfig = { windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 1000, maxStagedEntries: 10 };
+const config: ContextualConfig = { windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 };
 async function setup(transport: ContextualTransport, c = config) {
   const records: unknown[] = [];
   const j = await ContextualJournal.open({ async load() { return records; }, async append(_i, r) { records.push(structuredClone(r)); }, async close() {} }, 100000);
@@ -51,6 +51,19 @@ describe("session contextual scheduler", () => {
     await engine.add({ ...entry("t"), kind: "tool_title" }); await engine.settle();
     expect(transport).toHaveBeenCalledTimes(1); expect(transport.mock.calls[0]?.[0]).toMatchObject({ budget: "low" });
     engine.configure(config); await engine.settle(); expect(transport).toHaveBeenCalledTimes(1);
+  });
+  it("stop during awaited started write prevents dispatch; stop before queued check too", async () => {
+    let release!: () => void, entered!: () => void;
+    const enteredPromise = new Promise<void>(r => { entered = r; });
+    const j = await ContextualJournal.open({ async load() { return []; }, async append(_i, r) {
+      if (r.type === "started") { entered(); await new Promise<void>(done => { release = done; }); }
+    }, async close() {} }, 100000);
+    const transport = vi.fn<ContextualTransport>(async () => []);
+    const engine = new ContextualRecall(j, config, transport);
+    await engine.add(entry("a")); await enteredPromise; engine.stop(); release(); await engine.settle();
+    expect(transport).not.toHaveBeenCalled(); expect(engine.inFlight).toBe(false); expect(j.state.P).toEqual([]);
+    const second = await setup(transport); const addition = second.engine.add(entry("b")); second.engine.stop();
+    await addition; await second.engine.settle(); expect(transport).not.toHaveBeenCalled();
   });
   it("disposed generation neither aborts transport nor commits late response", async () => {
     let resolve!: (value: []) => void;

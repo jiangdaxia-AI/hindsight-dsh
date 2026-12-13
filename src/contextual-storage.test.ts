@@ -20,6 +20,21 @@ describe("public domain JSON single adapter", () => {
     await storage.close("session/unsafe:name");
     const restored = await storage.open("session/unsafe:name", 15000);
     expect(restored.state.entries[0]!.text).toBe("persisted");
+    await restored.append({ type: "started", searchId: "s", namespace: { backendContextIdentity: "b", bankId: "bank" }, query: { wireQuery: "[user_text] persisted", I: ["u"], provenanceSpans: [{ entryId: "u", start: 12, end: 21 }] } });
+    await restored.append({ type: "success", searchId: "s", facts: [{ id: "f", text: "fact" }] });
+    for (let i = 0; i < 50; i++) {
+      try { await restored.append({ type: "entry", entry: { entryId: `v${i}`, kind: "user_text", text: "x".repeat(500) } }); } catch { break; }
+    }
+    await restored.append({ type: "prepared", deliveryId: "d", searchId: "s", messageId: "m", ids: ["f"] });
+    await storage.close("session/unsafe:name");
+    const prepared = await storage.open("session/unsafe:name", 15000);
+    expect(prepared.state.prepared.has("d")).toBe(true);
+    await prepared.append({ type: "released", deliveryId: "d" });
+    await prepared.append({ type: "prepared", deliveryId: "e", searchId: "s", messageId: "m2", ids: ["f"] });
+    await prepared.append({ type: "admitted", deliveryId: "e" });
+    await storage.close("session/unsafe:name");
+    const admitted = await storage.open("session/unsafe:name", 15000);
+    expect(admitted.state.delivered.size).toBe(1); expect(admitted.state.pending).toEqual([]);
     await storage.close("session/unsafe:name");
     const files = await readdir(root); expect(files).toHaveLength(1); expect(files[0]).toMatch(/^contextual_[a-f0-9]+\.json$/);
     await writeFile(join(root, files[0]!), "corrupt", "utf8");

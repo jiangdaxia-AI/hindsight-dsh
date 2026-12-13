@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const controlId = z.string().min(1).refine(s => Buffer.byteLength(s) <= 256, "Control ID exceeds 256 UTF-8 bytes");
+const control = z.object({ prepared: z.array(z.object({ deliveryId: controlId, messageId: controlId, ids: z.array(z.string()) }).strict()), admitted: z.array(z.string()) }).strict();
 const namespace = z.object({ backendContextIdentity: z.string().min(1), bankId: z.string().min(1) }).strict();
 const entry = z.object({ entryId: z.string().min(1), kind: z.enum(["user_text", "assistant_text", "tool_title"]), text: z.string() }).strict();
 const fact = z.object({ id: z.string().refine(s => !!s.trim()), text: z.string() }).strict();
@@ -10,14 +12,15 @@ const query = z.object({ wireQuery: z.string(), I: z.array(z.string()), provenan
 export const contextualRecordSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("entry"), entry }).strict(),
   z.object({ type: z.literal("started"), searchId: z.string(), namespace, query }).strict(),
-  z.object({ type: z.literal("success"), searchId: z.string(), facts: z.array(fact) }).strict(),
-  z.object({ type: z.literal("prepared"), deliveryId: z.string(), searchId: z.string(), messageId: z.string(), ids: z.array(z.string()) }).strict(),
-  z.object({ type: z.literal("admitted"), deliveryId: z.string() }).strict(),
-  z.object({ type: z.literal("released"), deliveryId: z.string() }).strict(),
+  z.object({ type: z.literal("success"), searchId: z.string(), facts: z.array(fact), control: control.optional() }).strict(),
+  z.object({ type: z.literal("prepared"), deliveryId: controlId, searchId: z.string(), messageId: controlId, ids: z.array(z.string()) }).strict(),
+  z.object({ type: z.literal("admitted"), deliveryId: controlId }).strict(),
+  z.object({ type: z.literal("released"), deliveryId: controlId }).strict(),
 ]);
 export type ContextualRecord = z.infer<typeof contextualRecordSchema>;
 export interface JournalStore {
   load(): Promise<readonly unknown[]>;
+  /** Durable ordered upsert; sequence may identify the existing success control slot. */
   append(sequence: number, record: ContextualRecord): Promise<void>;
   close(): Promise<void>;
 }
@@ -47,7 +50,16 @@ function fold(s: JournalState, r: ContextualRecord): void {
       const start = s.searches.get(r.searchId);
       if (!start || s.successes.has(r.searchId)) throw new Error("Invalid journal success");
       s.successes.add(r.searchId); s.P = [...start.query.I];
-      if (r.facts.length) s.pending.push({ searchId: r.searchId, namespace: start.namespace, facts: r.facts }); break;
+      if (r.facts.length) s.pending.push({ searchId: r.searchId, namespace: start.namespace, facts: r.facts });
+      if (r.control) {
+        if (new Set(r.control.admitted).size !== r.control.admitted.length) throw new Error("Duplicate admission");
+        if (r.control.admitted.length) {
+          fold(s, { type: "prepared", deliveryId: "restore-admitted", messageId: "restore", searchId: r.searchId, ids: r.control.admitted });
+          fold(s, { type: "admitted", deliveryId: "restore-admitted" });
+        }
+        for (const p of r.control.prepared) fold(s, { type: "prepared", searchId: r.searchId, ...p });
+      }
+      break;
     }
     case "prepared": {
       const result = s.pending.find(p => p.searchId === r.searchId);
@@ -68,6 +80,13 @@ function fold(s: JournalState, r: ContextualRecord): void {
   }
 }
 function snapshot(records: readonly ContextualRecord[]): JournalState { const s = initial(); for (const r of records) fold(s, r); return s; }
+// A success owns one replaceable durable control slot. Reserve worst-case escaped bounded
+// message/delivery IDs per fact; fact IDs remain opaque/unbounded but charged exactly.
+// This is storage housekeeping, not eviction: all facts, admitted IDs and query history remain.
+function headroom(records: readonly ContextualRecord[]): number {
+  const state = snapshot(records);
+  return state.pending.reduce((n, p) => n + p.facts.reduce((m, f) => m + 8192 + 6 * Buffer.byteLength(JSON.stringify(f.id)), 0), 0);
+}
 /** One owner, one write queue. Memory only changes after durable append. No silent corrupt skip. */
 export class ContextualJournal {
   private records: ContextualRecord[] = [];
@@ -81,25 +100,42 @@ export class ContextualJournal {
     const j = new ContextualJournal(store, maxBytes);
     j.records = (await store.load()).map(r => contextualRecordSchema.parse(r));
     snapshot(j.records);
-    if (j.bytes > maxBytes) throw new Error("Journal quota exceeded on restore");
+    if (j.bytes + headroom(j.records) > maxBytes) throw new Error("Journal quota exceeded on restore");
     return j;
   }
   get state(): JournalState { if (this.poisoned) throw this.poisoned; return snapshot(structuredClone(this.records)); }
   get bytes(): number { return Buffer.byteLength(JSON.stringify(this.records)); }
   reserve(bytes: number): () => void {
-    if (!Number.isSafeInteger(bytes) || bytes < 0 || this.bytes + this.reserved + bytes > this.maxBytes) throw new Error("Contextual resource quota");
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || this.bytes + headroom(this.records) + this.reserved + bytes > this.maxBytes) throw new Error("Contextual resource quota");
     this.reserved += bytes; let active = true;
     return () => { if (active) { active = false; this.reserved -= bytes; } };
   }
-  append(record: ContextualRecord): Promise<void> {
+  append(record: ContextualRecord, consumeReservation?: () => void): Promise<void> {
     if (this.closed) return Promise.reject(new Error("Journal closed"));
     // Clone at admission, not when this queued job eventually runs.
     const parsed = contextualRecordSchema.parse(structuredClone(record));
     const job = this.tail.then(async () => {
       if (this.poisoned) throw this.poisoned;
-      const next = [...this.records, parsed]; snapshot(next);
-      if (Buffer.byteLength(JSON.stringify(next)) + this.reserved > this.maxBytes) throw new Error("Contextual resource quota");
-      try { await this.store.append(this.records.length, parsed); }
+      consumeReservation?.(); // transfer at serialized admission, never before queued intake
+      let next = [...this.records, parsed];
+      let sequence = this.records.length;
+      if (parsed.type === "prepared" || parsed.type === "admitted" || parsed.type === "released") {
+        const before = snapshot(this.records);
+        const searchId = parsed.type === "prepared" ? parsed.searchId : before.prepared.get(parsed.deliveryId)?.searchId;
+        sequence = this.records.findIndex(r => r.type === "success" && r.searchId === searchId);
+        if (sequence < 0) throw new Error("Unknown delivery control slot");
+        // Validate transition first; then persist current lifecycle state in its original slot.
+        const after = snapshot(next);
+        const previous = this.records[sequence];
+        if (previous.type !== "success") throw new Error("Invalid control slot");
+        const start = after.searches.get(previous.searchId)!;
+        const admitted = previous.facts.filter(f => after.delivered.has(factKey(start.namespace, f.id))).map(f => f.id);
+        const prepared = [...after.prepared.values()].filter(p => p.searchId === searchId).map(({ deliveryId, messageId, ids }) => ({ deliveryId, messageId, ids }));
+        next = [...this.records]; next[sequence] = { ...previous, control: { prepared, admitted } };
+      }
+      snapshot(next);
+      if (Buffer.byteLength(JSON.stringify(next)) + headroom(next) + this.reserved > this.maxBytes) throw new Error("Contextual resource quota");
+      try { await this.store.append(sequence, next[sequence]); }
       catch (error) { this.poisoned = error; throw error; } // unknown durable outcome: reopen/reconcile, never continue blindly
       this.records = next;
     });

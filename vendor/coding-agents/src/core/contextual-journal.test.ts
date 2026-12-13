@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ContextualJournal, type ContextualRecord, type JournalStore, factKey } from "./contextual-journal";
 export function memoryStore(records: unknown[] = []): JournalStore {
-  return { async load() { return structuredClone(records); }, async append(i, r) { if (i !== records.length) throw Error("sequence"); records.push(structuredClone(r)); }, async close() {} };
+  return { async load() { return structuredClone(records); }, async append(i, r) { if (i > records.length) throw Error("sequence"); records[i] = structuredClone(r); }, async close() {} };
 }
 const ns = { backendContextIdentity: "server", bankId: "bank" };
 const e = { entryId: "u", kind: "user_text" as const, text: "hello" };
@@ -41,13 +41,34 @@ describe("durable contextual journal", () => {
     expect(() => j.state).toThrow("unknown-state");
     await expect(j.append({ type: "entry", entry: { ...e, entryId: "v" } })).rejects.toThrow("unknown-state");
   });
+  it("keeps lifecycle headroom across full intake, reopen and unlimited release/reprepare", async () => {
+    const records: unknown[] = [], store = memoryStore(records);
+    let j = await ContextualJournal.open(store, 14000); await success(j);
+    // Queue ordinary writes: rejected admissions must not spend lifecycle reserve.
+    const writes = Array.from({ length: 30 }, (_, i) => j.append({ type: "entry", entry: { ...e, entryId: `fill${i}`, text: "x".repeat(500) } }));
+    const outcomes = await Promise.allSettled(writes); expect(outcomes.some(o => o.status === "rejected")).toBe(true);
+    j = await ContextualJournal.open(store, 14000);
+    const prep: ContextualRecord = { type: "prepared", deliveryId: "d", searchId: "s", messageId: "m", ids: ["f"] };
+    await j.append(prep); const bytes = j.bytes;
+    for (let i = 0; i < 50; i++) {
+      await j.append({ type: "released", deliveryId: "d" }); await j.append(prep);
+      expect(j.bytes).toBe(bytes);
+    }
+    j = await ContextualJournal.open(store, 14000); expect(j.state.prepared.has("d")).toBe(true);
+    await j.append({ type: "admitted", deliveryId: "d" });
+    j = await ContextualJournal.open(store, 14000);
+    expect(j.state.delivered.has(factKey(ns, "f"))).toBe(true); expect(j.state.P).toEqual(["u"]);
+    expect(j.state.pending).toEqual([]);
+    expect(() => j.append({ ...prep, deliveryId: "d".repeat(257) })).toThrow();
+  });
   it("reserves quota and refuses overflow without deleting pending/IDs", async () => {
     const j = await ContextualJournal.open(memoryStore(), 1000);
     const release = j.reserve(950);
     await expect(j.append({ type: "entry", entry: e })).rejects.toThrow("quota");
     expect(j.state.entries).toEqual([]); release(); release();
-    await success(j); expect(j.state.pending).toHaveLength(1);
-    await expect(j.append({ type: "entry", entry: { ...e, entryId: "big", text: "x".repeat(2000) } })).rejects.toThrow("quota");
-    expect(j.state.pending).toHaveLength(1);
+    const large = await ContextualJournal.open(memoryStore(), 20000);
+    await success(large); expect(large.state.pending).toHaveLength(1);
+    await expect(large.append({ type: "entry", entry: { ...e, entryId: "big", text: "x".repeat(20000) } })).rejects.toThrow("quota");
+    expect(large.state.pending).toHaveLength(1);
   });
 });
