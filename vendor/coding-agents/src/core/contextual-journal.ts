@@ -84,8 +84,13 @@ function snapshot(records: readonly ContextualRecord[]): JournalState { const s 
 // message/delivery IDs per fact; fact IDs remain opaque/unbounded but charged exactly.
 // This is storage housekeeping, not eviction: all facts, admitted IDs and query history remain.
 function headroom(records: readonly ContextualRecord[]): number {
-  const state = snapshot(records);
-  return state.pending.reduce((n, p) => n + p.facts.reduce((m, f) => m + 8192 + 6 * Buffer.byteLength(JSON.stringify(f.id)), 0), 0);
+  return records.reduce((n, slot) => {
+    if (slot.type !== "success" || !slot.facts.length) return n;
+    const used = slot.control ? Buffer.byteLength(JSON.stringify(slot.control)) + 11 : 0;
+    // Keep the bounded slot capacity even after ACK: future admissions cannot steal
+    // ledger capacity, and release restores exactly the space used by preparation.
+    return n + Math.max(0, slot.facts.reduce((m, f) => m + 8192 + 6 * Buffer.byteLength(JSON.stringify(f.id)), 0) - used);
+  }, 0);
 }
 /** One owner, one write queue. Memory only changes after durable append. No silent corrupt skip. */
 export class ContextualJournal {
