@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — contextual recall MVP
+
+- Add an explicit opt-in contextual automatic-recall mode with a persistent typed session window,
+  one labelled bounded query and one configurable budget. Legacy remains the default.
+- Supply session history/checkpoint/storage and scoped short tool presenters through public services;
+  use the actual `card` presentation shape, never terminal command text.
+- Preserve pending results across turns, reconcile durable delivery before fact-ID dedup and keep
+  automatic legacy channels exclusive. Add synthetic configuration, public-session and delivery-fault
+  fixtures. No installed profile, deployment or backend inference is part of this change.
+- Document engineering defaults, durability prerequisites, fixed-tenant namespace assumptions,
+  quotas, rollback and deferred compaction/HTTP heap bounds.
+
 ## 0.4.5 — 2026-12-11
 
 ### Fixed

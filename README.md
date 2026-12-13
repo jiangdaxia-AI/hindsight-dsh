@@ -1,5 +1,43 @@
 # hindsight-dsh
 
+## Contextual automatic recall (opt-in)
+
+The settings page offers **Legacy** (the unchanged default) and **Contextual** automatic recall.
+Contextual replaces automatic A/B/C, not the manual memory tools or retain pipeline. Engineering
+starting defaults are 12 permitted entries across turns, a 2000 Unicode-code-point labelled query,
+all three sources (`user_text`, `assistant_text`, `tool_title`) and one `low` search budget.
+These are implementation defaults, not user-approved tuning recommendations. Hidden legacy settings
+remain saved; choose Legacy to roll back without deleting the contextual journal.
+
+Prerequisites: public DSH `sessions`, `sessionPersistence`, `storageDomain` and `tools` services,
+a durable routed storage backend and a real session-history checkpoint writer. The domain API
+acknowledges backend durability; missing routes or write errors are visible failures. JSON single
+storage is exercised in fixtures, not installed or configured by this plugin. A positive history
+flush is followed by exact sourced-message readback and durable sidecar ACK before model dispatch.
+No extra session writer is created. A service disappearing must not silently restore legacy recall.
+
+The journal stores permitted prose and short scoped tool summaries only. Terminal summaries use
+`description`, never the command/title. Reasoning, tool arguments/results and injected memory are
+excluded. One physical search runs at a time without turn abort; an empty successful response still
+marks its actual final-query participants. Errors wait for a later permitted entry, never retry in
+a timer loop. Late results survive the turn and are offered on the next natural model step; they
+never wake a model. Deduplication uses backend/bank/fact ID only after durable admission; equal text
+with different IDs remains distinct, while same-ID updates are suppressed after admission.
+
+Operational limits: 8 MiB serialized sidecar per session, 64 MiB total open-unit quota, 64 staged
+entries, 64 KiB permitted capture text and 4 KiB result JSON. Result capacity reserves conservative
+delivery-control headroom before dispatch. Quota/capture gaps fail visibly rather than evicting
+pending facts or ledger. These are not a total-process/HTTP-deserialization heap bound: the existing
+client validates the parsed response, not a streaming HTTP body-size cap.
+
+Namespace isolation assumes a fixed tenant for an endpoint and bank. Endpoint identity contains no
+credential/token hash. Do not reuse the same endpoint/bank for a different tenant. No cross-process
+writer safety or remote exactly-once consumption is promised. There is no supported automatic archive
+sidecar-delete hook; disposal releases handles, not durable records. Compaction handling, semantic
+or textual dedup, automatic topics, additional triggers and event-specific budgets remain deferred.
+Diagnostics must remain content-free; do not log queries, facts or secrets. Synthetic native/PTC
+inner-call event coverage does not claim a full live Agent/PTC runtime deployment test.
+
 [![test](https://github.com/jiangdaxia-AI/hindsight-dsh/actions/workflows/test.yml/badge.svg)](https://github.com/jiangdaxia-AI/hindsight-dsh/actions/workflows/test.yml)
 
 **Long-term project memory for DeepSeek Harness (`dsh`)** — a self-contained Cordis plugin with its

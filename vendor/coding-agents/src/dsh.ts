@@ -1499,9 +1499,23 @@ export interface DshContextualMode {
     beforeModel(sessionId: string): Promise<void>;
   };
   /** Public scoped tools registry presenter; no global name-only lookup. */
-  summary(exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string }): string | undefined;
+  summary(exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string; toolSet?: unknown }): string | undefined;
 }
-export function apply(ctx: DshContext, contextual?: DshContextualMode): void {
+export function apply(ctx: DshContext, contextual?: DshContextualMode | {
+  resolve(agent: DshAgent, core: RuntimeCore): Promise<DshContextualMode>;
+  close(): Promise<void>;
+}): void {
+  const contextualSessions = new Map<string, DshContextualMode>();
+  const contextualAgents = new Map<string, DshAgent>();
+  const modeFor = async (agent: DshAgent) => {
+    if (contextual && "adapter" in contextual) return contextual;
+    const workspace = workspaceForAgent(agent);
+    contextualAgents.set(agent.session.header.id, agent);
+    if (!workspace || workspace.core.recallMode !== "contextual") { contextualSessions.delete(agent.session.header.id); return undefined; }
+    if (!contextual || !("resolve" in contextual)) throw new Error("Contextual services unavailable");
+    const mode = await contextual.resolve(agent, workspace.core);
+    contextualSessions.set(agent.session.header.id, mode); return mode;
+  };
   const hooks = createDshHooks(workspaceForAgent);
   // `agent/session-start` is 0.1.x's event; 0.2.x replaced it with `agent/created` and the old name
   // is simply absent. Bind BOTH: subscribing to an event a host does not have is inert, whereas
@@ -1517,30 +1531,45 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode): void {
   ctx.on("agent/created", (payload) => void hooks.sessionStart(payload));
   // `prepend: true` puts this listener outermost, so the injection is appended AFTER every other
   // contributor's messages — the memory block reads last, closest to the model's turn.
-  ctx.on("agent/pre-step", contextual ? (payload, next) => contextual.adapter.preStep(payload.agent.session, payload.signal, next) as Promise<PreStepDecision> : hooks.preStep, { prepend: true });
+  ctx.on("agent/pre-step", async (payload, next) => {
+    const mode = await modeFor(payload.agent);
+    return mode ? await mode.adapter.preStep(payload.agent.session, payload.signal, next) as PreStepDecision : hooks.preStep(payload, next);
+  }, { prepend: true });
   ctx.on("agent/turn-stopping", hooks.turnStopping);
   ctx.on("agent/disposed", payload => {
-    if (contextual) void contextual.adapter.close(payload.agent.session).catch(() => { /* adapter records close failure; emit lifecycle cannot await */ });
+    const mode = contextual && "adapter" in contextual ? contextual : contextualSessions.get(payload.agent.session.header.id);
+    contextualSessions.delete(payload.agent.session.header.id);
+    contextualAgents.delete(payload.agent.session.header.id);
+    if (mode) void mode.adapter.close(payload.agent.session).catch(() => { /* adapter records close failure; emit lifecycle cannot await */ });
     hooks.disposed(payload);
   });
   // The only way to see `compaction/*`: those are durable SESSION events, not Cordis events. An
   // untagged listener receives every session in the process, which is what one-process-many-repos
   // requires; `hooks.onSessionEvent` drops the ones this plugin does not track.
   ctx.on("session/event", (session, event) => {
-    if (contextual) void contextual.adapter.committed(session, event);
+    const mode = contextual && "adapter" in contextual ? contextual : contextualSessions.get(session.header.id);
+    const agent = contextualAgents.get(session.header.id);
+    const active = !agent || workspaceForAgent(agent)?.core.contextualPolicy.enabled === true;
+    if (mode && active) void mode.adapter.committed(session, event);
     hooks.onSessionEvent(session, event);
   });
   if (contextual) {
     // These are supported public waterfall events. Keep the existing structural
     // context narrow instead of importing a second runtime service identity.
-    const events = ctx as unknown as { on(event: "tools/execute", listener: (exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string }, next: () => Promise<unknown>) => Promise<unknown>): void };
+    const events = ctx as unknown as { on(event: "tools/execute", listener: (exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string; toolSet?: unknown }, next: () => Promise<unknown>) => Promise<unknown>): void };
     const modelEvents = ctx as unknown as { on(event: "llm/stream", listener: (options: { sessionId?: string }, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>, options?: { prepend?: boolean }): void };
     modelEvents.on("llm/stream", (options, next) => (async function* () {
-      if (options.sessionId !== undefined) await contextual.adapter.beforeModel(options.sessionId);
+      if (options.sessionId !== undefined) {
+        const mode = "adapter" in contextual ? contextual : contextualSessions.get(options.sessionId);
+        if (mode) await mode.adapter.beforeModel(options.sessionId);
+      }
       yield* next();
     })(), { prepend: true });
     events.on("tools/execute", async (exec, next) => {
-      if (exec.agent) await contextual.adapter.tool(exec.agent.session, exec.callId, contextual.summary(exec));
+      if (exec.agent) {
+        const mode = await modeFor(exec.agent);
+        if (mode) await mode.adapter.tool(exec.agent.session, exec.callId, mode.summary(exec));
+      }
       return next();
     });
   }
@@ -1550,6 +1579,7 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode): void {
   // thing that ever waited for one.
   ctx.effect(() => () => {
     hooks.close();
+    if (contextual && "close" in contextual) void contextual.close().catch(() => log?.error(HARNESS, "contextual disposal failed"));
     for (const workspace of workspaces.values()) void workspace?.core.flush();
   });
   // The tools registry is optional: a composition without it (a bare headless assembly) still gets

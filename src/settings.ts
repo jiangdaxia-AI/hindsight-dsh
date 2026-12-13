@@ -40,6 +40,11 @@ function enumOf<T extends string>(members: readonly T[]) {
 }
 
 const Config = z.object({
+  recallMode: enumOf(["legacy", "contextual"]).default(DEFAULT_SETTINGS.recallMode).volatile(),
+  contextualWindow: z.number().min(1).max(1000).default(DEFAULT_SETTINGS.contextualWindow).volatile(),
+  contextualQueryChars: z.number().min(1).max(100000).default(DEFAULT_SETTINGS.contextualQueryChars).volatile(),
+  contextualBudget: enumOf(["low", "mid", "high"]).default(DEFAULT_SETTINGS.contextualBudget).volatile(),
+  contextualSources: enumOf(["user_text", "assistant_text", "tool_title", "user_text+assistant_text", "user_text+tool_title", "assistant_text+tool_title", "user_text+assistant_text+tool_title"]).default(DEFAULT_SETTINGS.contextualSources).volatile(),
   adopted: z
     .boolean()
     .default(DEFAULT_SETTINGS.adopted)
@@ -334,6 +339,11 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   const owned = parseOwnedFields(value.ownedFields);
   /** Whether this document supplies `key` — the whole page for a legacy adopt, else the manifest. */
   const supplies = (key: RuntimeKey): boolean => adopted || owned.has(key);
+  if (supplies("recallMode") && value.recallMode !== undefined) raw.recallMode = value.recallMode;
+  if (supplies("contextualBudget") && value.contextualBudget !== undefined) raw.contextualBudget = value.contextualBudget;
+  if (supplies("contextualSources") && value.contextualSources !== undefined) raw.contextualSources = value.contextualSources;
+  if (supplies("contextualWindow") && Number.isSafeInteger(value.contextualWindow) && value.contextualWindow! > 0 && value.contextualWindow! <= 1000) raw.contextualWindow = value.contextualWindow;
+  if (supplies("contextualQueryChars") && Number.isSafeInteger(value.contextualQueryChars) && value.contextualQueryChars! > 0 && value.contextualQueryChars! <= 100000) raw.contextualQueryChars = value.contextualQueryChars;
   // Presence, not truthiness: `false` and `0` are real choices, and `enabled: false` has to be able
   // to turn memory off.
   if (supplies("enabled") && value.enabled !== undefined) raw.disabled = value.enabled === false;

@@ -94,6 +94,18 @@ export class ContextualDsh {
     }
     return pending.then(owner => { if (owner.session !== session) throw new Error("Contextual session owner conflict"); return owner; });
   }
+  async suspend(value: boolean): Promise<void> {
+    for (const owner of this.owners.values()) (await owner).engine.suspend(value);
+  }
+  async configure(config: ContextualConfig, transport?: ContextualTransport): Promise<void> {
+    // Engine captures config and namespace at physical dispatch; configuring never starts a search.
+    this.options.config = config;
+    if (transport) this.options.transport = transport;
+    for (const owner of this.owners.values()) (await owner).engine.configure(config, transport);
+  }
+  async closeAll(): Promise<void> {
+    for (const owner of [...this.owners.values()]) await this.close((await owner).session);
+  }
   private async reconcile(session: ContextualSession, closedAttempt: boolean) {
     const { engine } = await this.owner(session), journal = engine.journal;
     for (const prep of journal.state.prepared.values()) {
@@ -139,6 +151,7 @@ export class ContextualDsh {
         return result ? p.ids.map(id => factKey(result.namespace, id)) : [];
       }));
       for (const result of state.pending) {
+        if (result.namespace.backendContextIdentity !== this.options.config.namespace.backendContextIdentity || result.namespace.bankId !== this.options.config.namespace.bankId) continue;
         const facts = result.facts.filter(f => !state.delivered.has(factKey(result.namespace, f.id)) && !reserved.has(factKey(result.namespace, f.id)));
         if (!facts.length) continue;
         const deliveryId = randomUUID(), messageId = randomUUID();
@@ -206,9 +219,9 @@ export class ContextualDsh {
   }
 }
 /** Extract only known short summary surfaces; never stringify arguments or fallback to name. */
-export function contextualToolSummary(name: string, args: unknown, view?: { type?: string; title?: string; description?: string }): string | undefined {
+export function contextualToolSummary(name: string, args: unknown, view?: { card?: string; type?: string; title?: string; description?: string }): string | undefined {
   if (name === "bash" || name === "functions.bash") {
     return typeof args === "object" && args !== null && "description" in args && typeof args.description === "string" ? args.description : undefined;
   }
-  return view?.type === "terminal" ? view.description : view?.title;
+  return (view?.card ?? view?.type) === "terminal" ? view?.description : ["generic", "diff"].includes(view?.card ?? "") ? view?.title : undefined;
 }

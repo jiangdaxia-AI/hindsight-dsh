@@ -7,6 +7,12 @@
 export const NS = "settings.hindsight";
 
 const en = {
+  recallMode: "Automatic recall mode", recallModeHint: "Contextual replaces legacy automatic recall. Requires durable session persistence and storage.",
+  "recallMode.legacy": "Legacy", "recallMode.contextual": "Contextual",
+  contextualWindow: "Context window entries", contextualWindowHint: "Last permitted entries across turns (engineering default 12).",
+  contextualQueryChars: "Query character limit", contextualQueryCharsHint: "Unicode code points including source labels (default 2000).",
+  contextualBudget: "Contextual search budget", contextualBudgetHint: "One budget for all permitted sources.",
+  contextualSources: "Permitted context sources", contextualSourcesHint: "Human text, assistant prose and short tool summaries only.",
   title: "Hindsight",
   description: "Long-term project memory: what this repository did, decided, and learned.",
   views: "Hindsight views",
@@ -352,6 +358,12 @@ const en = {
 };
 
 const zh: typeof en = {
+  recallMode: "自动召回模式", recallModeHint: "上下文模式替代旧版自动召回，需要持久化会话和存储。",
+  "recallMode.legacy": "旧版", "recallMode.contextual": "上下文",
+  contextualWindow: "上下文条目数", contextualWindowHint: "跨轮次允许的最近条目（默认12）。",
+  contextualQueryChars: "查询字符上限", contextualQueryCharsHint: "包含来源标签的Unicode码点（默认2000）。",
+  contextualBudget: "上下文搜索预算", contextualBudgetHint: "所有允许来源共用一个预算。",
+  contextualSources: "允许的上下文来源", contextualSourcesHint: "仅用户文本、助手正文和简短工具摘要。",
   title: "Hindsight",
   description: "长期项目记忆：这个仓库做过什么、决定过什么、学到过什么。",
   views: "Hindsight 视图",
@@ -680,6 +692,12 @@ const zh: typeof en = {
 
 /** The Russian copy. Same keys and placeholders as `en`; typed to make a gap a compile error. */
 const ru: typeof en = {
+  recallMode: "Режим автоматического recall", recallModeHint: "Контекстный заменяет прежний recall; требуется персистентная история и storage.",
+  "recallMode.legacy": "Прежний", "recallMode.contextual": "Контекстный",
+  contextualWindow: "Записей в окне", contextualWindowHint: "Последние разрешённые записи через границы ходов (по умолчанию12).",
+  contextualQueryChars: "Лимит query", contextualQueryCharsHint: "Unicode code points с метками источников (по умолчанию2000).",
+  contextualBudget: "Бюджет поиска", contextualBudgetHint: "Один бюджет всех разрешённых источников.",
+  contextualSources: "Разрешённые источники", contextualSourcesHint: "Текст пользователя, проза ассистента, краткие названия вызовов.",
   title: "Hindsight",
   description: "Долговременная память проекта: что этот репозиторий делал, решал и узнал.",
   views: "Разделы Hindsight",

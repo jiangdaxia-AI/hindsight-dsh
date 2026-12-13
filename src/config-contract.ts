@@ -36,6 +36,11 @@ export interface TargetFallback {
 }
 
 export interface EffectiveConfig {
+  recallMode?: "legacy" | "contextual";
+  contextualWindow?: number;
+  contextualQueryChars?: number;
+  contextualBudget?: "low" | "mid" | "high";
+  contextualSources?: string;
   /** Values this build cannot faithfully represent; controls must not claim these on save. */
   missing?: string[];
   source: ConfigSource;
@@ -217,6 +222,11 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
         : {},
     recallToolBudget: text("recallToolBudget") || "mid",
     recallToolMaxTokens: finite(raw.recallToolMaxTokens, 0),
+    recallMode: raw.recallMode === "contextual" ? "contextual" : "legacy",
+    contextualWindow: typeof raw.contextualWindow === "number" ? raw.contextualWindow : 12,
+    contextualQueryChars: typeof raw.contextualQueryChars === "number" ? raw.contextualQueryChars : 2000,
+    contextualBudget: raw.contextualBudget === "mid" || raw.contextualBudget === "high" ? raw.contextualBudget : "low",
+    contextualSources: typeof raw.contextualSources === "string" ? raw.contextualSources : "user_text+assistant_text+tool_title",
     recallChannelsConfigured: raw.recallChannelsConfigured === true,
     syncRecallDepth: channelDepth(text("syncRecallDepth")),
     syncRecallMaxTokens: finite(raw.syncRecallMaxTokens, 0),

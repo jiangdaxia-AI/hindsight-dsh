@@ -58,6 +58,7 @@ const VIEWS: readonly View[] = ["overview", "memory", "connection", "diagnostics
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
 type ValueFieldName =
+  | "contextualWindow" | "contextualQueryChars"
   | "apiUrl"
   | "apiPort"
   | "uvDir"
@@ -1337,7 +1338,7 @@ function MemoryView({
   const superseded = eff?.supersededRecallKeys ?? [];
   // The channel selectors need a source to act on; `none` is still the explicit "no automatic
   // memory", so the controls explain that instead of pretending a depth would apply.
-  const channelsApply = state.enabled && state.autoInject !== "none";
+  const channelsApply = state.enabled && state.autoInject !== "none" && state.recallMode !== "contextual";
   const autoInject = effectiveAutoInject(state);
   const showAllOff = allOff === true && autoInject !== "none" && state.enabledInForce;
   const valueField = (field: ValueFieldName, value: FieldState, numeric = false, alsoDisabled = false) =>
@@ -1380,6 +1381,14 @@ function MemoryView({
           onChange={(next) => onStage("autoInjectEveryTurn", next)}
           onReset={() => onResetStaged("autoInjectEveryTurn")}
         />
+        <SelectRow t={t} state={state} field="recallMode" id="hindsight-recall-mode" label={t("recallMode")} hint={t("recallModeHint")} value={state.recallMode ?? "legacy"} options={["legacy", "contextual"]} optionLabel={o => t(`recallMode.${o}`)} disabled={disabled} onChange={next => onStage("recallMode", next)} onReset={() => onResetStaged("recallMode")} />
+        {state.recallMode === "contextual" && <>
+          {state.contextualWindow && valueField("contextualWindow", state.contextualWindow, true)}
+          {state.contextualQueryChars && valueField("contextualQueryChars", state.contextualQueryChars, true)}
+          <SelectRow t={t} state={state} field="contextualBudget" id="hindsight-contextual-budget" label={t("contextualBudget")} hint={t("contextualBudgetHint")} value={state.contextualBudget ?? "low"} options={["low", "mid", "high"]} optionLabel={o => t(`recallBudget.${o}`)} disabled={disabled} onChange={next => onStage("contextualBudget", next)} onReset={() => onResetStaged("contextualBudget")} />
+          <SelectRow t={t} state={state} field="contextualSources" id="hindsight-contextual-sources" label={t("contextualSources")} hint={t("contextualSourcesHint")} value={state.contextualSources ?? "user_text+assistant_text+tool_title"} options={["user_text", "assistant_text", "tool_title", "user_text+assistant_text", "user_text+tool_title", "assistant_text+tool_title", "user_text+assistant_text+tool_title"]} optionLabel={o => o} disabled={disabled} onChange={next => onStage("contextualSources", next)} onReset={() => onResetStaged("contextualSources")} />
+        </>}
+        {state.recallMode !== "contextual" && <>
         <p style={{ ...hintStyle, margin: "2px 0 10px" }}>{t("channelsIntro")}</p>
         <SelectRow
           t={t}
@@ -1473,6 +1482,7 @@ function MemoryView({
           onChange={(next) => onStage("autoRecallBudget", next)}
         />
         {valueField("autoRecallMaxTokens", state.autoRecallMaxTokens, true)}
+        </>}
         {valueField("injectTimeoutMs", state.injectTimeoutMs, true)}
         <SwitchRow
           t={t}
