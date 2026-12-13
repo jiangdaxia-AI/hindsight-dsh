@@ -63,6 +63,18 @@ describe("structured contextual recall", () => {
     await expect(client().recallStructured("q", {}, opts())).rejects.toThrow("network");
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it("propagates abort and invalid response JSON without retry", async () => {
+    const fetch = vi.fn(async (_url: unknown, init: RequestInit) => {
+      init.signal!.throwIfAborted();
+      return new Response("not json", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const controller = new AbortController(); controller.abort();
+    await expect(client().recallStructured("q", {}, { timeoutMs: 1000, signal: controller.signal })).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1); fetch.mockClear();
+    await expect(client().recallStructured("q", {}, opts())).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it("preserves configured tag policy but ignores body query override", async () => {
     const fetch = vi.fn(async (_url: unknown, init: RequestInit) => {
       expect(JSON.parse(init.body as string)).toMatchObject({ query: "q", tags: ["knowledge:code-fact", "scope"], tags_match: "all_strict" });
