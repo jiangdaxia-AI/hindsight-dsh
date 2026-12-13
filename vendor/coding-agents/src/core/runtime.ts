@@ -257,7 +257,7 @@ export class RuntimeCore {
     opts: { withoutMemory?: boolean } = {}
   ): Promise<{ context?: string; recall?: string; notice?: string; deferred?: boolean; facts?: string[] }> {
     if (process.env.HINDSIGHT_DISABLE_HOOKS) return {}; // anti-recursion (see seedIfCold)
-    if (!sessionId) return {};
+    if (!sessionId || this.cfg.recallMode === "contextual") return {};
     const turn = prompt !== undefined && prompt.trim() !== "";
     const turns = turn ? (this.turnCount.get(sessionId) ?? 0) + 1 : (this.turnCount.get(sessionId) ?? 0);
     if (turn) this.turnCount.set(sessionId, turns);
@@ -355,6 +355,7 @@ export class RuntimeCore {
    * memory at all. The host-coordinate part (`turn`/`step`/`signal`) is the DSH adapter's to check.
    */
   get backgroundRecallEnabled(): boolean {
+    if (this.cfg.recallMode === "contextual") return false;
     if (this.cfg.disabled || process.env.HINDSIGHT_DISABLE_HOOKS) return false;
     if (this.cfg.autoInject === "none" || this.cfg.recallChannels.allOff) return false;
     if (this.cfg.recallChannels.configured) return this.cfg.recallChannels.backgroundPrompt.depth !== "off";
@@ -416,6 +417,19 @@ export class RuntimeCore {
   }
 
   /** The configured automatic source, for the session status tool. */
+  get contextualPolicy() {
+    return { enabled: this.cfg.recallMode === "contextual" && !this.cfg.disabled,
+      config: { windowSize: this.cfg.contextualWindow, allowed: this.cfg.contextualSources.split("+") as import("./contextual-types").ContextualSource[],
+        bounds: { maxCodePoints: this.cfg.contextualQueryChars }, budget: this.cfg.contextualBudget,
+        namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
+      transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
+        { budget: request.budget }, { timeoutMs: this.cfg.injectTimeoutMs, signal: new AbortController().signal }) };
+  }
+  async settleAutomatic(sessionId: string): Promise<void> {
+    await this.synthesis.settle(sessionId);
+    await this.standingContext.get(sessionId)?.task;
+  }
+  get recallMode() { return this.cfg.recallMode; }
   get autoInjectMode(): string {
     return this.cfg.autoInject;
   }

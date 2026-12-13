@@ -268,6 +268,17 @@ const sessionStarted = new Set<string>();
 const sessionWatchers = new Map<string, CompactionWatcher>();
 
 /** Opt-in background recalls for this process. One per host: its transport bound is host-wide. */
+const automaticFlights = new Map<string, Set<Promise<unknown>>>();
+function trackAutomatic<T>(id: string, start: () => Promise<T>): Promise<T> {
+  const task = start(), flights = automaticFlights.get(id) ?? new Set<Promise<unknown>>();
+  automaticFlights.set(id, flights); flights.add(task);
+  void task.then(() => release(), () => release());
+  function release() { flights.delete(task); if (!flights.size) automaticFlights.delete(id); }
+  return task;
+}
+async function settleAutomaticFlights(id: string): Promise<void> {
+  while (automaticFlights.get(id)?.size) await Promise.allSettled([...automaticFlights.get(id)!]);
+}
 const backgroundRecall: BackgroundRecall = new BackgroundRecall({
   otherFlights: () => assistantRecall.inFlight,
   // One PHYSICAL flight per session across B and C. A cancelled transport that has not settled
@@ -332,7 +343,7 @@ export function ownRuntimeConfigSource(source: (() => RawConfig | undefined) | u
 export function setRuntimeConfigSource(source: (() => RawConfig | undefined) | undefined): void {
   runtimeOverrides = source;
   configGeneration += 1;
-  assistantRecall.clear();
+  assistantRecall.detach();
   for (const workspace of workspaces.values()) { workspace?.core.stopReplay(); void workspace?.core.flush(); }
   workspaces.clear();
 }
@@ -750,7 +761,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
           everyTurn: workspace.core.autoInjectEveryTurn,
           // The host's step signal: a cancelled step must stop the request, not merely discard it.
           signal,
-          execute: (query, flightSignal) => workspace.core.recallBackground(query, flightSignal),
+          execute: (query, flightSignal) => trackAutomatic(sessionId, () => workspace.core.recallBackground(query, flightSignal)),
           ...(channelMode ? { onSettled: () => assistantRecall.pump(agent.session) } : {}),
         });
       };
@@ -764,11 +775,11 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       // so B is fired separately below and A still answers this step.
       const syncOff =
         channelMode && workspace.core.recallChannels?.sync.depth === "off";
-      const injection = await workspace.core.stepContext(
+      const injection = await trackAutomatic(sessionId, () => workspace.core.stepContext(
         sessionId,
         prompt || undefined,
         channelMode ? (syncOff ? { withoutMemory: true } : {}) : background || assistantMode ? { withoutMemory: true } : {}
-      );
+      ));
       if (channelMode && background && injection.deferred) {
         backgroundRecall.skip(sessionId, background.turn, "deferred");
       }
@@ -986,10 +997,10 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
                 current.turn,
                 current.step,
                 query,
-                (text, signal) =>
+                (text, signal) => trackAutomatic(session.header.id, () =>
                   channelMode
                     ? current.workspace.core.recallBackgroundAssistant(text, signal)
-                    : current.workspace.core.recallBackground(text, signal),
+                    : current.workspace.core.recallBackground(text, signal)),
                 () => current.generation === configGeneration && !current.signal.aborted && resolve(agent) === current.workspace,
                 // B priority: one flight per session, so a waiting prompt answer wins the slot.
                 channelMode ? () => backgroundRecall.pending(session.header.id) : undefined,
@@ -1487,10 +1498,64 @@ function specsOf(workspace: Workspace): ToolSpec[] {
 // ── cordis entrypoint ───────────────────────────────────────────────────────────
 
 /**
- * Bind the memory lifecycle for the lifetime of `ctx`. Every listener is fail-open: RuntimeCore
- * never throws, and a workspace we cannot resolve simply leaves that session unmemoried.
+ * Bind the memory lifecycle for the lifetime of `ctx`. Legacy RuntimeCore is fail-open.
+ * Internal contextual mode instead exposes capture/checkpoint gaps before model dispatch.
  */
-export function apply(ctx: DshContext): void {
+export interface DshContextualMode {
+  adapter: {
+    preStep(session: DshSession, signal: AbortSignal, next: () => Promise<PreStepDecision>): Promise<{ kind: string; messages?: DshUserMessage[] }>;
+    committed(session: DshSession, event: DshSessionEvent): Promise<void>;
+    close(session: DshSession): Promise<void>;
+    tool(session: DshSession, callId: string, summary: string | undefined): Promise<void>;
+    beforeModel(sessionId: string): Promise<void>;
+  };
+  /** Public scoped tools registry presenter; no global name-only lookup. */
+  settle?(): Promise<void>;
+  suspend?(value: boolean): Promise<void>;
+  summary(exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string; toolSet?: unknown }): string | undefined;
+}
+export function apply(ctx: DshContext, contextual?: DshContextualMode | {
+  resolve(agent: DshAgent, core: RuntimeCore): Promise<DshContextualMode>;
+  close(): Promise<void>;
+}): void {
+  const contextualSessions = new Map<string, DshContextualMode>();
+  const contextualAgents = new Map<string, DshAgent>();
+  const transitionTails = new Map<string, Promise<unknown>>();
+  const lastModes = new Map<string, { mode: string; core: RuntimeCore }>();
+  const serialMode = <T>(id: string, task: () => Promise<T>): Promise<T> => {
+    const result = (transitionTails.get(id) ?? Promise.resolve()).catch(() => {}).then(task);
+    transitionTails.set(id, result); return result;
+  };
+  const resolveMode = async (agent: DshAgent) => {
+    if (contextual && "adapter" in contextual) return contextual;
+    const id = agent.session.header.id;
+    {
+      for (;;) {
+        const workspace = workspaceForAgent(agent);
+        contextualAgents.set(id, agent);
+        const selected = workspace?.core.recallMode ?? "legacy";
+        const previous = lastModes.get(id);
+        if (previous && (previous.mode !== selected || previous.core !== workspace?.core)) {
+          const old = contextualSessions.get(id);
+          await old?.suspend?.(true);
+          await old?.settle?.();
+          await settleAutomaticFlights(id);
+          await previous.core.settleAutomatic(id);
+          // Configuration can change while a physical request is draining.
+          if (workspaceForAgent(agent) !== workspace) continue;
+        }
+        if (!workspace || selected !== "contextual") {
+          if (workspace) lastModes.set(id, { mode: selected, core: workspace.core });
+          return undefined;
+        }
+        if (!contextual || !("resolve" in contextual)) throw new Error("Contextual services unavailable");
+        const mode = await contextual.resolve(agent, workspace.core);
+        contextualSessions.set(id, mode); lastModes.set(id, { mode: selected, core: workspace.core });
+        return mode;
+      }
+    }
+  };
+  const modeFor = (agent: DshAgent) => serialMode(agent.session.header.id, () => resolveMode(agent));
   const hooks = createDshHooks(workspaceForAgent);
   // `agent/session-start` is 0.1.x's event; 0.2.x replaced it with `agent/created` and the old name
   // is simply absent. Bind BOTH: subscribing to an event a host does not have is inert, whereas
@@ -1506,19 +1571,57 @@ export function apply(ctx: DshContext): void {
   ctx.on("agent/created", (payload) => void hooks.sessionStart(payload));
   // `prepend: true` puts this listener outermost, so the injection is appended AFTER every other
   // contributor's messages — the memory block reads last, closest to the model's turn.
-  ctx.on("agent/pre-step", hooks.preStep, { prepend: true });
+  ctx.on("agent/pre-step", async (payload, next) => {
+    return serialMode(payload.agent.session.header.id, async () => {
+      const mode = await resolveMode(payload.agent);
+      return mode ? await mode.adapter.preStep(payload.agent.session, payload.signal, next) as PreStepDecision : hooks.preStep(payload, next);
+    });
+  }, { prepend: true });
   ctx.on("agent/turn-stopping", hooks.turnStopping);
-  ctx.on("agent/disposed", hooks.disposed);
+  ctx.on("agent/disposed", payload => {
+    const mode = contextual && "adapter" in contextual ? contextual : contextualSessions.get(payload.agent.session.header.id);
+    contextualSessions.delete(payload.agent.session.header.id);
+    contextualAgents.delete(payload.agent.session.header.id);
+    if (mode) void mode.adapter.close(payload.agent.session).catch(() => { /* adapter records close failure; emit lifecycle cannot await */ });
+    hooks.disposed(payload);
+  });
   // The only way to see `compaction/*`: those are durable SESSION events, not Cordis events. An
   // untagged listener receives every session in the process, which is what one-process-many-repos
   // requires; `hooks.onSessionEvent` drops the ones this plugin does not track.
-  ctx.on("session/event", hooks.onSessionEvent);
+  ctx.on("session/event", (session, event) => {
+    const mode = contextual && "adapter" in contextual ? contextual : contextualSessions.get(session.header.id);
+    const agent = contextualAgents.get(session.header.id);
+    const active = !agent || workspaceForAgent(agent)?.core.contextualPolicy.enabled === true;
+    if (mode && active) void mode.adapter.committed(session, event);
+    hooks.onSessionEvent(session, event);
+  });
+  if (contextual) {
+    // These are supported public waterfall events. Keep the existing structural
+    // context narrow instead of importing a second runtime service identity.
+    const events = ctx as unknown as { on(event: "tools/execute", listener: (exec: { name: string; arguments: unknown; agent?: DshAgent; callId: string; toolSet?: unknown }, next: () => Promise<unknown>) => Promise<unknown>): void };
+    const modelEvents = ctx as unknown as { on(event: "llm/stream", listener: (options: { sessionId?: string }, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>, options?: { prepend?: boolean }): void };
+    modelEvents.on("llm/stream", (options, next) => (async function* () {
+      if (options.sessionId !== undefined) {
+        const mode = "adapter" in contextual ? contextual : contextualSessions.get(options.sessionId);
+        if (mode) await mode.adapter.beforeModel(options.sessionId);
+      }
+      yield* next();
+    })(), { prepend: true });
+    events.on("tools/execute", async (exec, next) => {
+      if (exec.agent) {
+        const mode = await modeFor(exec.agent);
+        if (mode) await mode.adapter.tool(exec.agent.session, exec.callId, mode.summary(exec));
+      }
+      return next();
+    });
+  }
   // Plugin unload is this host's only real process-shutdown boundary. A persistent-plugin host has
   // no session-end hook to ride (the reason RuntimeCore has no client-side retain cadence), so
   // without this a write-back started moments before exit is simply lost — `flush` is the only
   // thing that ever waited for one.
   ctx.effect(() => () => {
     hooks.close();
+    if (contextual && "close" in contextual) void contextual.close().catch(() => log?.error(HARNESS, "contextual disposal failed"));
     for (const workspace of workspaces.values()) void workspace?.core.flush();
   });
   // The tools registry is optional: a composition without it (a bare headless assembly) still gets

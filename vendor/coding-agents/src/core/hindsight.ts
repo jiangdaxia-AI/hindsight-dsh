@@ -1000,6 +1000,46 @@ export class HindsightClient {
     return this.recallRaw(query, this.recallOptions, opts);
   }
 
+  /** Contextual-only structured transport. Never calls recallRaw/req or a query limiter.
+   * The caller owns the session signal (not a turn signal) and captured tenant namespace.
+   * Same-ID updated text across searches is intentionally suppressed by the later delivery ledger.
+   */
+  async recallStructured(
+    wireQuery: string,
+    body: Record<string, unknown>,
+    opts: { timeoutMs: number; signal: AbortSignal }
+  ): Promise<readonly import("./contextual-types.js").ContextualFact[]> {
+    if (!wireQuery.trim()) throw new Error("Contextual query must contain content");
+    const configured = this.recallTags.length ? { tags: this.recallTags, tags_match: this.recallTagsMatch } : {};
+    const strictCode = body.tags_match === "all_strict" && Array.isArray(body.tags) && body.tags.includes("knowledge:code-fact");
+    const payload = {
+      ...configured, ...body,
+      ...(strictCode && this.recallTags.length ? {
+        tags: [...new Set([...(body.tags as string[]), ...this.recallTags])], tags_match: "all_strict",
+      } : {}),
+      query: wireQuery,
+    };
+    const signal = AbortSignal.any([opts.signal, AbortSignal.timeout(opts.timeoutMs)]);
+    const r = await this.fetchWithAuth(this.bankUrl("/memories/recall"), {
+      method: "POST", body: JSON.stringify(payload), signal,
+    });
+    if (!r.ok) {
+      await r.text().catch(() => "");
+      if (r.status === 429) throw new RateLimitedError(retryAfterMs(r.headers.get("retry-after")));
+      throw new Error(`Contextual recall failed: HTTP ${r.status}${this.authHint(r.status)}`);
+    }
+    const rows = requiredRows(await r.json(), "results");
+    const facts = new Map<string, Readonly<{ id: string; text: string }>>();
+    for (const row of rows) {
+      if (typeof row.id !== "string" || !row.id.trim() || typeof row.text !== "string")
+        throw new Error("Hindsight protocol error: contextual id/text required");
+      const previous = facts.get(row.id);
+      if (previous && previous.text !== row.text) throw new Error("Hindsight protocol error: conflicting contextual fact ID");
+      facts.set(row.id, Object.freeze({ id: row.id, text: row.text }));
+    }
+    return Object.freeze([...facts.values()]);
+  }
+
   /**
    * Raw recall with a caller-supplied body, for callers that need filters the configured
    * `recallOptions` does not carry — the three-class query surface (see `hindsight_recall_facts`),

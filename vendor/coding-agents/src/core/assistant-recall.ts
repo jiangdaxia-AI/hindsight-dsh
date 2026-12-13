@@ -189,6 +189,11 @@ export class AssistantRecall {
     if (id !== undefined && this.waiterById.get(id)?.entry === entry) this.waiterById.delete(id);
   }
 
+  detach(): void {
+    // Configuration retires candidates, not physical ownership. Late completion still releases
+    // its lease, but cannot pump a candidate from the retired generation.
+    this.entries.clear(); this.waiterById.clear();
+  }
   clear(): void {
     for (const session of [...this.entries.keys()]) this.stop(session);
     // A stopped object's entry is gone, but its transport (and any waiter left by a host that
