@@ -53,9 +53,14 @@ function fold(s: JournalState, r: ContextualRecord): void {
       if (r.facts.length) s.pending.push({ searchId: r.searchId, namespace: start.namespace, facts: r.facts });
       if (r.control) {
         if (new Set(r.control.admitted).size !== r.control.admitted.length) throw new Error("Duplicate admission");
-        if (r.control.admitted.length) {
-          fold(s, { type: "prepared", deliveryId: "restore-admitted", messageId: "restore", searchId: r.searchId, ids: r.control.admitted });
-          fold(s, { type: "admitted", deliveryId: "restore-admitted" });
+        // Admitted IDs belong to this success slot, not the global preparation
+        // namespace. Never synthesize a delivery ID that can collide with real IDs.
+        if (r.control.admitted.some(id => !r.facts.some(f => f.id === id))) throw new Error("Unknown local admitted fact");
+        for (const id of r.control.admitted) s.delivered.add(factKey(start.namespace, id));
+        const local = s.pending.find(p => p.searchId === r.searchId);
+        if (local) {
+          local.facts = local.facts.filter(f => !r.control!.admitted.includes(f.id));
+          if (!local.facts.length) s.pending = s.pending.filter(p => p !== local);
         }
         for (const p of r.control.prepared) fold(s, { type: "prepared", searchId: r.searchId, ...p });
       }

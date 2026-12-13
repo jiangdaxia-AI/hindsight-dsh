@@ -61,6 +61,39 @@ describe("durable contextual journal", () => {
     expect(j.state.pending).toEqual([]);
     expect(() => j.append({ ...prep, deliveryId: "d".repeat(257) })).toThrow();
   });
+  it("replays local admitted IDs without colliding with real restore-admitted preparation", async () => {
+    const records: unknown[] = [], store = memoryStore(records);
+    let j = await ContextualJournal.open(store, 100000);
+    await success(j);
+    await j.append({ type: "started", searchId: "b", namespace: { ...ns, bankId: "other" }, query: { wireQuery: "[user_text] hello", I: ["u"], provenanceSpans: [{ entryId: "u", start: 12, end: 17 }] } });
+    await j.append({ type: "success", searchId: "b", facts: [{ id: "f", text: "second fact" }] });
+    j = await ContextualJournal.open(store, 100000);
+    await j.append({ type: "prepared", deliveryId: "restore-admitted", searchId: "s", messageId: "m", ids: ["f"] });
+    j = await ContextualJournal.open(store, 100000);
+    await j.append({ type: "prepared", deliveryId: "real-b", searchId: "b", messageId: "n", ids: ["f"] });
+    j = await ContextualJournal.open(store, 100000);
+    await j.append({ type: "admitted", deliveryId: "real-b" });
+    j = await ContextualJournal.open(store, 100000);
+    expect(j.state.prepared.has("restore-admitted")).toBe(true);
+    expect(j.state.pending.map(p => p.searchId)).toEqual(["s"]);
+    expect(j.state.delivered).toEqual(new Set([factKey({ ...ns, bankId: "other" }, "f")]));
+    expect(j.state.entries).toEqual([e]); expect(j.state.searches.size).toBe(2);
+    expect(records.filter((r): r is Extract<ContextualRecord, { type: "success" }> => (r as ContextualRecord).type === "success").map(r => r.facts[0].text)).toEqual(["fact", "second fact"]);
+  });
+  it("failed delayed control upsert poisons owner and reopen restores durable prior preparation", async () => {
+    const records: unknown[] = [], durable = memoryStore(records);
+    const seed = await ContextualJournal.open(durable, 100000); await success(seed);
+    await seed.append({ type: "prepared", deliveryId: "d", searchId: "s", messageId: "m", ids: ["f"] });
+    let reject!: () => void;
+    const store = { ...durable, async append() { await new Promise<void>((_r, bad) => { reject = () => bad(Error("upsert failed")); }); } };
+    const j = await ContextualJournal.open(store, 100000);
+    const ack = j.append({ type: "admitted", deliveryId: "d" }); await Promise.resolve();
+    expect(j.state.delivered.size).toBe(0); reject(); await expect(ack).rejects.toThrow("upsert failed");
+    expect(() => j.state).toThrow("upsert failed");
+    const reopened = await ContextualJournal.open(durable, 100000);
+    expect(reopened.state.prepared.has("d")).toBe(true); expect(reopened.state.delivered.size).toBe(0);
+    expect(reopened.state.pending[0].facts[0].text).toBe("fact");
+  });
   it("reserves quota and refuses overflow without deleting pending/IDs", async () => {
     const j = await ContextualJournal.open(memoryStore(), 1000);
     const release = j.reserve(950);

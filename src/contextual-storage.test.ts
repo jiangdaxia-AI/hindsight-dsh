@@ -41,6 +41,26 @@ describe("public domain JSON single adapter", () => {
     await expect(storage.open("session/unsafe:name", 15000)).rejects.toThrow();
     await backend.close();
   });
+  it("real JSON reopen preserves opaque preparation IDs across independent admissions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "contextual-collision-"));
+    const backend = new JsonStorageBackend(root), ctx = new Context();
+    ctx.provide("storage", { backend: { get: () => backend } } as never);
+    const storage = new ContextualStorage(new DomainFacility(ctx, { backend: "json" }), 100000);
+    let j = await storage.open("collision", 100000);
+    const reopen = async () => { await storage.close("collision"); j = await storage.open("collision", 100000); };
+    await j.append({ type: "entry", entry: { entryId: "u", kind: "user_text", text: "text" } });
+    for (const id of ["a", "b"]) {
+      await j.append({ type: "started", searchId: id, namespace: { backendContextIdentity: "server", bankId: id }, query: { wireQuery: "[user_text] text", I: ["u"], provenanceSpans: [{ entryId: "u", start: 12, end: 16 }] } });
+      await j.append({ type: "success", searchId: id, facts: [{ id: "fact", text: id }] }); await reopen();
+    }
+    await j.append({ type: "prepared", deliveryId: "restore-admitted", searchId: "a", messageId: "m", ids: ["fact"] }); await reopen();
+    await j.append({ type: "prepared", deliveryId: "real-b", searchId: "b", messageId: "n", ids: ["fact"] }); await reopen();
+    await j.append({ type: "admitted", deliveryId: "real-b" }); await reopen();
+    expect(j.state.prepared.has("restore-admitted")).toBe(true);
+    expect(j.state.delivered).toEqual(new Set([JSON.stringify(["server", "b", "fact"])]));
+    expect(j.state.pending[0].facts[0].text).toBe("a"); expect(j.state.searches.size).toBe(2); expect(j.state.entries).toHaveLength(1);
+    await storage.close("collision"); await backend.close();
+  });
   it("fails visible when facility unsupported or writes fail", async () => {
     await expect(new ContextualStorage({} as never, 1000).open("s", 100)).rejects.toThrow("unsupported");
     const fake = { async open() { return { table: () => ({ entries: () => [], async put() { throw Error("disk full"); } }), async close() {} }; } };
