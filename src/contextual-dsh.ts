@@ -52,6 +52,7 @@ export class ContextualDsh {
   private owners = new Map<string, Promise<{ engine: ContextualRecall; session: ContextualSession }>>();
   private closed = new WeakSet<ContextualSession>();
   private busy = new Set<string>();
+  private suspended = false;
   private queues = new Map<string, { tail: Promise<void>; count: number; control?: boolean }>();
   /** Project only permitted prose before admitting any storage owner or staging work. */
   private project(event: ContextualEvent) {
@@ -87,6 +88,7 @@ export class ContextualDsh {
       pending = (async () => {
         const journal = await this.options.storage.open(id, this.options.sessionBytes);
         const engine = new ContextualRecall(journal, this.options.config, this.options.transport);
+        engine.suspend(this.suspended);
         if (this.closed.has(session)) { engine.stop(); await this.options.storage.close(id); throw new Error("Contextual generation disposed"); }
         return { engine, session };
       })();
@@ -95,11 +97,23 @@ export class ContextualDsh {
     return pending.then(owner => { if (owner.session !== session) throw new Error("Contextual session owner conflict"); return owner; });
   }
   async suspend(value: boolean): Promise<void> {
-    for (const owner of this.owners.values()) (await owner).engine.suspend(value);
+    // Set before the first await: owners still opening inherit this state before any add/check.
+    this.suspended = value;
+    for (const owner of this.owners.values()) (await owner).engine.suspend(this.suspended);
   }
   async settle(): Promise<void> {
-    for (const queue of this.queues.values()) await queue;
-    for (const owner of this.owners.values()) await (await owner).engine.settle();
+    // Queue objects are mutable; snapshot their actual tails. Recheck after every await phase
+    // so work enqueued while storage opens or a physical request settles cannot escape drain.
+    for (;;) {
+      const tails = [...this.queues.values()].map(queue => queue.tail);
+      const owners = [...this.owners.values()];
+      await Promise.all(tails);
+      await Promise.all(owners.map(async owner => (await owner).engine.settle()));
+      const currentTails = [...this.queues.values()].map(queue => queue.tail);
+      const currentOwners = [...this.owners.values()];
+      if (tails.length === currentTails.length && tails.every((tail, i) => tail === currentTails[i]) &&
+          owners.length === currentOwners.length && owners.every((owner, i) => owner === currentOwners[i])) return;
+    }
   }
   async configure(config: ContextualConfig, transport?: ContextualTransport): Promise<void> {
     // Engine captures config and namespace at physical dispatch; configuring never starts a search.
