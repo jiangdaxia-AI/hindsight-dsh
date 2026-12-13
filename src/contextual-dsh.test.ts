@@ -1,3 +1,4 @@
+import { SessionStore } from "@deepseek-ai/dsh-session";
 import { Context } from "@deepseek-ai/cordis";
 import { LlmRuntime, LlmAdapter, type GenerateOptions, type StreamChunk } from "@deepseek-ai/dsh-llm";
 import { apply as applyDsh } from "../vendor/coding-agents/src/dsh";
@@ -7,18 +8,116 @@ import { ContextualJournal } from "../vendor/coding-agents/src/core/contextual-j
 async function fixture(flush: () => Promise<boolean> = async () => true) {
   const records = new Map<string, unknown[]>();
   const live = new Map<string, ContextualJournal>();
+  const fault = { ack: false };
   const storage = { async open(id: string) {
     if (live.has(id)) throw Error("already open"); const rows = records.get(id) ?? []; records.set(id, rows);
-    const j = await ContextualJournal.open({ async load() { return rows; }, async append(i, r) { rows[i] = structuredClone(r); }, async close() {} }, 100000);
+    const j = await ContextualJournal.open({ async load() { return rows; }, async append(i, r) { if (fault.ack && JSON.stringify(r).includes('"admitted":["')) throw Error("sidecar ACK failure"); rows[i] = structuredClone(r); }, async close() {} }, 100000);
     live.set(id, j); return j;
   }, async close(id: string) { await live.get(id)?.close(); live.delete(id); } };
   const session: ContextualSession = { header: { id: "s" }, events: [] };
   const durable: ContextualEvent[] = [];
   const options: ContextualOptions = { storage: storage as never, sessionBytes: 100000, maxCaptureBytes: 1000, composition: { verifiedWriter: true, flush: async () => { const result = await flush(); if (result) durable.splice(0, durable.length, ...(session.events ?? [])); return result; }, durableEvents: async () => durable }, config: { windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 }, transport: vi.fn(async () => [{ id: "f1", text: "same" }, { id: "f2", text: "same" }]) };
-  return { adapter: new ContextualDsh(options), session, live, options, durable };
+  return { adapter: new ContextualDsh(options), session, live, options, durable, fault, records };
+}
+function registered(adapter: ContextualDsh) {
+  const callbacks = new Map<string, Function>();
+  applyDsh({ on(event: string, callback: Function) { callbacks.set(event, callback); }, inject() {}, effect() {} } as never, { adapter, summary: () => undefined });
+  return callbacks;
 }
 const user: ContextualEvent = { seq: 0, type: "user/message", data: { id: "u", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "hello" }] } };
 describe("contextual DSH delivery", () => {
+  it("registered session events exclude huge forbidden envelopes before owner/staging; project short prose once", async () => {
+    const f = await fixture(), callbacks = registered(f.adapter), huge = "x".repeat(20000);
+    const internal = f.adapter as unknown as { owners: Map<string, unknown>; queues: Map<string, { count: number }> };
+    const excluded = [
+      { type: "user/message", data: { source: { kind: "plugin:other" }, content: [{ type: "text", text: huge }] } },
+      { type: "user/message", data: { source: { kind: "plugin:hindsight" }, content: [{ type: "text", text: huge }] } },
+      { type: "assistant/message", data: { message: { content: [{ type: "reasoning", text: huge }] } } },
+      { type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text: "   " }], metadata: huge } },
+    ];
+    for (let seq = 0; seq < 50; seq++) for (const event of excluded) callbacks.get("session/event")!(f.session, { ...event, seq });
+    await Promise.resolve();
+    expect(internal.owners.size).toBe(0); expect(internal.queues.size).toBe(0); expect(f.live.size).toBe(0);
+    expect(f.adapter.failures.size).toBe(0); expect(f.options.transport).not.toHaveBeenCalled();
+    const decision = await f.adapter.preStep(f.session, new AbortController().signal, async () => ({ kind: "enter", messages: [] }));
+    expect(decision.messages).toEqual([]); await f.adapter.beforeModel("s");
+    const journal = f.live.get("s")!, before = journal.state;
+    for (const event of excluded) callbacks.get("session/event")!(f.session, event);
+    expect(journal.state).toEqual(before); expect(internal.queues.size).toBe(0);
+    callbacks.get("session/event")!(f.session, { ...user, data: { ...(user.data as object), metadata: huge } });
+    await f.adapter.beforeModel("s");
+    callbacks.get("session/event")!(f.session, { seq: 1, type: "assistant/message", data: { metadata: huge, message: { content: [{ type: "reasoning", text: huge }, { type: "text", text: "answer" }] } } });
+    await f.adapter.beforeModel("s");
+    callbacks.get("session/event")!(f.session, { ...user, data: { ...(user.data as object), metadata: huge } });
+    await f.adapter.beforeModel("s");
+    expect(journal.state.entries.map(e => e.text)).toEqual(["hello", "answer"]);
+    expect(f.adapter.failures.size).toBe(0); expect(internal.queues.get("s")?.count).toBe(0);
+    await f.adapter.close(f.session);
+  });
+  it("registered giant permitted prose is a visible gap, while disallowed kind spends nothing", async () => {
+    const f = await fixture();
+    const adapter = new ContextualDsh({ ...f.options, config: { ...f.options.config, allowed: ["assistant_text"] } });
+    const events = registered(adapter);
+    events.get("session/event")!(f.session, { ...user, data: { source: { kind: "user" }, content: [{ type: "text", text: "x".repeat(20000) }] } });
+    expect(f.live.size).toBe(0); expect(adapter.failures.size).toBe(0);
+    events.get("session/event")!(f.session, { seq: 1, type: "assistant/message", data: { message: { content: [{ type: "text", text: "x".repeat(20000) }] } } });
+    expect(adapter.failures.has("s")).toBe(true);
+    await expect(adapter.preStep(f.session, new AbortController().signal, async () => ({ kind: "enter" }))).rejects.toThrow("byte quota");
+    expect(f.options.transport).not.toHaveBeenCalled();
+  });
+  it("registered history checkpoint then sidecar ACK failure blocks adapter and restart reconciles without repeat", async () => {
+    const f = await fixture(); await f.adapter.capture(f.session, user); for (let i = 0; i < 30; i++) await Promise.resolve();
+    const callbacks = registered(f.adapter);
+    const decision = await callbacks.get("agent/pre-step")!({ agent: { session: f.session }, signal: new AbortController().signal }, async () => ({ kind: "enter", messages: [] }));
+    (f.session.events as ContextualEvent[]).push({ type: "user/message", data: decision.messages[0] });
+    f.fault.ack = true; let dispatch = 0;
+    const next = async function* () { dispatch++; };
+    await expect(callbacks.get("llm/stream")!({ sessionId: "s" }, next)[Symbol.asyncIterator]().next()).rejects.toThrow("sidecar ACK failure");
+    expect(dispatch).toBe(0); expect(f.durable).toHaveLength(1);
+    expect(() => f.live.get("s")!.state).toThrow("sidecar ACK failure");
+    const priorDurable = await ContextualJournal.open({ load: async () => f.records.get("s")!, append: async () => {}, close: async () => {} }, 100000);
+    expect(priorDurable.state.delivered.size).toBe(0); expect(priorDurable.state.prepared.size).toBe(1); await priorDurable.close();
+    // A poisoned journal's .state throws too; inspect its last durable rows only after restart.
+    await f.adapter.close(f.session);
+    // Simulate process restart: discard in-memory ownership, retain only durable rows/history.
+    f.live.clear(); f.fault.ack = false;
+    const resumed = new ContextualDsh(f.options), resumedHooks = registered(resumed);
+    const restored = { header: { id: "s" }, events: [] };
+    const again = await resumedHooks.get("agent/pre-step")!({ agent: { session: restored }, signal: new AbortController().signal }, async () => ({ kind: "enter", messages: [] }));
+    expect(again.messages).toEqual([]); expect(f.live.get("s")!.state.delivered.size).toBe(2); expect(f.options.transport).toHaveBeenCalledOnce();
+    await resumedHooks.get("llm/stream")!({ sessionId: "s" }, next)[Symbol.asyncIterator]().next(); expect(dispatch).toBe(1);
+    await resumed.close(restored);
+  });
+  it("first committed event immediately beforeModel waits intake before looking up new owner", async () => {
+    const f = await fixture(), callbacks = registered(f.adapter);
+    expect(f.live.size).toBe(0);
+    callbacks.get("session/event")!(f.session, user);
+    await f.adapter.beforeModel("s");
+    expect(f.live.get("s")!.state.entries.map(e => e.text)).toEqual(["hello"]);
+    expect(f.adapter.failures.size).toBe(0); await f.adapter.close(f.session);
+  });
+  it("actual public SessionStore events, inherited fork prefix and registered disposal preserve isolated owners", async () => {
+    const f = await fixture(), ctx = new Context(), sessions = new SessionStore(ctx);
+    const hooks = registered(f.adapter);
+    ctx.on("session/event", (session, event) => { hooks.get("session/event")!(session, event); });
+    const parent = sessions.create();
+    parent.append("user/message", user.data as never, { surfaceOp: "append" });
+    await f.adapter.beforeModel(parent.header.id);
+    expect(f.live.get(parent.header.id)!.state.entries.map(e => e.text)).toEqual(["hello"]);
+    const fork = sessions.fork(parent);
+    expect(f.live.has(fork.header.id)).toBe(false); // seed prefix is not re-emitted
+    await hooks.get("agent/pre-step")!({ agent: { session: fork }, signal: new AbortController().signal }, async () => ({ kind: "reject" }));
+    expect(f.live.get(fork.header.id)!.state.entries.map(e => e.text)).toEqual(["hello"]);
+    fork.append("user/message", { ...(user.data as object), id: "fork-message", content: [{ type: "text", text: "child" }] } as never, { surfaceOp: "append" });
+    await f.adapter.beforeModel(fork.header.id);
+    expect(f.live.get(parent.header.id)!.state.entries.map(e => e.text)).toEqual(["hello"]);
+    expect(f.live.get(fork.header.id)!.state.entries.map(e => e.text)).toEqual(["hello", "child"]);
+    hooks.get("agent/disposed")!({ agent: { session: fork } });
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    expect(f.live.has(fork.header.id)).toBe(false); expect(f.live.has(parent.header.id)).toBe(true);
+    await expect(f.adapter.capture(fork, user)).rejects.toThrow("disposed");
+    await f.adapter.close(parent);
+  });
   it("captures committed prose only and short tool summary once; excludes injected/results/reasoning", async () => {
     const f = await fixture();
     await f.adapter.capture(f.session, user); await f.adapter.capture(f.session, user);
@@ -37,7 +136,9 @@ describe("contextual DSH delivery", () => {
     const message = result.messages![0]; expect(message.content[0].text).toBe("same\n\nsame");
     expect(f.live.get("s")!.state.delivered.size).toBe(0); expect(f.live.get("s")!.state.prepared.size).toBe(1);
     (f.session.events as ContextualEvent[]).push({ seq: 1, type: "user/message", data: message });
-    await f.adapter.boundary(f.session); expect(f.live.get("s")!.state.delivered.size).toBe(2);
+    const callbacks = registered(f.adapter);
+    callbacks.get("session/event")!(f.session, { type: "turn/end", data: { metadata: "x".repeat(20000) } });
+    await f.adapter.beforeModel("s"); expect(f.live.get("s")!.state.delivered.size).toBe(2);
     const again = await f.adapter.preStep(f.session, new AbortController().signal, async () => ({ kind: "enter", messages: [] })); expect(again.messages).toEqual([]);
     await f.adapter.close(f.session);
   });

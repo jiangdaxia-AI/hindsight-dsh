@@ -1487,8 +1487,8 @@ function specsOf(workspace: Workspace): ToolSpec[] {
 // ── cordis entrypoint ───────────────────────────────────────────────────────────
 
 /**
- * Bind the memory lifecycle for the lifetime of `ctx`. Every listener is fail-open: RuntimeCore
- * never throws, and a workspace we cannot resolve simply leaves that session unmemoried.
+ * Bind the memory lifecycle for the lifetime of `ctx`. Legacy RuntimeCore is fail-open.
+ * Internal contextual mode instead exposes capture/checkpoint gaps before model dispatch.
  */
 export interface DshContextualMode {
   adapter: {
@@ -1520,7 +1520,7 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode): void {
   ctx.on("agent/pre-step", contextual ? (payload, next) => contextual.adapter.preStep(payload.agent.session, payload.signal, next) as Promise<PreStepDecision> : hooks.preStep, { prepend: true });
   ctx.on("agent/turn-stopping", hooks.turnStopping);
   ctx.on("agent/disposed", payload => {
-    if (contextual) void contextual.adapter.close(payload.agent.session);
+    if (contextual) void contextual.adapter.close(payload.agent.session).catch(() => { /* adapter records close failure; emit lifecycle cannot await */ });
     hooks.disposed(payload);
   });
   // The only way to see `compaction/*`: those are durable SESSION events, not Cordis events. An

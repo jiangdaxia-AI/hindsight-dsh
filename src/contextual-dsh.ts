@@ -52,7 +52,29 @@ export class ContextualDsh {
   private owners = new Map<string, Promise<{ engine: ContextualRecall; session: ContextualSession }>>();
   private closed = new WeakSet<ContextualSession>();
   private busy = new Set<string>();
-  private queues = new Map<string, { tail: Promise<void>; count: number }>();
+  private queues = new Map<string, { tail: Promise<void>; count: number; control?: boolean }>();
+  /** Project only permitted prose before admitting any storage owner or staging work. */
+  private project(event: ContextualEvent) {
+    const kind = event.type === "user/message" ? "user_text" as const : event.type === "assistant/message" ? "assistant_text" as const : undefined;
+    if (!kind || !this.options.config.allowed.includes(kind)) return;
+    const message = messageOf(event);
+    if (!message || (kind === "user_text" && message.source?.kind !== "user")) return;
+    const text = message.content.filter(b => b.type === "text").map(b => b.text ?? "").join("\n");
+    if (!text.trim()) return;
+    return { seq: event.seq, kind, text };
+  }
+  private gap(session: ContextualSession, message: string): Error {
+    const error = new Error(message), id = session.header.id;
+    this.failures.set(id, error);
+    void this.owners.get(id)?.then(o => o.engine.stop()).catch(() => {});
+    return error;
+  }
+  private async captureProjected(session: ContextualSession, entry: NonNullable<ReturnType<ContextualDsh["project"]>>) {
+    if (Buffer.byteLength(entry.text) > this.options.maxCaptureBytes) throw this.gap(session, "Contextual capture gap: byte quota");
+    if (!Number.isSafeInteger(entry.seq)) throw this.gap(session, "Contextual event identity absent");
+    const { engine } = await this.owner(session), id = `event-${entry.seq}`;
+    if (!engine.journal.state.entries.some(e => e.entryId === id)) await engine.add({ entryId: id, kind: entry.kind, text: entry.text });
+  }
   readonly failures = new Map<string, unknown>();
   constructor(private readonly options: ContextualOptions) {
     if (options.composition?.verifiedWriter !== true || !options.composition.flush || !options.composition.durableEvents) throw new Error("Contextual writer composition unverified");
@@ -89,18 +111,11 @@ export class ContextualDsh {
     }
   }
   async capture(session: ContextualSession, event: ContextualEvent): Promise<void> {
-    const { engine } = await this.owner(session);
-    const message = messageOf(event);
-    if (!message || (event.type === "user/message" && message.source?.kind !== "user")) return;
-    if (!Number.isSafeInteger(event.seq)) throw new Error("Contextual event identity absent");
-    const id = `event-${event.seq}`;
-    if (engine.journal.state.entries.some(e => e.entryId === id)) return;
-    const text = message.content.filter(b => b.type === "text").map(b => b.text ?? "").join("\n");
-    if (Buffer.byteLength(text) > this.options.maxCaptureBytes) { engine.stop(); throw new Error("Contextual capture gap: byte quota"); }
-    await engine.add({ entryId: id, kind: event.type === "user/message" ? "user_text" : "assistant_text", text });
+    const entry = this.project(event);
+    if (entry) await this.captureProjected(session, entry);
   }
   async tool(session: ContextualSession, callId: string, summary: string | undefined): Promise<void> {
-    if (!summary?.trim()) return;
+    if (!this.options.config.allowed.includes("tool_title") || !summary?.trim()) return;
     const { engine } = await this.owner(session), id = `tool-${callId}`;
     if (!callId || Buffer.byteLength(summary) > this.options.maxCaptureBytes) { engine.stop(); throw new Error("Contextual tool capture gap"); }
     if (!engine.journal.state.entries.some(e => e.entryId === id)) await engine.add({ entryId: id, kind: "tool_title", text: summary });
@@ -137,10 +152,10 @@ export class ContextualDsh {
   }
   /** Awaited llm/stream wrapper: both ordinary and prepared calls pass here. */
   async beforeModel(sessionId: string): Promise<void> {
+    await this.queues.get(sessionId)?.tail;
     const pending = this.owners.get(sessionId);
     if (!pending) throw new Error("Contextual model session owner unavailable");
     const { session } = await pending;
-    await this.queues.get(sessionId)?.tail;
     if (this.failures.has(sessionId)) throw this.failures.get(sessionId);
     await this.reconcile(session, false);
   }
@@ -149,19 +164,32 @@ export class ContextualDsh {
   committed(session: ContextualSession, event: ContextualEvent): Promise<void> {
     const id = session.header.id;
     if (this.closed.has(session)) return Promise.resolve();
-    if (!["user/message", "assistant/message", "step/end", "turn/end"].includes(event.type ?? "")) return Promise.resolve();
+    const entry = this.project(event);
+    const boundary = event.type === "step/end" || event.type === "turn/end";
+    if (!entry && !boundary) return Promise.resolve();
+    // Boundaries are a coalesced control signal, not permitted text or capture quota.
+    if (!entry) {
+      if (!this.owners.has(id) && !this.queues.has(id)) return Promise.resolve();
+      const queue = this.queues.get(id) ?? { tail: Promise.resolve(), count: 0, control: false };
+      if (!queue.control) {
+        queue.control = true;
+        queue.tail = queue.tail.then(async () => {
+          queue.control = false;
+          if (!this.failures.has(id)) await this.reconcile(session, true);
+        }).catch(error => { this.failures.set(id, error); });
+      }
+      this.queues.set(id, queue); return queue.tail;
+    }
+    if (Buffer.byteLength(entry.text) > this.options.maxCaptureBytes) {
+      this.gap(session, "Contextual capture gap: byte quota"); return Promise.resolve();
+    }
     const queue = this.queues.get(id) ?? { tail: Promise.resolve(), count: 0 };
-    if (queue.count >= this.options.config.maxStagedEntries || Buffer.byteLength(JSON.stringify(event)) > this.options.maxCaptureBytes) {
-      this.failures.set(id, new Error("Contextual capture gap: staging quota"));
-      void this.owners.get(id)?.then(o => o.engine.stop());
-      return Promise.resolve();
+    if (queue.count >= this.options.config.maxStagedEntries) {
+      this.gap(session, "Contextual capture gap: staging quota"); return Promise.resolve();
     }
     queue.count++;
-    const copy = structuredClone(event);
     queue.tail = queue.tail.then(async () => {
-      if (this.failures.has(id)) return;
-      await this.capture(session, copy);
-      await this.reconcile(session, copy.type === "step/end" || copy.type === "turn/end");
+      if (!this.failures.has(id)) await this.captureProjected(session, entry);
     }).catch(error => { this.failures.set(id, error); }).finally(() => { queue.count--; });
     this.queues.set(id, queue); return queue.tail;
   }
@@ -172,6 +200,7 @@ export class ContextualDsh {
     const pending = this.owners.get(session.header.id);
     if (pending) {
       try { const owner = await pending; owner.engine.stop(); await owner.engine.settle(); await this.options.storage.close(session.header.id); }
+      catch (error) { this.failures.set(session.header.id, error); throw error; }
       finally { this.owners.delete(session.header.id); }
     }
   }
