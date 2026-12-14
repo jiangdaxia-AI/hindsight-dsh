@@ -59,21 +59,73 @@ components:
 This is the settings section the Hindsight plugin registers INSIDE dsh's own
 Settings dialog (`settings.section`, id `hindsight`). It is not a page and not
 a product of its own: it keeps the host's settings lifecycle and control primitives.
-All Hindsight views share the approved dark operational palette and typography of
-the Autorecall buffer preview; this styling is scoped to the Hindsight page and
-must not restyle General, Models, Plugins, or the host dialog globally.
+All five Hindsight views inherit DSH Appearance, typography, radii and control
+primitives. There is no independent dark theme, external font, mock page or
+standalone preview. The installed plugin in the existing Settings dialog is the
+visual integration target.
 
-## Autorecall v2 — интеграционный контракт
+## Native integration contract
 
-Вкладка «Автореколл» — визуальный референс тёмной операционной панели: мастер и политика слева, связанный инспектор W → I справа. Её палитра, типографика, навигация и ритм технических readout применяются ко всем вкладкам Hindsight через общую локальную оболочку. Геометрия двух колонок, демо и расширение диалога остаются только у Автореколла. Остальные разделы DSH сохраняют свои цвета и контролы. Это уточнение единого стиля заменяет прежнее исключение «только Автореколл»; функциональные контракты ниже не меняются. Референс — утверждённые `hindsight-design-v2/{index.html,DESIGN.md,reference.md}`: переносим ритм, плоскости и движение, не брендинг, изображения, имитацию статуса или автономный Save из макета.
-
-- **Токены.** Фон `#0B0B0D`, рама `#131317`, поверхность `#0F0F13`, поле `#1B1B21`, hover `#212127`, текст `#DADADB`, заголовки `#F2F2F4`, подсказки `#9A9AA0`, разделители `#FFFFFF1A`, границы контролов `#6A6A6B`. Акцент `#4E7DFF`, первичная кнопка `#3560E0` / `#FFFFFF`, выбор `#19213A` / `#DCE5FF`, фокус `#85A5FF`, предупреждение `#FBBF24` / `#221C12`, ошибка `#FCA5A5`, успех `#6EE7B7`, дорожка `#333845`. Один радиус 8 px (4/8/12/16 и пилюли). Inter → системный стек; 24 px заголовок, 17/15 px секции, 14 px тело, 12–13 px заметки, 11 px служебные метки, 16 px числовой ввод; JetBrains Mono → системный моно для W/I. Никаких внешних шрифтов. CJK-названия переносятся, не транслитерируются; сокращается только строка демонстрационной записи.
-- **Размер окна.** У хоста 0.2.3-alpha.2 панель `[data-shortcut-modal="settings"][role="dialog"]`, базовая ширина 824 px. От 1248 px окна расширяем только эту панель при наличии внутри смонтированной вкладки Автореколла (уникальный маркер + `:has()`), до 1476 px и в пределах отступов хоста. Вне вкладки расширение снимается декларативно. Контейнер Hindsight ≥960 px: 20 px зазор, инспектор 380–440 px справа, sticky в области прокрутки хоста с ограниченной высотой на низком экране. Уже — колонки складываются, «К буферу»/«К настройкам» переводят фокус без изменения URL. Если `:has()` или container queries не поддерживаются либо хост убирает свой маркер, остаётся читаемая стопка. Критичные действия и сегменты ≥44 px, вторичный сброс ≥24 px.
-- **16 полей.** Мастер отдельно, 3 источника, окно N (12, целое 1…1000) и длина I (2000, целое 18…100000 кодовых точек). 8 независимых групп radio `off | low | mid | high`: условия (первый контекст, обновление окна с X, новые записи с K), новые тексты (3), границы шага/хода (2). X (100, 1…100 с дробями), K (3, целое 1…1000) рядом со своими условиями. Одна легенда бюджетов; при коллизии применяется максимум, не сумма. Необязательные дополнительные настройки локального хоста остаются под тем же контроллером, в демо не участвуют.
-- **Форма.** `SettingsForm`, `Switch`, `SettingsValueField`, `FieldNote`, `Button` и контроллер остаются владельцами записи, ошибок, effective, происхождения, заводского сброса и Save/Discard. Нет optimistic-записи. В loading/read-only/saving — обычные блокировки хоста, в failed — текущий черновик и сообщение, в stale/unknown — неизвестное происхождение; переходы по вкладкам не сохраняют. Scope CSS ограничен маркером вкладки, кроме строго ограниченного изменения ширины её диалога.
-- **Демо — отдельно от конфигурации.** Выключенный мастер останавливает обычный демо-захват, не стирая уже показанное. Для выключенного мастера доступен отдельный явный переключатель «Включить только демо»: это временный симулированный мастер, не пишет ни настройки, ни черновик и не включает автореколл. Демо стартует на паузе; принимает только вымышленные записи с меткой `user_text`, `assistant_text`, `tool_title`. Источники и N/I читаются из видимых значений черновика и обычного fallback формы. При пустых источниках W/I пусты. Недопустимый N делает W/I неизвестными; недопустимый I оставляет W, но ставит показ на паузу. Не моделируем поиск, доставку, условия запуска или доступность бэкенда.
-- **W/I и движение.** W — последние N непустых разрешённых записей; хранится до 1000 на источник, отключённые источники фильтруются, но их история не стирается. I удаляет старейшие цельные блоки до лимита, оставшийся слишком длинный блок обрезается по Unicode code points с меткой, `\n` между блоками считается. Счётчики относятся ко всему W/I, видимые строки — максимум 5, плюс один декоративный кадр выхода. Интервал 1600 мс, вход снизу 200 мс `cubic-bezier(.22,1,.36,1)`, выход 130 мс, полоса 150 мс. «Шаг» ставит автопоказ на паузу, «Сброс» очищает только демо. Чтение W/I (мышь/фокус) и скрытая вкладка ставят таймер на паузу без догоняющих шагов; reduced motion запрещает автопоказ и убирает анимации, ручной шаг остаётся. Размонтирование чистит таймеры и подписки. Только ответы на явные действия — live region, не W/I.
-- **Проверка.** Тесты модели W/I ловят неверный порядок, границу и UTF-16 срез; рендер тестирует доступные имена, независимое staging, происхождение и отсутствие записи из демо. Chromium 1440/768/375: геометрия активной вкладки и остальных разделов, режимы demo/reset/reduced-motion, отсутствие горизонтального переполнения. Изолированный рендер не доказывает работу в спаренном живом окне, реальную мобильную доступность или INP p75 <200 мс; эти проверки не заявляются без наблюдения.
+- **Tokens and scope.** `--hd-*` aliases map one way to inherited `--dsw-*`
+  tokens; the plugin never redefines host aliases. This avoids cyclic variables
+  and follows both light and dark Appearance. Prose inherits the host font;
+  technical readouts use `--ds-font-family-code`. Radius aliases reference the
+  host scale. No fixed palette, color-scheme override, display font, shadow or
+  blur. `HINDSIGHT_CHROME_CSS` and `AUTORECALL_CSS` remain stable export names
+  for import compatibility, not a commitment to the former visual theme.
+- **Five views.** Overview → Recall → Retain → Tools → Connection. Overview
+  summarizes actual status and effective behavior. Recall contains automatic
+  recall policy and its read-only live input buffer. Retain groups write-back
+  and retention behavior. Tools groups explicit memory tools and their limits.
+  Connection groups endpoint, bank, service and diagnostic actions. Existing
+  controls, diagnostics, project libraries, provenance and advanced disclosures
+  must remain reachable; moving them is not deleting or resetting them.
+- **Compatibility.** Keep existing persisted values, legacy aliases, ownership
+  markers and fallback semantics. An unsupported legacy value stays visible and
+  preserved until deliberately changed; do not silently coerce it on navigation
+  or Save. These are local views of one controller, one draft, one Save/Discard
+  footer. Tab changes neither save nor discard edits.
+- **Layout.** Keep the responsive policy/readout geometry: one column by default,
+  two columns only when the plugin container reaches 960px; the side readout is
+  380–440px wide and may be sticky on wide screens. At narrow widths everything
+  wraps into reading order. At a 480px container the trigger label and segmented
+  budget may share a row. Labels, URLs, bank ids and live records wrap. The host
+  owns page scrolling; a wide readout may scroll within a bounded viewport.
+- **Only host exception.** At viewport widths ≥1248px, the existing settings
+  dialog marker plus `:has([data-hindsight-autorecall="true"])` may widen that
+  dialog to at most 1476px, bounded by 16px viewport margins. It stops applying
+  when the marked Recall content is unmounted. No other host/global selectors,
+  no hashed host class dependencies. Without container queries or `:has()`, the
+  default stacked layout remains usable.
+- **Native controls.** `SettingsForm`, `Switch`, `SettingsValueField`,
+  `FieldNote`, `Button` and the controller continue owning writing, errors,
+  effective values, origins, resets and Save/Discard. No custom footer palette
+  or switch appearance. Loading/read-only/saving retain host locks; failed saves
+  keep the draft. Unknown origins remain unknown. No optimistic writes.
+- **Recall policy.** Preserve master, three sources, N and I, eight independent
+  `off | low | mid | high` trigger budgets and their X/K thresholds; preserve
+  all additional existing policy controls. Budget collisions use the maximum,
+  not the sum. UI grouping must not rewrite valid or legacy stored values.
+- **Live input observer.** The side panel observes actual session input records
+  and W/I state. It is read-only: it does not search facts, generate simulated
+  memory hits, modify configuration or trigger recall. Do not equate observed
+  input with a successful backend search or injected memory. Show unavailable,
+  empty and error states honestly. Panel hooks are `.hd-live-head`,
+  `.hd-live-list`, `.hd-live-entry`, `.hd-live-meta`, `.hd-live-text`,
+  `.hd-live-status`, `.hd-live-actions`; use `.hd-live-panel` or `.hd-preview`
+  alongside `.hd-policy` inside `.hd-layout`.
+- **Accessibility.** Preserve visible keyboard focus, native accessible names,
+  text errors, Unicode wrapping, 44px main touch targets and at least 24px
+  secondary targets. Switch hit areas may extend without repainting the host
+  control. Records are readable without hover-only truncation. No automatic
+  announcements for every streaming record. Reduced motion disables optional
+  record transitions; no new animation is required for live updates.
+- **Verification.** Focused source tests check one-way aliases, absence of forced
+  palette/font/footer styling, scope and responsive safeguards. Integration must
+  still verify the installed plugin in the existing GUI at desktop and narrow
+  widths, light/dark Appearance, tab preservation and live observer states.
+  Source tests alone do not prove contrast, actual viewport geometry, live data
+  delivery or accessibility in the paired browser; never claim those unobserved.
 
 ## Overview
 
@@ -84,12 +136,10 @@ memory, and changing one or two behaviours.
 
 Three adjectives the surface must read as: **quiet, exact, trustworthy**.
 
-Taste direction: the approved Autorecall operational chrome, shared across the
-Hindsight page. Keep host control primitives and settings semantics inside the
-scoped dark palette above; no illustrations or unrelated card grid. The historical
-host-native palette below documents the baseline, not a second visual theme. The one place the section raises its voice is the status summary —
-because "is memory actually working, and against what?" is the question that
-brought the user here.
+Taste direction: native DSH settings, quiet text and dividers. Keep the host
+control primitives, font, radius and Appearance tokens throughout. The status
+summary answers “is memory actually working, and against what?” without turning
+this section into a separate branded application.
 
 ## Signature Element
 
@@ -101,29 +151,27 @@ up yet" card, which described a local daemon that this deployment does not use.
 
 ## Colors
 
-Historical host-native baseline (measured on 2026-12-02). The shared Hindsight
-chrome now overrides these aliases only inside its page with the approved dark
-palette in the integration contract above, including when host Appearance is light.
-Outside Hindsight, the host Appearance setting and tokens remain unchanged:
+The host supplies all values, including light/dark variants. These are live
+references, not a fixed palette to copy or override:
 
-| role | token | dark value |
-|---|---|---|
-| body text | `--dsw-alias-label-primary` | `#f9fafb` |
-| secondary | `--dsw-alias-label-secondary` | `#cfd3d6` |
-| hints / labels | `--dsw-alias-label-tertiary` | `#adb2b8` |
-| page ground | `--dsw-alias-bg-base` | `#151517` |
-| section fill | `--dsw-alias-settings-card-fill` | `#2c2c2e` |
-| section stroke | `--dsw-alias-settings-card-stroke` | `#fff3` |
-| divider | `--dsw-alias-border-l2` | `#ffffff1f` |
-| hover | `--dsw-alias-interactive-bg-hover` | `#ffffff14` |
-| success | `--dsw-alias-state-success-primary` | `#22c55e` |
-| danger | `--dsw-alias-state-error-primary` | `#f25a5a` |
-| warning | `--dsw-alias-state-warn-primary` | `#f59e0b` |
+| role | token |
+|---|---|
+| body text | `--dsw-alias-label-primary` |
+| secondary | `--dsw-alias-label-secondary` |
+| hints / labels | `--dsw-alias-label-tertiary` |
+| page ground | `--dsw-alias-bg-base` |
+| section fill | `--dsw-alias-settings-card-fill` |
+| section stroke | `--dsw-alias-settings-card-stroke` |
+| divider | `--dsw-alias-border-l2` |
+| hover / selection | `--dsw-alias-interactive-bg-hover` |
+| success | `--dsw-alias-state-success-primary` |
+| danger | `--dsw-alias-state-error-primary` |
+| warning | `--dsw-alias-state-warn-primary` |
 
 Proportion discipline 90/10: the section is text and dividers; colour appears
-only in state dots and the primary button. Contrast: body text on both
-surfaces is AA or better by the host's own pairing; no new colour pair is
-introduced, so no new contrast claim is made beyond the host's.
+primarily in status and actions. Use inherited host pairings rather than a new
+palette. Contrast must be checked in the actual active Appearance; token reuse
+alone is not evidence that every nested surface pairing meets AA.
 
 Light theme: same token names, values supplied by the host's light appearance.
 Not re-measured here — recorded as `not_observed` until captured.
@@ -139,31 +187,18 @@ height 1.6 and `overflow-wrap: anywhere` on ids and URLs.
 
 ## Layout
 
-Base unit 4px. One column, capped at 720px, sections stacked with 12px gaps.
-Inside a section: rows of 12px vertical padding, label left, control right, hint
-under the label at 12px. One breakpoint, 640px (`@media (max-width:640px)`),
-stacking the switch/select rows (control under its label) and giving the switch
-a 44px touch target; at 768 and 1440 the rows stay two-column. 375px therefore
-uses the same stacking rule the host's own form rows do.
-The settings dialog owns scroll; this section never creates its own scroll
-area.
+Base unit 4px. Ordinary sections are stacked with 12px gaps. Recall can use
+the container-responsive policy/readout columns described above; no other view
+needs a card grid. Field labels and hints retain the host's metrics. On narrow
+screens control rows can wrap and readouts stack without horizontal scrolling.
 
-Reading order is grouped into four local views over one settings form:
-Overview → Memory → Connection → Diagnostics. Overview opens by default and
-keeps the status summary, the effective behaviour summary and the project
-libraries together, answering "is it working, on what, with which behaviours"
-without scrolling through editable connection controls. Memory contains the
-automatic and explicit recall controls; Connection contains the endpoint,
-bank and local-service controls; Diagnostics contains the reachability probe
-and the technical effective snapshot. Advanced controls and technical details
-remain collapsed disclosures (`<details>`) within their relevant view.
-
-The view index uses host `Button` controls. Selecting a view changes only the
-visible group, never the controller, draft, confirmation, ownership or Save
-contract: all four views share one Save/Discard footer and unsaved edits survive
-view changes. This grouping reduces the default reading load of the long form;
-it does not change the typography, focus treatment, breakpoint, status markers,
-confirmation behaviour or accessibility requirements below.
+Reading order is Overview → Recall → Retain → Tools → Connection. The view index
+uses host `Button` controls. Selecting a view changes only visible groups, never
+the controller, draft, confirmation, ownership or Save contract: all five views
+share one Save/Discard footer and unsaved edits survive view changes. Existing
+technical and advanced controls remain available in the relevant view, including
+legacy compatibility values. No existing control is removed merely to simplify
+the default reading load.
 
 ## Elevation & Depth
 
@@ -260,10 +295,10 @@ alone; every destructive action is confirmed and visually separated.
 
 ## Motion & Interaction
 
-No entrance animations. Two transitions only: the dirty bar's appearance and
-the switch knob, both 120ms `ease-out`. `prefers-reduced-motion: reduce` removes
-both (instant state change). Nothing animates on data arrival; a re-render is
-the feedback.
+Host controls retain their native motion. Optional existing record transitions
+are scoped to Recall and disabled by `prefers-reduced-motion: reduce`; live data
+updates do not require animation or automatic announcements. A re-render is
+sufficient feedback.
 
 ## Do's and Don'ts
 

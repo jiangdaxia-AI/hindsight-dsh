@@ -132,6 +132,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
     ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    disabledTools: [],
     available: true,
     writable: true,
     dirty: false,
@@ -200,7 +201,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
   };
 }
 
-function page(state: CardState, view: "overview" | "memory" | "autorecall" | "connection" | "diagnostics" = "overview") {
+function page(state: CardState, view: "overview" | "recall" | "retain" | "tools" | "connection" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
@@ -255,9 +256,11 @@ describe("every field names its factory default", () => {
     // views that own them; the note itself is the same component everywhere.
     const state = cardState({ serverMode: "daemon" });
     const overview = page(state);
-    const memory = page(state, "memory");
+    const memory = page(state, "recall");
     const connection = page(state, "connection");
-    const seen = [...overview.seen, ...memory.seen, ...connection.seen];
+    const retain = page(state, "retain");
+    const tools = page(state, "tools");
+    const seen = [...overview.seen, ...memory.seen, ...retain.seen, ...tools.seen, ...connection.seen];
     // `apiUrl` is a self-hosted/cloud field only; it is covered in the state test below.
     const names = [
       ...VALUE_FIELDS.filter((name) => name !== "apiUrl"),
@@ -280,7 +283,7 @@ describe("every field names its factory default", () => {
 
   it("every field state renders its chip, default and in-force line", () => {
     const noteOf = (state: CardState, name: string): Record<string, unknown> | undefined => {
-      for (const view of ["overview", "memory", "connection", "diagnostics"] as const) {
+      for (const view of ["overview", "recall", "retain", "tools", "connection"] as const) {
         const found = note(page(state, view).seen, name);
         if (found !== undefined) return found;
       }
@@ -295,7 +298,7 @@ describe("every field names its factory default", () => {
     // Inherited: the host's manifest says the page supplies nothing for it.
     const inherited = cardState({ effective: { ...IN_FORCE, pageFields: [] } });
     expect(noteOf(inherited, "injectTimeoutMs")?.["data-origin"]).toBe("inherited");
-    expect(page(inherited, "memory").html).toContain("40000 ms");
+    expect(page(inherited, "recall").html).toContain("40000 ms");
 
     // Page: the user typed a value.
     const typed = page(
@@ -309,16 +312,16 @@ describe("every field names its factory default", () => {
     expect(note(typed.seen, "apiUrl")?.["data-origin"]).toBe("page");
 
     // Page default: reset, not yet saved.
-    const reset = page(cardState({ factoryResets: ["injectTimeoutMs"], injectTimeoutMs: { text: "7000", overridden: true, invalid: false } }), "memory");
+    const reset = page(cardState({ factoryResets: ["injectTimeoutMs"], injectTimeoutMs: { text: "7000", overridden: true, invalid: false } }), "recall");
     expect(note(reset.seen, "injectTimeoutMs")?.["data-origin"]).toBe("page-default");
 
     // Unknown: the payload did not carry the key.
-    const unknown = page(cardState({ unknownEffective: ["injectTimeoutMs"] }), "memory");
+    const unknown = page(cardState({ unknownEffective: ["injectTimeoutMs"] }), "recall");
     expect(note(unknown.seen, "injectTimeoutMs")?.["data-origin"]).toBe("unknown");
     expect(unknown.html).toContain("unknownValue");
 
     // Resolved without per-key provenance: a value is there, but naming a layer would be a guess.
-    const resolved = page(cardState({ effective: { ...IN_FORCE } }), "memory");
+    const resolved = page(cardState({ effective: { ...IN_FORCE } }), "recall");
     expect(note(resolved.seen, "injectTimeoutMs")?.["data-origin"]).toBe("resolved");
     expect(resolved.html).toContain("sourceUnspecified");
   });
@@ -331,7 +334,7 @@ describe("a factory reset is disclosed", () => {
         factoryResets: ["injectTimeoutMs"],
         injectTimeoutMs: { text: "7000", overridden: true, invalid: false },
       }),
-      "memory"
+      "recall"
     );
     const field = seen.find((element) => element.props["data-field"] === "injectTimeoutMs");
     // The label carries the target, so the click is not a guess.
@@ -356,7 +359,7 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("unreadable recall knobs show the existing unknown chip without raw locale keys", () => {
-    const { html } = page(cardState({ unknownEffective: ["recallToolBudget", "recallToolMaxTokens"] }), "diagnostics");
+    const { html } = page(cardState({ unknownEffective: ["recallToolBudget", "recallToolMaxTokens"] }), "connection");
     expect(html).toMatch(/data-effective-field="recallToolBudget"[^>]*>.*?unknownValue/);
     expect(html).toMatch(/data-effective-field="recallToolMaxTokens"[^>]*>.*?unknownValue/);
     expect(html).not.toContain("recallTypes.unknown");
@@ -364,7 +367,7 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("an absent key is shown as unknown, not as zero", () => {
-    const { html } = page(cardState({ unknownEffective: ["injectTimeoutMs", "retainSessions"] }), "memory");
+    const { html } = page(cardState({ unknownEffective: ["injectTimeoutMs", "retainSessions"] }), "recall");
     expect(html).toContain("unknownValue");
     // "7000 ms" contains "0 ms"; what must not appear is the invented ZERO.
     expect(html).not.toContain("In force: 0 ms");
@@ -372,7 +375,7 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("offers a reset for switches and selects, and marks a reset one", () => {
-    const { seen } = page(cardState({ factoryResets: ["retainSessions"] }), "memory");
+    const { seen } = page(cardState({ factoryResets: ["retainSessions"] }), "retain");
     const reset = seen.find((element) => String(element.props["aria-label"] ?? "").startsWith("resetToFactory: retainSessions"));
     expect(reset).toBeDefined();
     (reset?.props.onClick as () => void)();
@@ -434,7 +437,7 @@ describe("status, save feedback and accessibility", () => {
   it("confirms a save where the user pressed Save", () => {
     const saved = page(cardState({ savedAt: 1, saveNote: "saved" }));
     const feedback = saved.html.indexOf("data-save-feedback");
-    expect(feedback).toBeGreaterThan(saved.html.indexOf("diagnostics"));
+    expect(feedback).toBeGreaterThan(saved.html.indexOf("data-hindsight-nav"));
     expect(saved.html).toContain("savedNote");
     // No save, no confirmation: an untouched page says nothing at all.
     expect(page(cardState()).html).not.toContain("data-save-note");
@@ -454,7 +457,7 @@ describe("status, save feedback and accessibility", () => {
   });
 
   it("every switch and select is described by its hint", () => {
-    const seen = [...page(cardState(), "memory").seen, ...page(cardState(), "connection").seen];
+    const seen = ["overview", "recall", "retain", "tools", "connection"].flatMap(view => page(cardState(), view as "overview" | "recall" | "retain" | "tools" | "connection").seen);
     const described = seen.filter(
       (element) =>
         (element.props["data-switch"] !== undefined && typeof element.type === "string") ||

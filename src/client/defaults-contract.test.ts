@@ -93,6 +93,8 @@ describe("every key resolves factory, effective and page state consistently", ()
     const payload = {
       ok: true as const,
       ...effectiveConfigOf(resolved as never, "file"),
+      // Host-only tool preferences are supplied separately from the memory runtime projection.
+      disabledTools: [],
     };
     const parsed = parseEffectiveConfig(payload);
     expect(parsed).toBeDefined();
@@ -109,8 +111,10 @@ describe("every key resolves factory, effective and page state consistently", ()
     // "0 ms" / "off" — those are different facts (G-21).
     const parsed = parseEffectiveConfig({ ok: true, serverMode: "daemon", apiPort: 9077 });
     expect(parsed?.missing).toEqual(
-      expect.arrayContaining(["injectTimeoutMs", "autoInject", "retainSessions", "bankId", "apiUrl"])
+      expect.arrayContaining(["injectTimeoutMs", "autoInject", "retainSessions", "bankId", "apiUrl", "disabledTools"])
     );
+    // An older host has not stated a tool preference; absence must not claim all tools enabled.
+    expect(parsed?.disabledTools).toBeUndefined();
     const full = parseEffectiveConfig({
       ok: true,
       serverMode: "daemon",
@@ -143,8 +147,10 @@ describe("every key resolves factory, effective and page state consistently", ()
       rehydrateMode: "handle",
       logLevel: "info",
       enabled: true,
+      disabledTools: [],
     });
     expect(full?.missing).toEqual([]);
+    expect(full?.disabledTools).toEqual([]);
   });
 
   it("names the bounds the page validates against, next to the schema's own", () => {

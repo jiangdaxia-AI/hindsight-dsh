@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DICTIONARIES } from "./locales";
+import { HINDSIGHT_TOOL_IDS } from "../tool-settings";
 import {
   AUTO_INJECT_MODES,
   RECALL_BUDGETS,
@@ -53,7 +54,8 @@ function dynamicKeys(): string[] {
   for (const reason of ["ok", "uv-missing", "model-missing", "unhealthy", "not-daemon", "error"]) {
     keys.push(`setupReason.${reason}`);
   }
-  for (const view of ["overview", "memory", "autorecall", "connection", "diagnostics"]) keys.push(`view.${view}`);
+  for (const view of ["overview", "recall", "retain", "tools", "connection"]) keys.push(`view.${view}`);
+  for (const id of HINDSIGHT_TOOL_IDS) keys.push(`tool.${id}`);
   return keys;
 }
 

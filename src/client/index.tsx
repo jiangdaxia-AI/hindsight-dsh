@@ -10,11 +10,13 @@
  * both of which the browser kernel already serves: the bundle keeps those as `require` calls and the
  * module loader answers them.
  */
+import { useMemo } from "react";
 import type { SettingsScope } from "@deepseek-ai/dsh-client-ui-primitives";
 import { NAMESPACE } from "../fields";
 import { HindsightCardController, type CardContext } from "./controller";
-import { HindsightSection } from "./HindsightSection";
+import { HindsightSection, type SectionProps } from "./HindsightSection";
 import { DICTIONARIES, NS } from "./locales";
+import { createCurrentSessionHook, type SessionRows } from "./live-context";
 
 /** Services this plugin needs. `slots` renders it, `locale` gives it `t`, `configForms` its writes. */
 export const inject = ["slots", "locale", "configForms"];
@@ -42,6 +44,16 @@ interface ClientContext {
  *
  * @param ctx - the browser plugin context.
  */
+export function ConnectedHindsightSection(props: SectionProps & {
+  useSessions?: <T>(selector: (snapshot: SessionRows) => T) => T;
+}) {
+  // Standard hooks are component props; root slot inject() receives no arguments.
+  const useCurrentHindsightSessionId = useMemo(() => props.useSessions
+    ? createCurrentSessionHook(props.useSessions)
+    : () => undefined, [props.useSessions]);
+  return <HindsightSection {...props} useCurrentHindsightSessionId={useCurrentHindsightSessionId} />;
+}
+
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS);
   ctx.effect(() => ctx.locale.register(NS, DICTIONARIES as unknown as Record<string, unknown>), "hindsight: dictionaries");
@@ -89,7 +101,7 @@ export function apply(ctx: ClientContext): void {
               locale: NS,
               inject: () => card.inject(),
             },
-            HindsightSection
+            ConnectedHindsightSection
           )
         )
       ),

@@ -1,3 +1,4 @@
+import { HINDSIGHT_TOOL_IDS, normalizeDisabledTools } from "./tool-settings";
 import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SWITCHES, AUTORECALL_TRIGGERS, AUTORECALL_DEPTHS, autorecallOf } from "./autorecall-fields";
 /**
  * The host half's configuration surface: one Schemastery schema, and the projection of its values
@@ -60,6 +61,8 @@ const Config = z.object({
     .description(
       "The setting keys this page has saved, as JSON. The page is authoritative for exactly these fields; every other field stays the shared config file's. Written by the page, not a user preference."
     ),
+  disabledTools: z.array(enumOf(HINDSIGHT_TOOL_IDS)).default([]).volatile()
+    .description("Individual Hindsight tool ids to hide from the agent. Empty enables every tool; this does not run tools or change automatic recall."),
   enabled: z
     .boolean()
     .default(DEFAULT_SETTINGS.enabled)
@@ -257,6 +260,8 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   for (const key of AUTORECALL_KEYS) if (owned.has(key) && value[key] !== undefined) (raw as Record<string, unknown>)[key] = contextual[key];
   // Presence, not truthiness: `false` and `0` are real choices, and `enabled: false` has to be able
   // to turn memory off.
+  // New fields are never implicitly owned by legacy whole-page adoption.
+  if (owned.has("disabledTools") && value.disabledTools !== undefined) raw.disabledTools = normalizeDisabledTools(value.disabledTools);
   if (supplies("enabled") && value.enabled !== undefined) raw.disabled = value.enabled === false;
   if (supplies("serverMode") && value.serverMode !== undefined) raw.serverMode = value.serverMode;
   if (supplies("apiPort") && value.apiPort !== undefined) raw.apiPort = value.apiPort;

@@ -1,3 +1,4 @@
+import { normalizeDisabledTools, HINDSIGHT_TOOL_IDS, type HindsightToolId } from "./tool-settings";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * The wire between the settings page and the values memory is ACTUALLY using.
@@ -45,6 +46,8 @@ export interface EffectiveConfig extends AutorecallSettings {
   serverMode: string;
   /** Master switch: false means memory is off for this process (`disabled` in the runtime config). */
   enabled: boolean;
+  /** dsh profile-owned advertised-tool preference; absent on older hosts (unknown). */
+  disabledTools?: HindsightToolId[];
   /** Non-empty in self-hosted/cloud mode: the server a session would talk to. */
   apiUrl: string;
   /**
@@ -128,6 +131,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
       : undefined;
   const bool = (key: string): boolean => raw[key] === true;
   const known = (key: string): boolean => raw[key] !== undefined && raw[key] !== null;
+  const toolsKnown = Array.isArray(raw.disabledTools) && raw.disabledTools.every(id => typeof id === "string" && (HINDSIGHT_TOOL_IDS as readonly string[]).includes(id));
   const missing = [
     "serverMode",
     "enabled",
@@ -151,7 +155,8 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   return {
     ok: true,
     ...(targetFallback && { targetFallback }),
-    missing: [...new Set([...missing, ...(Array.isArray(raw.missing)
+    ...(toolsKnown ? { disabledTools: normalizeDisabledTools(raw.disabledTools) } : {}),
+    missing: [...new Set([...missing, ...(!toolsKnown ? ["disabledTools"] : []), ...(Array.isArray(raw.missing)
       ? raw.missing.filter((key): key is string => typeof key === "string") : [])])],
     ...(typeof raw.apiUrlExplicit === "boolean" ? { apiUrlExplicit: raw.apiUrlExplicit } : {}),
     ...(Array.isArray(raw.pageFields) && { pageFields: raw.pageFields.filter((key): key is string => typeof key === "string") }),

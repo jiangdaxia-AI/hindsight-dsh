@@ -65,6 +65,8 @@ export interface RawConfig extends Partial<AutorecallSettings> {
   apiUrl?: string; // Hindsight API base URL (default https://api.hindsight.vectorize.io — Cloud; set to http://localhost:8888 for a local server)
   apiToken?: string;
   apiHeaders?: Record<string, string>;
+  /** dsh host tool visibility preference; not a memory/automatic-recall switch. */
+  disabledTools?: string[];
   writeTools?: boolean;
   injectQueryMaxChars?: number;
   autoInjectEveryTurns?: number;

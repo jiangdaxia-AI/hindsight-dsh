@@ -1,3 +1,4 @@
+import { CONTEXT_WINDOW_ROUTE, handleContextWindowRequest } from "./contextual-inspector";
 import { ContextualStorage, type ContextualDomainFacility } from "./contextual-storage";
 import { ContextualDsh, contextualCompositionFromServices, contextualToolSummary, type ContextualOptions } from "./contextual-dsh";
 import type { DshContextualMode } from "../vendor/coding-agents/src/dsh";
@@ -240,6 +241,7 @@ interface HostContext {
  */
 interface ConnectionScope {
   connection?: {
+    admit?(request: { headers: Headers; signal?: AbortSignal; method?: string; url?: string }): { peer: { principal: { kind: string } } } | { rejection: number };
     fetch?: {
       register(route: {
         path: string;
@@ -834,6 +836,7 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
         (resolved ??= resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config))));
       return {
         adopted: () => readSettings(config).adopted === true,
+        toolPreferences: () => toRuntimeConfig(readSettings(config)).disabledTools ?? [],
         cfg: () => memory().cfg,
         scope: () => ({ bankId: memory().bankId, directory: process.cwd() }),
         targetFallback: () => {
@@ -946,6 +949,27 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
     let shuttingDown = false;
     let serviceLifecycle: Promise<void> = Promise.resolve();
     const adapters = new Map<string, { adapter: ContextualDsh; tail: Promise<void>; session: Parameters<ContextualDsh["close"]>[0] }>();
+    // A session-content route must not inherit the config route's unscoped assumption.
+    // Re-admit against the standard connection fence and allow only the owner principal;
+    // unknown/future scoped principals fail closed rather than leaking arbitrary sessions.
+    ctx.inject?.(["connection"], child => {
+      const scope = (child ?? ctx) as ConnectionScope;
+      const connection = scope.connection;
+      if (!connection?.fetch?.register) return;
+      scope.effect?.(() => {
+        connection.fetch!.register({
+          path: CONTEXT_WINDOW_ROUTE, methods: ["GET"], requestBody: "buffered",
+          fetch: request => handleContextWindowRequest(request, {
+            authorize: request => {
+              const admission = connection.admit?.({ headers: request.headers, signal: request.signal, method: request.method, url: request.url });
+              return !!admission && "peer" in admission && admission.peer.principal.kind === "owner";
+            },
+            available: () => !shuttingDown && !!services && !!storage,
+            snapshot: id => adapters.get(id)?.adapter.inspect(id) ?? Promise.resolve(undefined),
+          }),
+        });
+      }, "hindsight: live context observer");
+    });
     const suspendContextual = async () => {
       for (const owner of adapters.values()) { owner.tail = owner.tail.then(() => owner.adapter.suspend(true)); await owner.tail; }
     };

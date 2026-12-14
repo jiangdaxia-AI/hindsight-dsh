@@ -189,8 +189,9 @@ interface DshContext {
 }
 
 interface DshToolContext {
+  effect?(callback: () => (() => void) | void): (() => void) | void;
   tools: {
-    register(definition: unknown): void;
+    register(definition: unknown): (() => void) | void;
     /** Registry introspection; used only to log what the host ended up exposing. */
     schemas?(): { name: string }[];
   };
@@ -289,6 +290,7 @@ let configGeneration = 0;
  * in place, so a snapshot captured once at load would answer with the value from before the edit.
  */
 let runtimeOverrides: (() => RawConfig | undefined) | undefined;
+const toolConfigListeners = new Set<() => void>();
 
 /**
  * Install (or clear) the host-owned configuration layer, dropping every cached workspace so the next
@@ -319,6 +321,7 @@ export function ownRuntimeConfigSource(source: (() => RawConfig | undefined) | u
 }
 export function setRuntimeConfigSource(source: (() => RawConfig | undefined) | undefined): void {
   runtimeOverrides = source;
+  for (const refresh of toolConfigListeners) refresh();
   configGeneration += 1;
   for (const workspace of workspaces.values()) { workspace?.core.stopReplay(); void workspace?.core.flush(); }
   workspaces.clear();
@@ -1088,14 +1091,15 @@ export function compactionToolDefinitions(): DshLocalTool[] {
  * every agent — including the Web surface's per-session agent presets. Each call resolves the bank
  * from the CALLING agent's workspace, because one process serves many repositories.
  */
-function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
+export function registerTools(toolCtx: DshToolContext, fallbackRoot: string): () => void {
   // No workspace resolution at registration: launch cwd must not select/create/seed a bank.
   void fallbackRoot;
   // Registration is descriptive only: a disabled launch cwd must not hide tools from enabled
   // workspaces served later. The inert client is never sent a request; execute binds the caller.
   const registrationSpecs = buildKnowledgeTools(new HindsightClient({ apiUrl: "http://127.0.0.1:9077", bank: "registration-only" }), "registration-only");
+  const definitions: { name: string; [key: string]: unknown }[] = [];
   for (const definition of compactionToolDefinitions()) {
-    toolCtx.tools.register({
+    definitions.push({
       name: definition.name,
       description: definition.description,
       parameters: definition.parameters,
@@ -1120,7 +1124,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
     });
   }
   for (const spec of registrationSpecs) {
-    toolCtx.tools.register({
+    definitions.push({
       name: spec.name,
       description: spec.description,
       parameters: toDshParameters(spec),
@@ -1138,6 +1142,20 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
       },
     });
   }
+  // Exact registry disposers remove schemas as well as executors. No per-call throw-only gate.
+  const active = new Map<string, (() => void) | void>();
+  const refresh = () => {
+    const disabled = new Set(runtimeOverrides?.()?.disabledTools ?? []);
+    for (const definition of definitions) {
+      if (disabled.has(definition.name)) {
+        if (active.has(definition.name)) { active.get(definition.name)?.(); active.delete(definition.name); }
+      } else if (!active.has(definition.name)) {
+        active.set(definition.name, toolCtx.tools.register(definition));
+      }
+    }
+  };
+  refresh();
+  toolConfigListeners.add(refresh);
   // Log what the HOST sees, not just what we handed it: a tool that registers cleanly but never
   // reaches a model is the failure mode worth catching, and this is the one line that shows it.
   const exposed = toolCtx.tools.schemas?.() ?? [];
@@ -1146,6 +1164,11 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
     hostCatalog: exposed.length,
     hindsight: exposed.filter((schema) => schema.name?.startsWith("hindsight_")).length,
   });
+  return () => {
+    toolConfigListeners.delete(refresh);
+    for (const dispose of active.values()) dispose?.();
+    active.clear();
+  };
 }
 
 /** The tool specs for one workspace, built once (each closes over that bank's client and root). */
@@ -1301,7 +1324,9 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   // The tools registry is optional: a composition without it (a bare headless assembly) still gets
   // recall, injection and write-back.
   ctx.inject(["tools"], (toolCtx) => {
-    registerTools(toolCtx, process.cwd());
+    // The injected child owns registrations; tie refresh subscriptions to that same lifetime.
+    if (toolCtx.effect) toolCtx.effect(() => registerTools(toolCtx, process.cwd()));
+    else ctx.effect(() => registerTools(toolCtx, process.cwd()));
   });
   ctx.inject(["sessionPersistence"], (child) => {
     const scoped = child as unknown as { sessionPersistence?: DshSessionPersistence; on?(event: string, callback: () => void): void };

@@ -1,3 +1,4 @@
+import { normalizeDisabledTools, sameDisabledTools, type HindsightToolId } from "../tool-settings";
 import { AUTORECALL_KEYS, AUTORECALL_SWITCHES, AUTORECALL_NUMBERS, AUTORECALL_TRIGGERS, AUTORECALL_DEFAULTS, type AutorecallSettings } from "../autorecall-fields";
 /**
  * The settings page's state machine, with no React in it.
@@ -137,6 +138,7 @@ export interface CardState extends FormShell, Omit<AutorecallSettings, "contextu
 
   rehydrateMode: string;
   logLevel: string;
+  disabledTools: HindsightToolId[];
   enabled: boolean;
   enabledInForce: boolean;
   enabledStagedOff: boolean;
@@ -257,6 +259,7 @@ const STAGED_FIELDS = [
   "logLevel",
   "llmChoice",
   "enabled",
+  "disabledTools",
   "autoInjectEveryTurn",
   "retainSessions",
   "compactionAware",
@@ -595,7 +598,7 @@ export class HindsightCardController {
    */
   stage(field: string, value: unknown): void {
     if (!(STAGED_FIELDS as readonly string[]).includes(field)) return;
-    this.staged.set(field, value);
+    this.staged.set(field, field === "disabledTools" ? normalizeDisabledTools(value) : value);
     this.factoryResets.delete(field);
     this.failed = false;
     this.savedAt = undefined;
@@ -1180,7 +1183,7 @@ export class HindsightCardController {
       // names are filtered defensively in case an older draft carried one.
       if (field === "bankIdConfirmed" || field === "apiUrlConfirmed") continue;
       // A control put back on the value in force plans no write (G-15).
-      if (value === this.inForce(field) && !this.effectiveConfig?.missing?.includes(field)) continue;
+      if ((field === "disabledTools" ? sameDisabledTools(value, this.inForce(field)) : value === this.inForce(field)) && !this.effectiveConfig?.missing?.includes(field)) continue;
       user.push({ op: "set", path: [field], value });
     }
     user.push(...this.formFieldOps());
@@ -1396,6 +1399,8 @@ export class HindsightCardController {
     const staged: Array<[string, DraftScalar]> = [];
     for (const [field, value] of this.staged) {
       if (!DRAFT_POLICY.stagedFields.has(field)) continue;
+      // Draft storage remains scalar-only: this one typed array uses a JSON string envelope.
+      if (field === "disabledTools") { staged.push([field, JSON.stringify(normalizeDisabledTools(value))]); continue; }
       if (typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) {
         staged.push([field, value]);
       }
@@ -1449,7 +1454,11 @@ export class HindsightCardController {
       clearDraft();
       return;
     }
-    for (const [field, value] of draft.staged) this.staged.set(field, value);
+    for (const [field, value] of draft.staged) {
+      if (field === "disabledTools") {
+        try { this.staged.set(field, normalizeDisabledTools(JSON.parse(String(value)))); } catch { /* malformed draft is not a choice */ }
+      } else this.staged.set(field, value);
+    }
     const actions = this.form.actions();
     for (const [field, text] of draft.edits) {
       actions.edit(field, text);
@@ -1527,6 +1536,7 @@ export class HindsightCardController {
    */
   private pageOwns(field: string): boolean {
     const value = this.scope.getSnapshot().value;
+    if (field === "disabledTools") return parseOwnedFields(value?.ownedFields).has("disabledTools");
     if ((AUTORECALL_KEYS as readonly string[]).includes(field)) {
       return parseOwnedFields(value?.ownedFields).has(field as (typeof AUTORECALL_KEYS)[number]);
     }
@@ -1572,7 +1582,7 @@ export class HindsightCardController {
     const boolean = (field: string): boolean => this.effective(field) === true;
     // Compared with the value IN FORCE, not with the document: a select moved back to what memory
     // already uses is not a pending change (G-15).
-    const stagedDirty = [...this.staged].some(([field, value]) => value !== this.inForce(field));
+    const stagedDirty = [...this.staged].some(([field, value]) => field === "disabledTools" ? !sameDisabledTools(value, this.inForce(field)) : value !== this.inForce(field));
     return {
       available: shell.available,
       writable: shell.writable,
@@ -1597,6 +1607,7 @@ export class HindsightCardController {
       contextualRenewalPercent: this.form.field("contextualRenewalPercent"), contextualNewEntries: this.form.field("contextualNewEntries"),
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
+      disabledTools: normalizeDisabledTools(this.effective("disabledTools")),
       enabled: boolean("enabled"),
       enabledInForce: this.inForce("enabled") === true,
       enabledStagedOff: this.staged.get("enabled") === false,
