@@ -51,8 +51,11 @@ function contains(events: readonly ContextualEvent[], id: string, text?: string)
 export class ContextualDsh {
   private owners = new Map<string, Promise<{ engine: ContextualRecall; session: ContextualSession }>>();
   private closed = new WeakSet<ContextualSession>();
+  private closingSessions = new WeakSet<ContextualSession>();
   private busy = new Set<string>();
   private suspended = false;
+  private disposing = false;
+  private reconciliations = new Map<string, Set<Promise<void>>>();
   private queues = new Map<string, { tail: Promise<void>; count: number; control?: boolean }>();
   /** Project only permitted prose before admitting any storage owner or staging work. */
   private project(event: ContextualEvent) {
@@ -87,10 +90,16 @@ export class ContextualDsh {
     if (!pending) {
       pending = (async () => {
         const journal = await this.options.storage.open(id, this.options.sessionBytes);
-        const engine = new ContextualRecall(journal, this.options.config, this.options.transport);
-        engine.suspend(this.suspended);
-        if (this.closed.has(session)) { engine.stop(); await this.options.storage.close(id); throw new Error("Contextual generation disposed"); }
-        return { engine, session };
+        try {
+          const engine = new ContextualRecall(journal, this.options.config, this.options.transport);
+          engine.suspend(this.suspended || this.closingSessions.has(session));
+          if (this.closed.has(session)) { engine.stop(); throw new Error("Contextual generation disposed"); }
+          return { engine, session };
+        } catch (error) {
+          try { await this.options.storage.close(id); }
+          catch (closeError) { throw new AggregateError([error, closeError], "Contextual owner initialization and disposal failed"); }
+          throw error;
+        }
       })();
       this.owners.set(id, pending);
     }
@@ -122,9 +131,22 @@ export class ContextualDsh {
     for (const owner of this.owners.values()) (await owner).engine.configure(config, transport);
   }
   async closeAll(): Promise<void> {
-    for (const owner of [...this.owners.values()]) await this.close((await owner).session);
+    this.disposing = true;
+    this.suspended = true;
+    await Promise.allSettled([...this.owners.values()].map(async pending => (await pending).engine.suspend(true)));
+    const queued = await Promise.allSettled([...this.queues.values()].map(queue => queue.tail));
+    const results = await Promise.allSettled([...this.owners.keys()].map(id => this.closeId(id)));
+    const errors = [...queued, ...results].flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (errors.length) throw new AggregateError(errors, "Contextual owners disposal failed");
   }
-  private async reconcile(session: ContextualSession, closedAttempt: boolean) {
+  private reconcile(session: ContextualSession, closedAttempt: boolean): Promise<void> {
+    const id = session.header.id, active = this.reconciliations.get(id) ?? new Set<Promise<void>>();
+    const task = this.reconcileOwned(session, closedAttempt);
+    active.add(task); this.reconciliations.set(id, active);
+    void task.then(() => active.delete(task), () => active.delete(task));
+    return task;
+  }
+  private async reconcileOwned(session: ContextualSession, closedAttempt: boolean) {
     const { engine } = await this.owner(session), journal = engine.journal;
     for (const prep of journal.state.prepared.values()) {
       const result = journal.state.pending.find(p => p.searchId === prep.searchId);
@@ -141,6 +163,7 @@ export class ContextualDsh {
     }
   }
   async capture(session: ContextualSession, event: ContextualEvent): Promise<void> {
+    if (this.disposing || this.closingSessions.has(session)) throw new Error("Contextual generation disposed");
     const entry = this.project(event);
     if (entry) await this.captureProjected(session, entry);
   }
@@ -149,12 +172,14 @@ export class ContextualDsh {
     if (entry) await this.captureProjected(session, entry, false);
   }
   async tool(session: ContextualSession, callId: string, summary: string | undefined): Promise<void> {
+    if (this.disposing || this.closingSessions.has(session)) throw new Error("Contextual generation disposed");
     if (!this.options.config.enabled || !this.options.config.allowed.includes("tool_title") || !summary?.trim()) return;
     const { engine } = await this.owner(session), id = `tool-${callId}`;
     if (!callId || Buffer.byteLength(summary) > this.options.maxCaptureBytes) { engine.stop(); throw new Error("Contextual tool capture gap"); }
     if (!engine.journal.state.entries.some(e => e.entryId === id)) await engine.add({ entryId: id, kind: "tool_title", text: summary });
   }
   async preStep(session: ContextualSession, signal: AbortSignal, next: () => Promise<{ kind: string; messages?: ContextualMessage[] }>) {
+    if (this.disposing || this.closingSessions.has(session)) throw new Error("Contextual generation disposed");
     if (!this.options.config.enabled || this.suspended) return next();
     const id = session.header.id;
     if (this.busy.has(id)) throw new Error("Concurrent contextual pre-step");
@@ -167,7 +192,7 @@ export class ContextualDsh {
       await this.reconcile(session, true);
       for (const event of eventsOf(session)) await this.replay(session, event);
       const decision = await next();
-      if (decision.kind !== "enter" || signal.aborted) return decision;
+      if (decision.kind !== "enter" || signal.aborted || this.disposing || this.closingSessions.has(session) || this.closed.has(session)) return decision;
       const state = engine.journal.state;
       const reserved = new Set([...state.prepared.values()].flatMap(p => {
         const result = state.pending.find(r => r.searchId === p.searchId);
@@ -188,6 +213,7 @@ export class ContextualDsh {
   }
   /** Awaited llm/stream wrapper: both ordinary and prepared calls pass here. */
   async beforeModel(sessionId: string): Promise<void> {
+    if (this.disposing) throw new Error("Contextual generation disposed");
     await this.queues.get(sessionId)?.tail;
     const pending = this.owners.get(sessionId);
     if (!pending) throw new Error("Contextual model session owner unavailable");
@@ -196,10 +222,13 @@ export class ContextualDsh {
     await this.reconcile(session, false);
   }
   /** Called on a natural closed driver boundary, never on a bare AbortSignal. */
-  async boundary(session: ContextualSession): Promise<void> { await this.reconcile(session, true); }
+  async boundary(session: ContextualSession): Promise<void> {
+    if (this.disposing || this.closingSessions.has(session)) throw new Error("Contextual generation disposed");
+    await this.reconcile(session, true);
+  }
   committed(session: ContextualSession, event: ContextualEvent): Promise<void> {
     const id = session.header.id;
-    if (this.closed.has(session)) return Promise.resolve();
+    if (this.disposing || this.closingSessions.has(session) || this.closed.has(session)) return Promise.resolve();
     if (!this.options.config.enabled) return Promise.resolve();
     const entry = this.project(event);
     const boundary = event.type === "step/end" || event.type === "turn/end";
@@ -232,14 +261,33 @@ export class ContextualDsh {
     this.queues.set(id, queue); return queue.tail;
   }
   async close(session: ContextualSession): Promise<void> {
-    this.closed.add(session);
-    await this.queues.get(session.header.id)?.tail;
-    this.queues.delete(session.header.id);
-    const pending = this.owners.get(session.header.id);
+    this.closingSessions.add(session);
+    await this.owners.get(session.header.id)?.then(owner => owner.engine.suspend(true), () => {});
+    await this.closeId(session.header.id);
+  }
+  private async closeId(id: string): Promise<void> {
+    const errors: unknown[] = [];
+    try { await this.queues.get(id)?.tail; } catch (error) { errors.push(error); }
+    this.queues.delete(id);
+    const active = await Promise.allSettled([...(this.reconciliations.get(id) ?? [])]);
+    errors.push(...active.flatMap(result => result.status === "rejected" ? [result.reason] : []));
+    this.reconciliations.delete(id);
+    const pending = this.owners.get(id);
     if (pending) {
-      try { const owner = await pending; owner.engine.stop(); await owner.engine.settle(); await this.options.storage.close(session.header.id); }
-      catch (error) { this.failures.set(session.header.id, error); throw error; }
-      finally { this.owners.delete(session.header.id); }
+      try {
+        const owner = await pending;
+        this.closed.add(owner.session);
+        owner.engine.stop();
+        await owner.engine.settle();
+      } catch (error) { errors.push(error); }
+      // A rejected owner/settle must never prevent release of an already-open journal.
+      try { await this.options.storage.close(id); this.owners.delete(id); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) {
+      const error = new AggregateError(errors, "Contextual session disposal failed");
+      this.failures.set(id, error);
+      throw error;
     }
   }
 }

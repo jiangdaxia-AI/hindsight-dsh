@@ -11,10 +11,13 @@ import { contextualRecordSchema, ContextualJournal } from "../vendor/coding-agen
 export class ContextualStorage {
   private handles = new Map<string, { journal: ContextualJournal; quota: number }>();
   private opening = new Set<string>();
+  private closing = new Map<string, Promise<void>>();
+  private failedHandles = new Map<string, { close(): Promise<void> }>();
+
   constructor(private readonly facility: ContextualDomainFacility, private readonly maxOpenBytes: number) {}
   async open(sessionId: string, maxBytes: number): Promise<ContextualJournal> {
     if (!sessionId || !this.facility?.open) throw new Error("Contextual storageDomain unsupported");
-    if (this.handles.has(sessionId) || this.opening.has(sessionId)) throw new Error("Contextual session already open");
+    if (this.handles.has(sessionId) || this.failedHandles.has(sessionId) || this.opening.has(sessionId)) throw new Error("Contextual session already open");
     if ([...this.handles.values()].reduce((n, h) => n + h.quota, 0) + maxBytes > this.maxOpenBytes || this.opening.size) throw new Error("Contextual open-unit quota");
     this.opening.add(sessionId);
     const spec = defineDomain({ name: `contextual_${createHash("sha256").update(sessionId).digest("hex")}`, version: 1, layout: "single", tables: { records: domainTable(z.unknown().transform(value => contextualRecordSchema.parse(value))) } });
@@ -33,11 +36,25 @@ export class ContextualStorage {
         async close() { await handle.close(); },
       }, maxBytes);
       this.handles.set(sessionId, { journal, quota: maxBytes }); return journal;
-    } catch (error) { await domain?.close(); throw error; }
+    } catch (error) {
+      try { await domain?.close(); }
+      catch (closeError) {
+        if (domain) this.failedHandles.set(sessionId, domain);
+        throw new AggregateError([error, closeError], "Contextual open and disposal failed");
+      }
+      throw error;
+    }
     finally { this.opening.delete(sessionId); }
   }
   async close(sessionId: string): Promise<void> {
-    const h = this.handles.get(sessionId);
-    if (h) { await h.journal.close(); this.handles.delete(sessionId); }
+    const existing = this.closing.get(sessionId);
+    if (existing) return existing;
+    const h = this.handles.get(sessionId), failed = this.failedHandles.get(sessionId);
+    if (!h && !failed) return;
+    const task = (h ? h.journal.close() : failed!.close()).then(() => {
+      this.handles.delete(sessionId); this.failedHandles.delete(sessionId);
+    });
+    this.closing.set(sessionId, task);
+    try { await task; } finally { this.closing.delete(sessionId); }
   }
 }
