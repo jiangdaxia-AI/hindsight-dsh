@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SWITCHES, AUTORECALL_TRIGGERS, AUTORECALL_DEPTHS, type AutorecallSettings } from "./autorecall-fields";
 /**
  * The one description of what this plugin lets a user configure.
  *
@@ -15,7 +16,7 @@ export const SERVER_MODES = ["daemon", "self-hosted", "cloud"] as const;
 export type ServerMode = (typeof SERVER_MODES)[number];
 
 /** What the first prompt of a session receives. */
-export const AUTO_INJECT_MODES = ["reflect", "pages", "recall", "none"] as const;
+export const AUTO_INJECT_MODES = ["reflect", "pages", "none"] as const;
 export type AutoInjectMode = (typeof AUTO_INJECT_MODES)[number];
 
 /** How detail removed by a context compaction is offered back. */
@@ -26,168 +27,14 @@ export type RehydrateMode = (typeof REHYDRATE_MODES)[number];
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
-/**
- * The canonical fact classes a recall may select, in the API's own spelling.
- *
- * Shared with the runtime (`RECALL_FACT_TYPES`) through the value, not through an import: the
- * browser bundle must not pull the memory engine in.
- */
-export const RECALL_FACT_TYPES = ["observation", "world", "experience"] as const;
-export type RecallFactType = (typeof RECALL_FACT_TYPES)[number];
-
-/**
- * The seven non-empty combinations, spelled as one value so a Select can carry them.
- *
- * A multi-select is not part of the settings library, and three independent switches would need
- * cross-field validation the page has no seam for. One closed list keeps the write atomic and
- * impossible to leave empty.
- */
-export const RECALL_TYPE_COMBOS = [
-  // `null` on the wire: every fact type, including ones this build does not name.
-  "all",
-  "observation",
-  "world",
-  "experience",
-  "observation+world",
-  "observation+experience",
-  "world+experience",
-  "observation+world+experience",
-] as const;
-export type RecallTypeCombo = (typeof RECALL_TYPE_COMBOS)[number];
-
-/** Parse a combo into the request's `types`: an array, or `null` for every class. Unknown members
- *  are dropped, never guessed; an empty or unreadable value falls back to the default class. */
-export function recallTypesOf(combo: string | undefined): RecallFactType[] | null {
-  if ((combo ?? "").trim() === "all") return null;
-  const parts = (combo ?? "").split("+").map((part) => part.trim());
-  const types = parts.filter((part): part is RecallFactType =>
-    (RECALL_FACT_TYPES as readonly string[]).includes(part)
-  );
-  return types.length ? [...new Set(types)] : ["observation"];
-}
-
-/** Spell a `types` value the way the page's Select needs it; anything unreadable → the default. */
-export function recallComboOf(types: unknown): RecallTypeCombo {
-  if (types === null) return "all";
-  const list = Array.isArray(types)
-    ? types.filter((value): value is RecallFactType => (RECALL_FACT_TYPES as readonly string[]).includes(value))
-    : [];
-  const unique = [...new Set(list)];
-  if (unique.length === 0) return "observation";
-  const combo = RECALL_FACT_TYPES.filter((type) => unique.includes(type)).join("+");
-  return (RECALL_TYPE_COMBOS as readonly string[]).includes(combo)
-    ? (combo as RecallTypeCombo)
-    : "observation";
-}
-
 /** Depth of a recall search. Both the automatic and the explicit policy use this enum. */
-export const RECALL_MODES = ["legacy", "contextual"] as const;
-export const CONTEXTUAL_SOURCES = ["user_text", "assistant_text", "tool_title", "user_text+assistant_text", "user_text+tool_title", "assistant_text+tool_title", "user_text+assistant_text+tool_title"] as const;
 export const RECALL_BUDGETS = ["low", "mid", "high"] as const;
 export type RecallBudget = (typeof RECALL_BUDGETS)[number];
 
-/**
- * The three-channel depth scale.
- *
- * `off` is a member and not a missing value: turning ONE channel off is a choice, and all three off
- * is the explicit "no automatic memory". `RECALL_BUDGETS` deliberately keeps its three members,
- * because the explicit tool and the legacy automatic body still use it.
- */
-export const RECALL_CHANNEL_DEPTHS = ["off", "low", "mid", "high"] as const;
-export type RecallChannelDepth = (typeof RECALL_CHANNEL_DEPTHS)[number];
-
-/** The three channels the page renders, in the order a turn reaches them. */
-export const RECALL_CHANNELS = ["sync", "backgroundPrompt", "backgroundAssistant"] as const;
-export type RecallChannel = (typeof RECALL_CHANNELS)[number];
-
 /** Engineering ceiling on the explicit cap — mirrors `MAX_RECALL_TOOL_TOKENS` in the runtime. */
 export const MAX_RECALL_TOOL_TOKENS = 1_000_000;
-/** The automatic recall defaults, mirroring `DEFAULT_RECALL_OPTIONS` in the runtime. */
-export const DEFAULT_AUTO_RECALL = {
-  types: "observation" as RecallTypeCombo,
-  budget: "low" as RecallBudget,
-  maxTokens: 2000,
-};
-
-/** The recall keys this page renders. The rest of a file's `recallOptions` is carried verbatim. */
-const RENDERED_RECALL_KEYS = ["types", "budget", "max_tokens"] as const;
-
-/**
- * Whether this page's combo list can spell a `types` value EXACTLY.
- *
- * WHY THIS IS A QUESTION AT ALL. `types` is rendered as one closed Select ("observation+world", …),
- * and a closed list can only ever spell its own members. A server (or a newer build, or a hand
- * edit) may put classes in `types` this build has never named — `procedure` today — and a set the
- * list cannot spell is not a set the control may write back: `recallComboOf` drops what it does not
- * know, so saving would silently DELETE those classes; a single unreadable class would be written
- * back as `observation`, a value the file never asked for.
- *
- * `null` is expressible: it is the list's own "all", and the page writes it back unchanged. Order
- * and duplicates are not meaning: `["world","observation"]` is `observation+world`.
- */
-export function recallTypesExpressible(types: unknown): boolean {
-  if (types === null) return true;
-  if (!Array.isArray(types) || types.length === 0) return false;
-  const unique = [...new Set(types)];
-  const known = unique.filter(
-    (value): value is RecallFactType => typeof value === "string" && (RECALL_FACT_TYPES as readonly string[]).includes(value)
-  );
-  // A repeated member, a non-string, or a class this build does not name: the Select cannot carry it.
-  if (unique.length !== types.length || known.length !== unique.length) return false;
-  const roundTrip = recallTypesOf(recallComboOf(types));
-  return (
-    roundTrip !== null &&
-    roundTrip.length === known.length &&
-    RECALL_FACT_TYPES.every((type) => roundTrip.includes(type) === known.includes(type))
-  );
-}
-
-/**
- * The non-rendered half of a resolved `recallOptions`, as the JSON the settings document carries.
- *
- * Round-trips through the page so a save cannot drop a key it does not show (`include`, a parameter
- * a newer server added). An unreadable object yields `""`, which projects nothing.
- *
- * `types` rides through here ONLY when the combo list cannot spell it (see
- * {@link recallTypesExpressible}): the page then does not claim the key, and the projection leaves
- * the original array in force. `opts.claimTypes` is the opposite — the user picked a combo in this
- * save, so the control is authoritative and the passthrough must not carry the old array back.
- * An opaque `budget` follows the same rule, until `claimBudget` records a deliberate depth pick.
- */
-export function recallOptionsBaseOf(
-  options: Record<string, unknown> | undefined,
-  opts: { claimTypes?: boolean; claimBudget?: boolean } = {}
-): string {
-  if (!options || typeof options !== "object" || Array.isArray(options)) return "";
-  const rest: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(options)) {
-    if (!(RENDERED_RECALL_KEYS as readonly string[]).includes(key)) rest[key] = value;
-    else if (key === "types" && opts.claimTypes !== true && !recallTypesExpressible(value)) rest[key] = value;
-    else if (key === "budget" && opts.claimBudget !== true &&
-      !(typeof value === "string" && (RECALL_BUDGETS as readonly string[]).includes(value))) rest[key] = value;
-  }
-  return Object.keys(rest).length ? JSON.stringify(rest) : "";
-}
-
-/** Parse {@link recallOptionsBaseOf}'s JSON back into an object; anything unusable is empty. */
-export function parseRecallOptionsBase(text: unknown): Record<string, unknown> {
-  if (typeof text !== "string" || text.trim() === "") return {};
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-    return { ...(parsed as Record<string, unknown>) };
-  } catch {
-    return {};
-  }
-}
-
 /** Every value the settings page can write, as the page and the host schema both see it. */
-export interface DshSettings {
-  recallMode: "legacy" | "contextual";
-  contextualWindow: number;
-  contextualQueryChars: number;
-  contextualBudget: RecallBudget;
-  contextualSources: (typeof CONTEXTUAL_SOURCES)[number];
+export interface DshSettings extends AutorecallSettings {
   /**
    * Whether an OLDER build of this page saved the whole page at once.
    *
@@ -256,11 +103,6 @@ export interface DshSettings {
    */
   autoInjectEveryTurn: boolean;
   /**
-   * Ask the bank for the turn's raw recall WITHOUT holding the first step, and deliver the answer
-   * on a later step of the same turn. Off by default; only active with `autoInject: "recall"`.
-   */
-  backgroundRecall: boolean;
-  /**
    * How long one step may wait for retrieval, in milliseconds.
    *
    * The same budget the runtime holds pages+recall to. A populated bank can take tens of seconds to
@@ -268,59 +110,10 @@ export interface DshSettings {
    * and, like the two above, a page that does not carry it would replace the file's value.
    */
   injectTimeoutMs: number;
-  /**
-   * Automatic recall: which fact classes `recallOptions.types` selects.
-   *
-   * Stored as the one closed combo value the Select offers; projected onto `recallOptions.types` as
-   * an array. `null` (every class) is a legitimate FILE override the page does not offer, and a
-   * report of it reads as "all" rather than being rewritten by merely opening the page.
-   */
-  autoRecallTypes: RecallTypeCombo;
-  /** Automatic recall depth — `recallOptions.budget`. */
-  autoRecallBudget: RecallBudget;
-  /**
-   * Automatic recall cap in fact-text tokens — `recallOptions.max_tokens`.
-   *
-   * `0` means "send no max_tokens" (the server's own default). The runtime's default is 2000.
-   */
-  autoRecallMaxTokens: number;
-  /**
-   * The rest of the file's `recallOptions`, as JSON, written by the page at adoption.
-   *
-   * `recallOptions` is a raw passthrough object: keys this page does not render (`include`,
-   * future parameters) must survive a save instead of being replaced by the three knobs above.
-   * Host/page-written, not a preference — the same pattern as `modelChoices`.
-   */
-  recallOptionsBase: string;
-  /**
-   * Marks that THIS page owns automatic recall selection.
-   *
-   * A document written by a build before these fields carries schema defaults, and projecting those
-   * would silently reset a hand-configured `recallOptions`. The marker is written at adoption (with
-   * the values in force at that moment), so an upgrade cannot change behavior on its own.
-   */
-  recallPolicyOwned: boolean;
   /** Explicit `hindsight_recall_facts` depth — the runtime's `recallToolBudget`. */
   recallToolBudget: RecallBudget;
   /** Explicit cap in tokens — the runtime's `recallToolMaxTokens`. `0` = send none. */
   recallToolMaxTokens: number;
-  /**
-   * The SYNCHRONOUS channel's depth. Absent (never saved by this page) keeps `autoRecallBudget`.
-   *
-   * The three depths are independent by construction: each is its own settings key and its own raw
-   * config key, so no page interaction can move two at once.
-   */
-  syncRecallDepth: RecallChannelDepth;
-  /** Synchronous channel cap in tokens; `0` = send no `max_tokens` (the server default applies). */
-  syncRecallMaxTokens: number;
-  /** The background PROMPT channel's depth (the same user prompt, asked without holding the step). */
-  backgroundPromptDepth: RecallChannelDepth;
-  /** Background prompt cap in tokens; `0` = send no `max_tokens`. */
-  backgroundPromptMaxTokens: number;
-  /** The background ASSISTANT channel's depth (committed intermediate tool-call text). */
-  backgroundAssistantDepth: RecallChannelDepth;
-  /** Background assistant cap in tokens; `0` = send no `max_tokens`. */
-  backgroundAssistantMaxTokens: number;
   retainSessions: boolean;
   compactionAware: boolean;
   rehydrateMode: RehydrateMode;
@@ -339,8 +132,7 @@ export interface DshSettings {
  * cannot answer a single request without a token.
  */
 export const DEFAULT_SETTINGS: DshSettings = {
-  recallMode: "legacy", contextualWindow: 12, contextualQueryChars: 2000,
-  contextualBudget: "low", contextualSources: "user_text+assistant_text+tool_title",
+  ...AUTORECALL_DEFAULTS,
   adopted: false,
   ownedFields: "",
   enabled: true,
@@ -357,24 +149,12 @@ export const DEFAULT_SETTINGS: DshSettings = {
   setupStatus: "",
   autoInject: "reflect",
   autoInjectEveryTurn: false,
-  backgroundRecall: false,
   injectTimeoutMs: 7000,
-  autoRecallTypes: DEFAULT_AUTO_RECALL.types,
-  autoRecallBudget: DEFAULT_AUTO_RECALL.budget,
-  autoRecallMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
-  recallOptionsBase: "",
-  recallPolicyOwned: false,
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
   // The channel defaults ARE 0.3.1: the synchronous recall low with the automatic 2000-token cap,
   // and both background transports off (they were opt-in booleans). A document that never carries
   // these keys projects none of them; these values describe what "inherit" means in the page.
-  syncRecallDepth: "low",
-  syncRecallMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
-  backgroundPromptDepth: "off",
-  backgroundPromptMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
-  backgroundAssistantDepth: "off",
-  backgroundAssistantMaxTokens: DEFAULT_AUTO_RECALL.maxTokens,
   retainSessions: true,
   compactionAware: true,
   rehydrateMode: "handle",
@@ -396,34 +176,25 @@ export const FIELD_LIMITS = {
 export const TEXT_FIELDS = ["apiUrl", "uvDir", "bankId", "bankIdTemplate"] as const;
 /** Fields the page reads and writes as numbers. */
 export const NUMBER_FIELDS = [
-  "contextualWindow", "contextualQueryChars",
+  ...AUTORECALL_NUMBERS,
   "apiPort",
   "injectTimeoutMs",
-  "autoRecallMaxTokens",
   "recallToolMaxTokens",
-  "syncRecallMaxTokens",
-  "backgroundPromptMaxTokens",
-  "backgroundAssistantMaxTokens",
 ] as const;
 /** Fields written through a select control, with the members they offer. */
 export const SELECT_FIELDS = {
-  recallMode: RECALL_MODES, contextualBudget: RECALL_BUDGETS, contextualSources: CONTEXTUAL_SOURCES,
+  ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, AUTORECALL_DEPTHS])) as Record<keyof typeof AUTORECALL_TRIGGERS, typeof AUTORECALL_DEPTHS>,
   serverMode: SERVER_MODES,
   autoInject: AUTO_INJECT_MODES,
   rehydrateMode: REHYDRATE_MODES,
   logLevel: LOG_LEVELS,
-  autoRecallTypes: RECALL_TYPE_COMBOS,
-  autoRecallBudget: RECALL_BUDGETS,
   recallToolBudget: RECALL_BUDGETS,
-  syncRecallDepth: RECALL_CHANNEL_DEPTHS,
-  backgroundPromptDepth: RECALL_CHANNEL_DEPTHS,
-  backgroundAssistantDepth: RECALL_CHANNEL_DEPTHS,
 } as const;
 /** Fields written through a switch. */
 export const SWITCH_FIELDS = [
+  ...AUTORECALL_SWITCHES,
   "enabled",
   "autoInjectEveryTurn",
-  "backgroundRecall",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",
@@ -432,22 +203,6 @@ export const SWITCH_FIELDS = [
 ] as const;
 /** The Hindsight bearer token, written through a secret control. */
 export const SECRET_FIELD = "apiToken";
-
-/**
- * The six recall-channel keys, as one list.
- *
- * Shared because three places must agree that these are the keys an `adopted` legacy document may
- * NOT claim: the host projection, the page's "who supplies this" check, and the controller that
- * writes the manifest. A channel key is the page's only when the manifest names it.
- */
-export const RECALL_CHANNEL_FIELDS = [
-  "syncRecallDepth",
-  "syncRecallMaxTokens",
-  "backgroundPromptDepth",
-  "backgroundPromptMaxTokens",
-  "backgroundAssistantDepth",
-  "backgroundAssistantMaxTokens",
-] as const;
 
 /** Serialize one offered model the way llmChoice spells it. */
 export function llmChoiceKey(choice: { route: string; model?: string }): string {
@@ -494,7 +249,7 @@ export function parseLlmChoice(value: string | undefined): { route: string; mode
  * rather than written as "".
  */
 export const RUNTIME_KEYS = [
-  "recallMode", "contextualWindow", "contextualQueryChars", "contextualBudget", "contextualSources",
+  ...AUTORECALL_KEYS,
   "enabled",
   "serverMode",
   "apiUrl",
@@ -504,19 +259,9 @@ export const RUNTIME_KEYS = [
   "bankIdTemplate",
   "autoInject",
   "autoInjectEveryTurn",
-  "backgroundRecall",
   "injectTimeoutMs",
-  "autoRecallTypes",
-  "autoRecallBudget",
-  "autoRecallMaxTokens",
   "recallToolBudget",
   "recallToolMaxTokens",
-  "syncRecallDepth",
-  "syncRecallMaxTokens",
-  "backgroundPromptDepth",
-  "backgroundPromptMaxTokens",
-  "backgroundAssistantDepth",
-  "backgroundAssistantMaxTokens",
   "retainSessions",
   "compactionAware",
   "rehydrateMode",

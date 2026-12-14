@@ -231,14 +231,14 @@ describe("the resolved automatic policy is typed, not echoed", () => {
     const cfg = resolveConfig({
       apiUrl: "http://127.0.0.1:9077",
       bankId: "coding-agent::demo",
-      autoInject: "recall",
+      autoInject: "pages",
       autoInjectEveryTurn: true,
       recallOptions: { types: null, budget: "high", max_tokens: 4096 },
     });
     const deps = depsOf(createInspectApi(transport), { cfg });
     const report = await collectStatus(deps);
     expect(report.policy).toEqual({
-      autoInject: "recall",
+      autoInject: "pages",
       everyTurn: true,
       types: null,
       budget: "high",

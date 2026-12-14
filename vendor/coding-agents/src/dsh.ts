@@ -22,7 +22,6 @@
  * builder (see `toDshParameters`). So there is no dsh package for pnpm to resolve inside a profile,
  * and no version to keep in step — any dsh whose event names still match can load this file.
  */
-import { AssistantRecall, intermediateText } from "./core/assistant-recall";
 import { randomUUID } from "node:crypto";
 import type { RawConfig } from "./core/config";
 import { resolveHostMemory } from "./core/host-client";
@@ -38,9 +37,6 @@ import {
   type CompactionWatcher,
 } from "./core/compaction-watcher";
 import { diag } from "./core/diag";
-import { BackgroundRecall } from "./core/background-recall";
-import { formatRecallFallback, RECALL_INJECT_LEAD } from "./core/inject";
-import { DeliveredFactLedger, filterRecallFragment } from "./core/recall-channels";
 import { buildKnowledgeTools, type ToolSpec } from "./core/knowledge-tools";
 import { HindsightClient } from "./core/hindsight";
 import { describeError, log } from "./core/log";
@@ -279,25 +275,6 @@ function trackAutomatic<T>(id: string, start: () => Promise<T>): Promise<T> {
 async function settleAutomaticFlights(id: string): Promise<void> {
   while (automaticFlights.get(id)?.size) await Promise.allSettled([...automaticFlights.get(id)!]);
 }
-const backgroundRecall: BackgroundRecall = new BackgroundRecall({
-  otherFlights: () => assistantRecall.inFlight,
-  // One PHYSICAL flight per session across B and C. A cancelled transport that has not settled
-  // still owns the slot, so B waits for it instead of opening a second socket for the session.
-  sessionBusy: (sessionId) => assistantRecall.busyFor(sessionId),
-});
-const assistantRecall: AssistantRecall = new AssistantRecall(
-  () => backgroundRecall.inFlight,
-  // C's slot just freed: a B that was coalesced behind it can start now.
-  (sessionId) => backgroundRecall.drain(sessionId)
-);
-/**
- * What A, B and C have already delivered to a session's CURRENT turn.
- *
- * One ledger for all three channels, because the duplicate is a fact the model would otherwise read
- * twice. Reset per turn by construction (see `DeliveredFactLedger.take`), and dropped with the
- * session so a long-lived process keeps one entry per live session.
- */
-const deliveredFacts = new DeliveredFactLedger();
 let configGeneration = 0;
 
 /**
@@ -343,7 +320,6 @@ export function ownRuntimeConfigSource(source: (() => RawConfig | undefined) | u
 export function setRuntimeConfigSource(source: (() => RawConfig | undefined) | undefined): void {
   runtimeOverrides = source;
   configGeneration += 1;
-  assistantRecall.detach();
   for (const workspace of workspaces.values()) { workspace?.core.stopReplay(); void workspace?.core.flush(); }
   workspaces.clear();
 }
@@ -507,27 +483,6 @@ function rehydrationMessage(text: string): DshUserMessage {
 
 // ── the lifecycle, testable without a dsh host ──────────────────────────────────
 
-/**
- * Remove the memory `fragment` from the step's joined `context`, keeping everything that was joined
- * around it (the knowledge-page preamble/roster).
- *
- * The join is `blocks.filter(Boolean).join("\n\n")` in `RuntimeCore.stepContext`, so the fragment is
- * an exact substring and the separator is the only debris to tidy.
- */
-function withoutFragment(context: string, fragment: string): string | undefined {
-  const at = context.lastIndexOf(fragment);
-  const rest = (at < 0 ? context : `${context.slice(0, at)}${context.slice(at + fragment.length)}`)
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return rest === "" ? undefined : rest;
-}
-
-/** Replace exactly one occurrence of the memory `fragment` with a filtered rendering of it. */
-function replaceFragment(context: string, fragment: string, replacement: string): string {
-  const at = context.lastIndexOf(fragment);
-  if (at < 0) return context;
-  return `${context.slice(0, at)}${replacement}${context.slice(at + fragment.length)}`;
-}
 
 /**
  * sessionId -> how many code facts this PROCESS has written for it, used only for ATTRIBUTION (the
@@ -670,14 +625,6 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
   // duplicate, never silent loss). Nothing here is a session-long "already injected" set: a skip
   // happens only when the SURFACE (or the compaction ledger) says the copy is still there.
   const injectedBlocks = new Map<string, Map<string, InjectionRecord>>();
-  /** sessionId -> the turn that started its background request; `turn-stopping` carries no turn. */
-  const backgroundTurns = new Map<string, number>();
-  const assistantTurns = new Map<DshSession, { workspace: Workspace; generation: number; turn: number; step: number; lastSeq: number; signal: AbortSignal; cleanup(): void }>();
-  const stopAssistant = (session: DshSession) => {
-    assistantTurns.get(session)?.cleanup();
-    assistantTurns.delete(session);
-    assistantRecall.stop(session);
-  };
   return {
     sessionStart({ agent, source }: { agent: DshAgent; source?: string }): void {
       const workspace = resolve(agent);
@@ -714,7 +661,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       const decision = await next();
       if (decision.kind !== "enter" || signal.aborted) return decision;
       const workspace = resolve(agent);
-      if (!workspace) { stopAssistant(agent.session); return decision; }
+      if (!workspace) return decision;
       const sessionId = agent.session.header.id;
       liveAgents.set(sessionId, agent);
       // A resumed session gets no `agent/session-start` in some compositions; seeding here too
@@ -731,123 +678,14 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       // answer with nowhere to go, because on a continuation the block is NOT already in the history
       // being sent (see core/auto-inject.ts).
       const prompt = promptOf(decision.messages);
-      const coords =
-        typeof turn === "number" && typeof step === "number" ? { turn, step } : undefined;
-      // Two modes, and the difference is the point of the feature:
-      //  - legacy (no channel key): C SUBSTITUTES B, exactly as 0.3.1 did (#18);
-      //  - channel mode: A, B and C are independent, so one turn may run both background channels.
-      const channelMode = workspace.core.recallChannelMode === true;
-      const assistantMode = workspace.core.assistantRecallEnabled === true && coords !== undefined;
-      const generation = configGeneration;
-      const previousAssistant = assistantTurns.get(agent.session);
-      if (previousAssistant && (!assistantMode || previousAssistant.workspace !== workspace || previousAssistant.generation !== generation ||
-          previousAssistant.turn !== turn || prompt !== "" || previousAssistant.signal.aborted)) {
-        stopAssistant(agent.session);
-      }
-      // On legacy hosts with no coordinates, keep the synchronous fallback.
-      const background =
-        workspace.core.backgroundRecallEnabled && coords && prompt !== "" && (channelMode || !assistantMode)
-          ? coords
-          : undefined;
-      /** Fire channel B. `onSettled` is what lets a coalesced C candidate start. */
-      const startBackground = (): void => {
-        if (!background || workspace.core.backgroundResolved(sessionId)) return;
-        backgroundTurns.set(sessionId, background.turn);
-        backgroundRecall.start({
-          sessionId,
-          turn: background.turn,
-          step: background.step,
-          query: prompt,
-          everyTurn: workspace.core.autoInjectEveryTurn,
-          // The host's step signal: a cancelled step must stop the request, not merely discard it.
-          signal,
-          execute: (query, flightSignal) => trackAutomatic(sessionId, () => workspace.core.recallBackground(query, flightSignal)),
-          ...(channelMode ? { onSettled: () => assistantRecall.pump(agent.session) } : {}),
-        });
-      };
-      // CHANNEL MODE FIRES B FIRST. B's whole purpose is not to wait for A, and the awaited step
-      // context below is A — including a reflect's patience window. The cost is that a cold-bank
-      // deferral is only known after it returns; the request is then cancelled rather than left to
-      // land on a turn that deliberately asked for no memory.
-      if (channelMode && background) startBackground();
-      // A runs unless the SYNCHRONOUS channel is off. `withoutMemory` used to mean "the background
-      // path owns memory", which was right when B REPLACED A; in channel mode they are independent,
-      // so B is fired separately below and A still answers this step.
-      const syncOff =
-        channelMode && workspace.core.recallChannels?.sync.depth === "off";
       const injection = await trackAutomatic(sessionId, () => workspace.core.stepContext(
         sessionId,
-        prompt || undefined,
-        channelMode ? (syncOff ? { withoutMemory: true } : {}) : background || assistantMode ? { withoutMemory: true } : {}
+        prompt || undefined
       ));
-      if (channelMode && background && injection.deferred) {
-        backgroundRecall.skip(sessionId, background.turn, "deferred");
-      }
       // What this step will inject, if anything: the step's own context, unless assistant mode
       // substitutes the completed assistant text this step is now able to claim (#18).
       let injected = injection.context;
-      if (signal.aborted || (assistantMode && (generation !== configGeneration || resolve(agent) !== workspace))) {
-        stopAssistant(agent.session);
-        return decision;
-      }
-      // A's facts are recorded even though A is appended verbatim: A runs first in a turn, so its
-      // job in the ledger is to stop B and C re-injecting what the model already read. Only facts
-      // the turn has NOT seen are kept — the block is filtered, not dropped: a steering step asks A
-      // again and its answer repeats the first step's facts beside new ones, and re-sending the
-      // repeats is exactly the duplicate delivery this ledger exists to stop.
-      //
-      // The filter is the ledger's READ half; it records nothing yet. A step can still lose its
-      // memory after this point (the surface refuses an unchanged block), and a fact marked
-      // delivered but never shown is a fact no later channel can deliver.
-      let aFacts: string[] = [];
-      if (injection.facts?.length) {
-        const intake = coords
-          ? deliveredFacts.filter(sessionId, coords.turn, injection.facts)
-          : deliveredFacts.filter(sessionId, 0, injection.facts);
-        aFacts = intake.fresh;
-        // Only the MEMORY fragment is filtered. `injection.context` is the whole step block, which
-        // may also carry the knowledge-page preamble/roster — an all-duplicate answer must not take
-        // that unrelated context with it.
-        const fragment = injection.recall ?? injection.context;
-        if (injected !== undefined && fragment !== undefined) {
-          if (intake.fresh.length === 0) {
-            injected = withoutFragment(injected, fragment);
-          } else if (intake.fresh.length < injection.facts.length) {
-            const filtered = filterRecallFragment(fragment, intake.fresh);
-            injected =
-              filtered === undefined
-                ? withoutFragment(injected, fragment)
-                : replaceFragment(injected, fragment, filtered);
-          }
-        } else if (intake.fresh.length === 0) {
-          injected = undefined;
-        }
-      }
-      if (assistantMode && coords && !injection.deferred) {
-        const existing = assistantTurns.get(agent.session);
-        existing?.cleanup();
-        const stop = () => stopAssistant(agent.session);
-        signal.addEventListener("abort", stop, { once: true });
-        assistantTurns.set(agent.session, { workspace, generation, ...coords, signal, lastSeq: existing?.lastSeq ?? -1,
-          cleanup: () => signal.removeEventListener("abort", stop) });
-        let freshAssistant: string[] = [];
-        const ready =
-          prompt === ""
-            ? assistantRecall.take(agent.session, coords.turn, coords.step, (texts) => {
-                const intake = deliveredFacts.take(sessionId, coords.turn, texts);
-                freshAssistant = intake.fresh;
-                return intake.fresh.length > 0 ? "take" : "duplicate";
-              })
-            : undefined;
-        // C ADDS to this step's memory, it does not replace it. A late synthesis has already been
-        // marked delivered by AutoInject and will never be handed over again, so overwriting it
-        // here was silent data loss for a channel the user explicitly enabled.
-        if (ready && freshAssistant.length > 0) {
-          const block = formatRecallFallback(freshAssistant, RECALL_INJECT_LEAD);
-          injected = injected ? `${injected}\n\n${block}` : block;
-        }
-      }
-      if (!channelMode && background && !injection.deferred) startBackground();
+      if (signal.aborted) return decision;
       const appendRecall = (block: string): "appended" | "duplicate" => {
         const remembered = injectedBlocks.get(sessionId);
         const previous = remembered?.get(block);
@@ -884,36 +722,8 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
           return "appended";
         }
       };
-      // A fresh user prompt (including steering) cannot claim the previous prompt's answer.
-      // A step carries ONE memory block: the assistant text or the synchronous context wins this
-      // step, and B's ready answer waits for the next natural step instead of being consumed and
-      // dropped. (In legacy assistant mode A was never populated, so this is C-then-B as before.)
-      let claimed: { texts: string[]; generation: number } | undefined;
-      let backgroundDuplicate = false;
-      if (!injected && workspace.core.backgroundRecallEnabled && coords && prompt === "") {
-        claimed = backgroundRecall.claim({ sessionId, ...coords, signal, append: (texts) => {
-          // The claim's append is also the cross-channel dedup point: B's answer is filtered against
-          // what A and C already delivered on THIS session-turn, and an all-duplicate answer is
-          // reported as `duplicate` rather than re-rendering facts the model just read.
-          const intake = deliveredFacts.take(sessionId, coords.turn, texts);
-          if (intake.fresh.length === 0) {
-            backgroundDuplicate = true;
-            diag(HARNESS, "inject_duplicate", { session: sessionId, channel: "backgroundPrompt" });
-            return "duplicate";
-          }
-          return appendRecall(formatRecallFallback(intake.fresh, RECALL_INJECT_LEAD));
-        } });
-      }
       if (injected) appendRecall(injected);
-      // The A facts enter the ledger only NOW: the block is either in this step's messages or an
-      // identical copy is still model-visible, and both mean the model has the facts. Recording
-      // them when they were merely FILTERED would have claimed a delivery that a dropped block never
-      // made, and B/C would then stay silent about a fact nobody read.
-      if (injected && aFacts.length > 0) deliveredFacts.note(sessionId, coords?.turn ?? 0, aFacts);
-      // Either we appended it or an earlier copy still covers this context. Both consume the
-      // once-per-session search, including after resume via the existing cache.
-      if (claimed && !backgroundDuplicate) workspace.core.noteBackgroundInjected(sessionId, claimed.texts);
-      else if (!injected && !claimed && prompt) {
+      else if (!injected && prompt) {
         // Only a step that carried a prompt is a TURN with no memory; saying it on every tool
         // continuation would turn one memory-less session into a page of noise.
         diag(HARNESS, "inject_empty", { session: sessionId });
@@ -968,49 +778,6 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
      */
     onSessionEvent(session: DshSession, event: DshSessionEvent): void {
       const sessionId = session.header?.id;
-      // A turn that ENDS — normally, or through an error/cancel path where `agent/turn-stopping`
-      // is never reached — releases the prompt channel too. Otherwise an error turn leaves B
-      // running until its deadline, holding one of the four host-wide transports for nobody.
-      if (sessionId && event.type === "turn/end") {
-        const data = event.data as { turn?: unknown } | undefined;
-        const askedTurn = backgroundTurns.get(sessionId);
-        if (askedTurn !== undefined && (data?.turn === undefined || data?.turn === askedTurn)) {
-          backgroundRecall.endTurn(sessionId, askedTurn);
-          backgroundTurns.delete(sessionId);
-        }
-      }
-      const current = assistantTurns.get(session);
-      if (current && (event.type === "assistant/message" || event.type === "turn/end")) {
-        const data = event.data as { turn?: unknown; step?: unknown } | undefined;
-        if (data?.turn === current.turn) {
-          const agent = liveAgents.get(session.header.id);
-          if (event.type === "turn/end" || current.generation !== configGeneration || !agent || agent.session !== session || current.signal.aborted ||
-              resolve(agent) !== current.workspace) {
-            stopAssistant(session);
-          } else if (data.step === current.step && Number.isSafeInteger(event.seq) && event.seq! > current.lastSeq) {
-            const query = intermediateText(event.data);
-            if (query) {
-              current.lastSeq = event.seq!;
-              const channelMode = current.workspace.core.recallChannelMode === true;
-              assistantRecall.offer(
-                session,
-                current.turn,
-                current.step,
-                query,
-                (text, signal) => trackAutomatic(session.header.id, () =>
-                  channelMode
-                    ? current.workspace.core.recallBackgroundAssistant(text, signal)
-                    : current.workspace.core.recallBackground(text, signal)),
-                () => current.generation === configGeneration && !current.signal.aborted && resolve(agent) === current.workspace,
-                // B priority: one flight per session, so a waiting prompt answer wins the slot.
-                channelMode ? () => backgroundRecall.pending(session.header.id) : undefined,
-                // Keyed so a B start can see that C owns this session's physical slot.
-                session.header.id
-              );
-            }
-          }
-        }
-      }
       if (!sessionId) return;
       const watcher = sessionWatchers.get(sessionId);
       if (!watcher) return;
@@ -1032,15 +799,9 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
     },
 
     async turnStopping({ agent }: { agent: DshAgent }): Promise<void> {
-      stopAssistant(agent.session);
       const workspace = resolve(agent);
       if (!workspace) return;
       const sessionId = agent.session.header.id;
-      // Before the write-back wait: nothing from this turn may be delivered after it stops.
-      const turn = backgroundTurns.get(sessionId);
-      if (turn !== undefined) backgroundRecall.endTurn(sessionId, turn);
-      backgroundTurns.delete(sessionId);
-      deliveredFacts.forget(sessionId);
       liveAgents.set(sessionId, agent);
       // The stop boundary is the only moment the completed exchange is readable, so this bypasses
       // the turn cadence exactly like the opencode idle path it shares (`onSessionIdle`).
@@ -1050,24 +811,15 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
 
     close(): void {
       for (const workspace of workspaces.values()) workspace?.core.stopReplay();
-      for (const session of assistantTurns.keys()) stopAssistant(session);
-      for (const sessionId of new Set([...backgroundTurns.keys(), ...liveAgents.keys()])) {
-        backgroundRecall.dispose(sessionId);
-        deliveredFacts.forget(sessionId);
+      for (const sessionId of liveAgents.keys()) {
         for (const workspace of workspaces.values()) workspace?.core.disposeSession(sessionId);
       }
-      backgroundTurns.clear();
       liveAgents.clear();
       injectedBlocks.clear();
     },
 
     disposed({ agent }: { agent: DshAgent }): void {
-      stopAssistant(agent.session);
       const sessionId = agent.session.header.id;
-      // The prompt channel is this session's too: a transport still running for a disposed agent
-      // has nobody to deliver to and must not hold one of the four host-wide slots.
-      backgroundRecall.dispose(sessionId);
-      backgroundTurns.delete(sessionId);
       // Lookup-only, deliberately never `workspaceFor`: that would CONSTRUCT a RuntimeCore while an
       // agent is being torn down, just to flush it.
       const workspace = workspaces.get(workspaceRoot(agent));
@@ -1100,9 +852,6 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       sessionWatchers.delete(sessionId);
       sessionStarted.delete(sessionId);
       codeFactTurns.delete(sessionId);
-      backgroundTurns.delete(sessionId);
-      backgroundRecall.dispose(sessionId);
-      deliveredFacts.forget(sessionId);
       liveAgents.delete(sessionId);
       injectedBlocks.delete(sessionId);
     },
@@ -1332,96 +1081,6 @@ export function compactionToolDefinitions(): DshLocalTool[] {
  * different facts, and a model that cannot tell them will assert either one. Nothing here is a
  * prompt, a memory body, a credential or a path.
  */
-export function backgroundStatusTool(): DshLocalTool {
-  return {
-    name: "hindsight_recall_status",
-    description:
-      "Report what THIS session's automatic memory is doing right now: the configured source, " +
-      "whether background recall is on, and the last background request's state — pending, ready, " +
-      "appended to step context, skipped (duplicate/empty/turn ended/newer prompt/no free transport), cancelled or failed. " +
-      "Use it before claiming memory was unavailable or that nothing was found.",
-    parameters: { type: "object", properties: {} },
-    async run(_args, workspace, sessionId) {
-      // Channel mode reports all three paths, because the caller's question ("did memory arrive?")
-      // now has three answers. Categories only: never a prompt, never a fact, never a body.
-      if (workspace.core.recallChannelMode === true) {
-        const channels = workspace.core.recallChannels;
-        const line =
-          `Channels: sync ${channels.sync.depth}, background prompt ${channels.backgroundPrompt.depth}, ` +
-          `background assistant ${channels.backgroundAssistant.depth}.`;
-        if (channels.allOff) {
-          return `${line} Every channel is off: no automatic memory this session.`;
-        }
-        if (workspace.core.autoMemoryDisabled) {
-          return `${line} Automatic memory is off for this session.`;
-        }
-        const status = backgroundRecall.status(sessionId);
-        const b =
-          status === undefined
-            ? "Background prompt channel: nothing has run in this session."
-            : `Background prompt channel: ${status.state}${
-                status.reason === undefined ? "" : ` (${status.reason})`
-              } for turn ${status.turn}, asked at step ${status.step}.`;
-        const assistantSession = liveAgents.get(sessionId)?.session;
-        const assistant = assistantSession
-          ? assistantRecall.status(assistantSession)
-          : { unread: 0 };
-        const c = `Background assistant channel: ${assistant.unread} unread${
-          assistant.last === undefined ? "" : `, last ${assistant.last}`
-        }.`;
-        return `${line} ${b} ${c} ${backgroundRecall.inFlight} background request(s) in flight.`;
-      }
-      if (workspace.core.assistantRecallEnabled) {
-        return "Experimental assistant-text recall is enabled; prompt-based recall status does not track it.";
-      }
-      const cadence = workspace.core.autoInjectEveryTurn ? "every message" : "once per session";
-      const mode = workspace.core.autoInjectMode;
-      if (!workspace.core.backgroundRecallEnabled) {
-        return (
-          `Background recall is off. Automatic memory uses the synchronous "${mode}" path ` +
-          `(${cadence}); no background request is running.`
-        );
-      }
-      const status = backgroundRecall.status(sessionId);
-      const flight = `${backgroundRecall.inFlight} background request(s) in flight.`;
-      if (!status) {
-        return `No background recall has run in this session in this process. Raw recall, ${cadence}; ${flight}`;
-      }
-      const where = `turn ${status.turn}, asked at step ${status.step}`;
-      const facts = status.facts === undefined ? "" : ` (${status.facts} facts)`;
-      switch (status.state) {
-        case "pending":
-          return `Background recall is pending for ${where}; it can be delivered on a later step of that same turn. ${flight}`;
-        case "ready":
-          return `Background recall is ready${facts} for ${where}, not yet delivered. ${flight}`;
-        case "injected":
-          return `Background recall was injected${facts} into the proposed step context for ${where} (model receipt not confirmed). ${flight}`;
-        case "skipped": {
-          const why =
-            status.reason === "duplicate"
-              ? "a duplicate context block was suppressed"
-              : status.reason === "empty"
-              ? "the bank returned no matches"
-              : status.reason === "turn-ended"
-                ? "the turn ended before a later step could carry it"
-                : status.reason === "superseded"
-                  ? "a newer prompt replaced it"
-                  : status.reason === "saturated"
-                    ? "no background transport was free, so it was skipped rather than queued"
-                    : "it produced nothing to deliver";
-          return `Background recall was skipped for ${where}: ${why}. ${flight}`;
-        }
-        case "cancelled":
-          return `Background recall for ${where} was cancelled (turn ended or session disposed); nothing was delivered. ${flight}`;
-        case "failed":
-          return `Background recall for ${where} failed (${status.reason === "timeout" ? "timed out" : "transport error"}); nothing was delivered. ${flight}`;
-        default:
-          return `Background recall for ${where} is idle. ${flight}`;
-      }
-    },
-  };
-}
-
 /**
  * Register the hindsight_* suite on `ctx.tools`.
  *
@@ -1435,7 +1094,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
   // Registration is descriptive only: a disabled launch cwd must not hide tools from enabled
   // workspaces served later. The inert client is never sent a request; execute binds the caller.
   const registrationSpecs = buildKnowledgeTools(new HindsightClient({ apiUrl: "http://127.0.0.1:9077", bank: "registration-only" }), "registration-only");
-  for (const definition of [...compactionToolDefinitions(), backgroundStatusTool()]) {
+  for (const definition of compactionToolDefinitions()) {
     toolCtx.tools.register({
       name: definition.name,
       description: definition.description,
@@ -1533,7 +1192,7 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
       for (;;) {
         const workspace = workspaceForAgent(agent);
         contextualAgents.set(id, agent);
-        const selected = workspace?.core.recallMode ?? "legacy";
+        const selected = workspace?.core.contextualPolicy.enabled ? "contextual" : "off";
         const previous = lastModes.get(id);
         if (previous && (previous.mode !== selected || previous.core !== workspace?.core)) {
           const old = contextualSessions.get(id);
@@ -1567,14 +1226,20 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   // The wrapper matters for typing as well as intent: `agent/created` is `serial`, so its listener
   // is AWAITED before creation resolves, and it must return `undefined` rather than a value.
   // `sessionStart` never awaits anything, which is the property that keeps it safe here.
-  ctx.on("agent/session-start", hooks.sessionStart);
-  ctx.on("agent/created", (payload) => void hooks.sessionStart(payload));
+  const sessionStart = (payload: Parameters<typeof hooks.sessionStart>[0]) => {
+    // Register the public owner synchronously: the first committed user event can precede
+    // pre-step. Do not initialize by replaying history or evaluate settings as an event.
+    contextualAgents.set(payload.agent.session.header.id, payload.agent);
+    hooks.sessionStart(payload);
+  };
+  ctx.on("agent/session-start", sessionStart);
+  ctx.on("agent/created", (payload) => void sessionStart(payload));
   // `prepend: true` puts this listener outermost, so the injection is appended AFTER every other
   // contributor's messages — the memory block reads last, closest to the model's turn.
   ctx.on("agent/pre-step", async (payload, next) => {
     return serialMode(payload.agent.session.header.id, async () => {
       const mode = await resolveMode(payload.agent);
-      return mode ? await mode.adapter.preStep(payload.agent.session, payload.signal, next) as PreStepDecision : hooks.preStep(payload, next);
+      return mode ? await mode.adapter.preStep(payload.agent.session, payload.signal, () => hooks.preStep(payload, next)) as PreStepDecision : hooks.preStep(payload, next);
     });
   }, { prepend: true });
   ctx.on("agent/turn-stopping", hooks.turnStopping);
@@ -1589,10 +1254,19 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   // untagged listener receives every session in the process, which is what one-process-many-repos
   // requires; `hooks.onSessionEvent` drops the ones this plugin does not track.
   ctx.on("session/event", (session, event) => {
-    const mode = contextual && "adapter" in contextual ? contextual : contextualSessions.get(session.header.id);
     const agent = contextualAgents.get(session.header.id);
-    const active = !agent || workspaceForAgent(agent)?.core.contextualPolicy.enabled === true;
-    if (mode && active) void mode.adapter.committed(session, event);
+    if (agent && contextual) {
+      // Resolve and admit in the same queue as pre-step/config transitions, so replay cannot
+      // consume a genuine event first. Capture master-off intent now, not after a later edit.
+      const admitted = "adapter" in contextual || workspaceForAgent(agent)?.core.contextualPolicy.enabled === true;
+      if (admitted) void serialMode(session.header.id, async () => {
+        if (contextualAgents.get(session.header.id) !== agent) return; // disposed generation
+        const mode = await resolveMode(agent);
+        if (contextualAgents.get(session.header.id) === agent) await mode?.adapter.committed(session, event);
+      }).catch(error => log?.error(HARNESS, "contextual event admission failed", { error: describeError(error) }));
+    } else if (contextual && "adapter" in contextual) {
+      void contextual.adapter.committed(session, event);
+    }
     hooks.onSessionEvent(session, event);
   });
   if (contextual) {

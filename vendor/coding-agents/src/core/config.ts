@@ -1,3 +1,4 @@
+import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * ONE config file: ~/.hindsight/coding-agent.json.
  *
@@ -36,19 +37,7 @@ import {
   RETAIN_EXTRACTION_MODES,
   type RetainExtractionMode,
 } from "./missions";
-import {
-  channelRecallOptions,
-  legacyRecallPolicyOf,
-  resolveRecallChannels,
-  RECALL_CHANNEL_CONFIG_KEYS,
-  RECALL_CHANNEL_KEYS,
-  RECALL_CHANNEL_NAMES,
-  type LegacyRecallPolicy,
-  type RecallChannelDepth,
-  type RecallChannelName,
-  type RecallChannelRaw,
-  type RecallChannels,
-} from "./recall-channels";
+
 
 /** Default config-file path: ~/.hindsight/coding-agent.json */
 export // HINDSIGHT_CONFIG joins the two env exceptions (diag/log files): it points at THE config file,
@@ -63,12 +52,8 @@ export const DEFAULT_DAEMON_PROFILE = "coding-agent";
 
 /** Incremental git-sync settings (see core/sync.ts). */
 /** The config file's shape — every field optional; omitted fields take the documented default. */
-export interface RawConfig {
-  recallMode?: "legacy" | "contextual";
-  contextualWindow?: number;
-  contextualQueryChars?: number;
-  contextualBudget?: "low" | "mid" | "high";
-  contextualSources?: string;
+export interface RawConfig extends Partial<AutorecallSettings> {
+
   /** Where memory lives. All three modes speak the same HTTP API; they differ only in who runs it:
    *   "cloud"       — Hindsight Cloud (the default `apiUrl`)
    *   "self-hosted" — a Hindsight server you run; set `apiUrl` to it
@@ -255,57 +240,9 @@ export interface RawConfig {
    *  Pays off only on a bank that answers within that budget: a source that always times out turns
    *  "one empty block per session" into one per turn. Deliberately NOT content-truncating to fit. */
   autoInjectEveryTurn?: boolean;
-  /**
-   * Ask the bank for the turn's raw recall WITHOUT holding the first step, and inject the answer on
-   * a later step of the SAME turn (default false).
-   *
-   * Opt-in and DSH-only, because it needs a lifecycle a one-shot hook harness does not have: a
-   * current-turn coordinate and a cancellable step signal. Active only with `autoInject: "recall"`
-   * — the raw source — and only when the host supplies `{turn, step, signal}`; otherwise the
-   * synchronous path runs exactly as before.
-   *
-   * The honest cost: an answer that never gets a continuation (a one-step turn) is simply not
-   * delivered. Nothing is carried into the next turn, and the status reports `skipped`/`pending`
-   * rather than pretending memory arrived.
-   */
-  backgroundRecall?: boolean;
-  /** DSH only: query completed assistant continuation text instead of the user prompt. */
-  backgroundRecallFromAssistant?: boolean;
-  /**
-   * Depth of the SYNCHRONOUS channel (A) — the retrieval awaited before a step's first model call:
-   * "off" | "low" | "mid" | "high". Absent keeps the pre-channel policy (`recallOptions.budget`).
-   *
-   * `off` does not mean "no memory": it means this channel never runs, so a turn can still receive
-   * the background prompt (B) or assistant (C) channel. All three channels off is the explicit
-   * "no automatic memory" choice, and `autoInject: "none"` still means the same thing it always did.
-   */
-  syncRecallDepth?: RecallChannelDepth;
-  /** Cap on the fact text channel A may inject, in tokens; 0 = send no `max_tokens` at all. */
-  syncRecallMaxTokens?: number;
-  /**
-   * Depth of the BACKGROUND PROMPT channel (B): the same user prompt asked without holding the
-   * step, delivered on a later step of that turn. Absent keeps the `backgroundRecall` boolean's
-   * behaviour, so a config that never carried this key cannot change.
-   */
-  backgroundPromptDepth?: RecallChannelDepth;
-  /** Cap for channel B, in tokens; 0 = send no `max_tokens` at all. */
-  backgroundPromptMaxTokens?: number;
-  /**
-   * Depth of the BACKGROUND ASSISTANT channel (C): committed intermediate assistant tool-call text
-   * of the same turn. Absent keeps `backgroundRecall`/`backgroundRecallFromAssistant`.
-   *
-   * Independent of B on purpose: a turn may run both, they are scheduled against one per-session
-   * flight, and neither derives its depth from the other.
-   */
-  backgroundAssistantDepth?: RecallChannelDepth;
-  /** Cap for channel C, in tokens; 0 = send no `max_tokens` at all. */
-  backgroundAssistantMaxTokens?: number;
-  /** @deprecated Use `autoInject`. Still honoured: false = `autoInject: "none"`, true = "reflect";
-   *  ignored when `autoInject` is set. Setting it logs a deprecation warning. */
+  /** @deprecated Non-recall compatibility for the existing synthesis setting. */
   autoReflect?: boolean;
-  /** Knowledge pages ONE search returns (default 3). Applies wherever the bank is searched: the
-   *  `autoInject: "pages"` injection, the reflect fallback, and the agent's
-   *  `hindsight_search_knowledge_pages` tool — the limit lives on the client so they can't drift. */
+  /** Knowledge pages returned per search. */
   pageSearchLimit?: number;
   /** Recall-request overrides, merged key-by-key into the body every recall sends (the
    *  `autoInject: "recall"` source and the reflect fallback) — `{"types": ["world",
@@ -503,12 +440,8 @@ export interface RawConfig {
 }
 
 /** Fully-resolved config: every field present. */
-export interface Config {
-  recallMode: "legacy" | "contextual";
-  contextualWindow: number;
-  contextualQueryChars: number;
-  contextualBudget: "low" | "mid" | "high";
-  contextualSources: string;
+export interface Config extends AutorecallSettings {
+
   serverMode: "cloud" | "self-hosted" | "daemon";
   /** The EFFECTIVE base URL. In daemon mode this is already 127.0.0.1:{apiPort}, so every caller
    *  that builds a client keeps working without knowing which mode is active. */
@@ -564,20 +497,6 @@ export interface Config {
   autoInject: AutoInject;
   /** Re-ask the configured retrieval source on every user turn — see RawConfig.autoInjectEveryTurn. */
   autoInjectEveryTurn: boolean;
-  /** Opt-in background raw recall — see RawConfig.backgroundRecall. */
-  backgroundRecall: boolean;
-  backgroundRecallFromAssistant: boolean;
-  /** The three channels' resolved depths and caps — see RawConfig.syncRecallDepth. */
-  recallChannels: RecallChannels;
-  /**
-   * The PRE-channel policy the file/environment still describes: `recallOptions.budget`,
-   * `recallOptions.max_tokens` and the two opt-in booleans.
-   *
-   * Kept because resolving a channel REWRITES `recallOptions` (the synchronous channel IS that
-   * body), which would otherwise destroy the values the background channels inherit and the ones
-   * the settings page must keep showing as still-in-force. Never mutated by a channel.
-   */
-  legacyRecall: LegacyRecallPolicy;
   /**
    * Keys `recallOptions` deliberately omits, applied by the client AFTER it merges its defaults.
    * `["max_tokens"]` when the synchronous channel's cap is 0: the body carries no cap and the
@@ -919,8 +838,8 @@ function resolveDefaultBankConfig(raw: RawConfig["defaultBankConfig"]): Record<s
 }
 
 /** Apply defaults to a raw (file) config. Pure — the single place the defaults live. */
-export type AutoInject = "reflect" | "pages" | "recall" | "none";
-const AUTO_INJECT_MODES: readonly AutoInject[] = ["reflect", "pages", "recall", "none"];
+export type AutoInject = "reflect" | "pages" | "none";
+const AUTO_INJECT_MODES: readonly AutoInject[] = ["reflect", "pages", "none"];
 
 /**
  * How a compacted span is offered back to the model.
@@ -970,42 +889,10 @@ export function resolveConfig(raw: RawConfig = {}): Config {
   // non-finite delay, so a typo must resolve to a usable default instead of a reflect that fails on
   // every call. Resolved once because the tool deadline inherits it.
   const reflectTimeoutMs = positiveMs(raw.reflectTimeoutMs, DEFAULT_REFLECT_TIMEOUT_MS);
-  // The three channels are resolved ONCE, before the body, because the synchronous channel's depth
-  // and cap ARE the automatic `recallOptions` body. `off` leaves the body untouched rather than
-  // writing `budget: "off"` into a wire object the API would reject; every call site skips the
-  // request instead (see core/auto-inject.ts and RuntimeCore.recallBackground).
-  const recallChannels = resolveRecallChannels(raw);
-  const legacyRecall = legacyRecallPolicyOf(raw);
-  const baseRecallOptions: Record<string, unknown> =
-    raw.recallOptions && typeof raw.recallOptions === "object" && !Array.isArray(raw.recallOptions)
-      ? { ...raw.recallOptions }
-      : {};
-  // A cap of 0 is this plugin's documented "send no `max_tokens`, the server decides" (fields.ts,
-  // README, the settings schema) — and the recall API has no zero-token request, so the VALUE must
-  // not travel either. It is dropped from the body; an explicit 0 otherwise reached the wire as a
-  // literal `"max_tokens": 0`.
-  const zeroCap = baseRecallOptions.max_tokens === 0;
-  if (zeroCap) delete baseRecallOptions.max_tokens;
-  const recallOptions =
-    recallChannels.configured && recallChannels.sync.depth !== "off"
-      ? channelRecallOptions(baseRecallOptions, recallChannels.sync)
-      : baseRecallOptions;
-  // A key the body does not carry is only "no cap" when something CHOSE that: a 0 in this layer, a
-  // layer that states the omission (the settings page, whose "no cap" is an absent key and nothing
-  // else), or the synchronous channel's own cap of 0. An absent key nobody cleared is the
-  // documented default — the client's 2000 — and must keep sending it.
-  //
-  // The old condition was the channel branch alone, where the synchronous channel happened to
-  // rewrite the body. Every profile WITHOUT a channel key — every profile that predates 0.4.0 —
-  // therefore sent the client's 2000 for a cap the settings page had deliberately cleared, so the
-  // changelog's "0 survives the client constructor" held in exactly one mode.
-  const declaredOmit = Array.isArray(raw.recallOmit)
-    ? raw.recallOmit.filter((key): key is string => typeof key === "string")
-    : [];
-  const omitsCap =
-    !("max_tokens" in recallOptions) &&
-    (zeroCap || declaredOmit.includes("max_tokens") || (recallChannels.configured && recallChannels.sync.depth !== "off"));
-  const recallOmit = omitsCap ? ["max_tokens"] : [];
+  const recallOptions = raw.recallOptions && typeof raw.recallOptions === "object" && !Array.isArray(raw.recallOptions) ? { ...raw.recallOptions } : {};
+  const zeroCap = recallOptions.max_tokens === 0;
+  if (zeroCap) delete recallOptions.max_tokens;
+  const recallOmit = zeroCap || raw.recallOmit?.includes("max_tokens") ? ["max_tokens"] : [];
   return {
     serverMode,
     // Daemon mode resolves the URL HERE rather than at each call site: every entry point already
@@ -1087,15 +974,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     recallToolMaxTokens: resolveRecallToolMaxTokens(raw),
     autoInject: resolveAutoInject(raw),
     autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
-    backgroundRecall: raw.backgroundRecall === true,
-    backgroundRecallFromAssistant: raw.backgroundRecallFromAssistant === true,
-    recallMode: raw.recallMode === "contextual" ? "contextual" : "legacy",
-    contextualWindow: Number.isSafeInteger(raw.contextualWindow) && raw.contextualWindow! > 0 && raw.contextualWindow! <= 1000 ? raw.contextualWindow! : 12,
-    contextualQueryChars: Number.isSafeInteger(raw.contextualQueryChars) && raw.contextualQueryChars! > 0 && raw.contextualQueryChars! <= 100000 ? raw.contextualQueryChars! : 2000,
-    contextualBudget: raw.contextualBudget === "mid" || raw.contextualBudget === "high" ? raw.contextualBudget : "low",
-    contextualSources: ["user_text", "assistant_text", "tool_title"].filter(k => (raw.contextualSources ?? "user_text+assistant_text+tool_title").split("+").includes(k)).join("+"),
-    recallChannels,
-    legacyRecall,
+    ...autorecallOf(raw),
     recallOmit,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
     // Same shape as retainMetadata: an object, or nothing. An array would spread into numeric
@@ -1268,14 +1147,6 @@ const ENV_KEYS = {
   recallToolBudget: "HINDSIGHT_RECALL_TOOL_BUDGET",
   recallToolMaxTokens: "HINDSIGHT_RECALL_TOOL_MAX_TOKENS",
   autoInject: "HINDSIGHT_AUTO_INJECT",
-  backgroundRecall: "HINDSIGHT_BACKGROUND_RECALL",
-  backgroundRecallFromAssistant: "HINDSIGHT_BACKGROUND_RECALL_FROM_ASSISTANT",
-  syncRecallDepth: "HINDSIGHT_SYNC_RECALL_DEPTH",
-  syncRecallMaxTokens: "HINDSIGHT_SYNC_RECALL_MAX_TOKENS",
-  backgroundPromptDepth: "HINDSIGHT_BACKGROUND_PROMPT_DEPTH",
-  backgroundPromptMaxTokens: "HINDSIGHT_BACKGROUND_PROMPT_MAX_TOKENS",
-  backgroundAssistantDepth: "HINDSIGHT_BACKGROUND_ASSISTANT_DEPTH",
-  backgroundAssistantMaxTokens: "HINDSIGHT_BACKGROUND_ASSISTANT_MAX_TOKENS",
   pageSearchLimit: "HINDSIGHT_PAGE_SEARCH_LIMIT",
   toolGuideExtra: "HINDSIGHT_TOOL_GUIDE_EXTRA",
   autoReflect: "HINDSIGHT_AUTO_REFLECT",
@@ -1314,8 +1185,6 @@ const ENV_BOOLEANS = new Set<keyof RawConfig>([
   "compactionRetain",
   "codeFactEnabled",
   "autoReflect",
-  "backgroundRecall",
-  "backgroundRecallFromAssistant",
   "autoSeed",
   "codebaseSurvey",
   "autoUpdate",
@@ -1332,9 +1201,6 @@ const ENV_NUMBERS = new Set<keyof RawConfig>([
   "reflectToolTimeoutMs",
   "recallTimeoutMs",
   "recallToolMaxTokens",
-  "syncRecallMaxTokens",
-  "backgroundPromptMaxTokens",
-  "backgroundAssistantMaxTokens",
   "injectTimeoutMs",
   "pageSearchLimit",
   "pageRefreshEveryTurns",
@@ -1512,131 +1378,8 @@ function overrideFields(section: object): Record<string, unknown> {
 function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
   const full = resolveConfig(patch);
   const out: Partial<Config> = {};
-  const touched = RECALL_CHANNEL_CONFIG_KEYS.filter((key) => key in patch);
   for (const key of Object.keys(patch) as (keyof RawConfig)[]) {
-    // The six channel keys have no same-named resolved field: they resolve into `recallChannels`
-    // and rewrite `recallOptions`, so the generic copy below can only ever carry the defaults a
-    // patch-alone resolve invented. They are handled as one derived group after the loop.
-    if ((RECALL_CHANNEL_CONFIG_KEYS as readonly string[]).includes(key)) continue;
-    if (key === "recallOptions" && touched.length > 0) continue;
-    if (key in full)
-      (out as Record<string, unknown>)[key] = (full as unknown as Record<string, unknown>)[key];
-  }
-  // A patch that names a channel, the automatic body, or one of the two legacy background booleans
-  // re-derives the whole channel group. The booleans belong here because they are the LEGACY input
-  // the background channels inherit: `banks.<id>: { backgroundRecall: true }` is a real opt-in for
-  // that bank, and recomputing only on channel/body patches left B (and C) `off` while
-  // `cfg.backgroundRecall` said `true` — the runtime gate reads the channel depth, so the bank was
-  // silently memory-less.
-  if (
-    touched.length > 0 ||
-    "recallOptions" in patch ||
-    // A layer that states an omission (the settings page's "no cap") has to re-derive the body too,
-    // or the generic copy below would carry the omission alone and leave the outer cap in place.
-    "recallOmit" in patch ||
-    "backgroundRecall" in patch ||
-    "backgroundRecallFromAssistant" in patch
-  ) {
-    const patched = (key: string): unknown => (key in patch ? (patch as Record<string, unknown>)[key] : undefined);
-    // A channel the patch does not name keeps what it had — but only the parts that were EXPLICIT
-    // are fed back as raw keys. An inherited depth/cap must stay inherited, or a bank section that
-    // names one channel would silently freeze the others' legacy values as if the section chose
-    // them (and would also claim them in the effective-view superseded report).
-    const carried = (name: (typeof RECALL_CHANNEL_NAMES)[number]): {
-      depth: unknown;
-      cap: unknown;
-    } => {
-      const policy = cfg.recallChannels[name];
-      return {
-        depth: policy.depthExplicit ? policy.depth : undefined,
-        cap: policy.capExplicit ? (policy.maxTokens === undefined ? 0 : policy.maxTokens) : undefined,
-      };
-    };
-    const rawChannel = (name: (typeof RECALL_CHANNEL_NAMES)[number]): RecallChannelRaw => {
-      const keys = RECALL_CHANNEL_KEYS[name];
-      const had = carried(name);
-      const depth = keys.depth in patch ? patched(keys.depth) : had.depth;
-      const cap = keys.maxTokens in patch ? patched(keys.maxTokens) : had.cap;
-      return { [keys.depth]: depth, [keys.maxTokens]: cap } as RecallChannelRaw;
-    };
-    const patchOptions =
-      patch.recallOptions && typeof patch.recallOptions === "object" && !Array.isArray(patch.recallOptions)
-        ? (patch.recallOptions as Record<string, unknown>)
-        : undefined;
-    // The legacy base this bank resolves against: the patch's own automatic body when it names
-    // one (a bank section REPLACES that object, as it always has), otherwise the file's pre-channel
-    // values — the only place they survive, because resolving A rewrote `cfg.recallOptions`.
-    // `undefined` in the record means the file or the page DELIBERATELY cleared the cap (a raw 0),
-    // and it is carried as that 0: `legacyRecallPolicyOf` reads 0 as "no cap", while an ABSENT key
-    // means the default 2000. Omitting the key here rebuilt the section's inherited cap as 2000,
-    // which is the merge path's own version of "the cleared cap comes back" — every channel that
-    // did not name its own cap then sent it.
-    const legacyOptions: Record<string, unknown> = patchOptions
-      ? { ...patchOptions }
-      : {
-          budget: cfg.legacyRecall.rawBudget === undefined ? cfg.legacyRecall.budget : cfg.legacyRecall.rawBudget,
-          max_tokens: cfg.legacyRecall.maxTokens ?? 0,
-        };
-    // The two legacy booleans are part of the SAME legacy layer as the automatic body: a section may
-    // switch its own background channel on (or off) and that choice is what its inherited channel
-    // depths must come from. Only a boolean the patch NAMES wins; an absent one stays global.
-    const legacyBooleans = {
-      backgroundRecall: "backgroundRecall" in patch ? patch.backgroundRecall === true : cfg.backgroundRecall,
-      backgroundRecallFromAssistant:
-        "backgroundRecallFromAssistant" in patch
-          ? patch.backgroundRecallFromAssistant === true
-          : cfg.backgroundRecallFromAssistant,
-    };
-    const merged = resolveRecallChannels({
-      recallOptions: legacyOptions,
-      ...legacyBooleans,
-      ...rawChannel("sync"),
-      ...rawChannel("backgroundPrompt"),
-      ...rawChannel("backgroundAssistant"),
-    });
-    out.recallChannels = merged;
-    // `legacyRecallPolicyOf` reads the raw ENVELOPE (`{ recallOptions, backgroundRecall, ... }`), not
-    // the body: passing the body made it fall back to the defaults, so a replaced `recallOptions`
-    // lost the very budget/cap it had just set. The next partial resolve then rebuilt every
-    // inherited channel from the false record — a bank naming one channel moved the others.
-    if (patchOptions || "backgroundRecall" in patch || "backgroundRecallFromAssistant" in patch) {
-      out.legacyRecall = legacyRecallPolicyOf({ recallOptions: legacyOptions, ...legacyBooleans });
-    }
-    // A's body: the base minus its legacy budget/cap, plus the resolved sync policy. `undefined`
-    // cap means the key is absent and `recallOmit` tells the client not to re-add its default.
-    // With no channel configured the body is exactly what the patch/file says, including a
-    // patch-level `budget`/`max_tokens` — nothing here may quietly drop it.
-    const body: Record<string, unknown> = patchOptions
-      ? { ...patchOptions }
-      : { ...cfg.recallOptions };
-    // A cap of 0 means the same thing in a section as in the file: send none. The API has no
-    // zero-token request, so the value is dropped here exactly as `resolveConfig` drops it — a
-    // section that only re-derived a channel must not put a literal 0 on the wire.
-    const zeroCap = body.max_tokens === 0;
-    if (zeroCap) delete body.max_tokens;
-    if (merged.configured) {
-      delete body.budget;
-      delete body.max_tokens;
-    }
-    const recallOptions =
-      merged.configured && merged.sync.depth !== "off" ? channelRecallOptions(body, merged.sync) : body;
-    out.recallOptions = recallOptions;
-    // The same rule as `resolveConfig`, and it has to be stated here too: a section whose body
-    // carries no cap must not fall back to the client's default 2000 when the omission was a
-    // choice. That choice is either this section's own (`max_tokens: 0`, or a stated omission) or
-    // the outer config's, which a section that does NOT replace the body inherits — the body it
-    // inherits already lost the key, so its absence is all this merge can see.
-    const declaredOmit = Array.isArray(patch.recallOmit)
-      ? patch.recallOmit.filter((key): key is string => typeof key === "string")
-      : [];
-    const inheritedOmit = patchOptions === undefined && cfg.recallOmit.includes("max_tokens");
-    const omitsCap =
-      !("max_tokens" in recallOptions) &&
-      (zeroCap ||
-        declaredOmit.includes("max_tokens") ||
-        inheritedOmit ||
-        (merged.configured && merged.sync.depth !== "off"));
-    out.recallOmit = omitsCap ? ["max_tokens"] : [];
+    if (key in full) (out as Record<string, unknown>)[key] = (full as unknown as Record<string, unknown>)[key];
   }
   // The legacy key resolves into a differently-named field, so the loop above can't carry it.
   if ("autoReflect" in patch && !("autoInject" in patch)) out.autoInject = full.autoInject;

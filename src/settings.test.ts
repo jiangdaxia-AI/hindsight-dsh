@@ -42,7 +42,7 @@ describe("Config schema", () => {
     const validate = Config as unknown as (value: unknown) => Record<string, unknown>;
     expect(() => validate({})).not.toThrow();
     // Volatile fields arrive as live references; `readSettings` is the host's own unwrapping.
-    expect(readSettings(validate({}))).toMatchObject({ injectTimeoutMs: 7000, autoInjectEveryTurn: false, backgroundRecall: false });
+    expect(readSettings(validate({}))).toMatchObject({ injectTimeoutMs: 7000, autoInjectEveryTurn: false });
     expect(readSettings(validate({ injectTimeoutMs: 40000 }))).toMatchObject({ injectTimeoutMs: 40000 });
     expect(() => validate({ injectTimeoutMs: -1 })).toThrow();
   });
@@ -179,160 +179,12 @@ describe("toRuntimeConfig", () => {
   });
 });
 
-/**
- * Automatic and explicit recall policy, projected through the settings document.
- *
- * Two properties matter more than the mapping itself:
- *  - an UNOWNED document projects nothing, so a page written before these fields existed cannot
- *    reset a hand-configured `recallOptions` by saving some unrelated switch;
- *  - the keys the page does not render survive, because `recallOptions` is a raw passthrough object.
- */
-describe("recall policy in toRuntimeConfig", () => {
-  it("projects nothing before the page owns the policy", () => {
-    expect(toRuntimeConfig({ adopted: true, autoRecallBudget: "high" })).toEqual({});
-    expect(
-      toRuntimeConfig({ adopted: true, autoRecallTypes: "world", recallToolBudget: "high" })
-    ).toEqual({});
+describe("manual recall settings remain independent", () => {
+  it("requires per-field ownership", () => {
+    expect(toRuntimeConfig({ adopted: true, recallToolBudget: "high" })).toEqual({});
+    expect(toRuntimeConfig({ ownedFields: '["recallToolBudget","recallToolMaxTokens"]', recallToolBudget: "high", recallToolMaxTokens: 9000 })).toEqual({ recallToolBudget: "high", recallToolMaxTokens: 9000 });
   });
-
-  it("projects types, depth and cap once owned, keeping the keys the page does not render", () => {
-    const raw = toRuntimeConfig({
-      adopted: true,
-      recallPolicyOwned: true,
-      autoRecallTypes: "world+experience",
-      autoRecallBudget: "mid",
-      autoRecallMaxTokens: 4096,
-      recallOptionsBase: JSON.stringify({ include: { entities: null }, prefer_observations: true }),
-    });
-    expect(raw.recallOptions).toEqual({
-      include: { entities: null },
-      prefer_observations: true,
-      types: ["world", "experience"],
-      budget: "mid",
-      max_tokens: 4096,
-    });
-  });
-
-  it("sends `types: null` for the 'all classes' pick", () => {
-    const raw = toRuntimeConfig({
-      adopted: true,
-      recallPolicyOwned: true,
-      autoRecallTypes: "all",
-      autoRecallBudget: "low",
-      autoRecallMaxTokens: 2000,
-    });
-    expect(raw.recallOptions).toEqual({ types: null, budget: "low", max_tokens: 2000 });
-  });
-
-  it("omits max_tokens at 0 instead of sending a sentinel", () => {
-    const raw = toRuntimeConfig({
-      adopted: true,
-      recallPolicyOwned: true,
-      autoRecallTypes: "observation",
-      autoRecallBudget: "low",
-      autoRecallMaxTokens: 0,
-      recallOptionsBase: JSON.stringify({ include: { entities: null } }),
-    });
-    expect(raw.recallOptions).toEqual({ include: { entities: null }, types: ["observation"], budget: "low" });
-    expect("max_tokens" in (raw.recallOptions ?? {})).toBe(false);
-  });
-
-  it("ignores an unreadable base instead of dropping the policy with it", () => {
-    const raw = toRuntimeConfig({
-      adopted: true,
-      recallPolicyOwned: true,
-      autoRecallTypes: "observation",
-      autoRecallBudget: "low",
-      autoRecallMaxTokens: 1000,
-      recallOptionsBase: "{not json",
-    });
-    expect(raw.recallOptions).toEqual({ types: ["observation"], budget: "low", max_tokens: 1000 });
-  });
-
-  it("projects the explicit tool policy, and omits a zero or oversized cap", () => {
-    expect(
-      toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolBudget: "high", recallToolMaxTokens: 9000 })
-    ).toEqual({ recallToolBudget: "high", recallToolMaxTokens: 9000 });
-    expect(
-      toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolBudget: "low", recallToolMaxTokens: 0 })
-    ).toEqual({ recallToolBudget: "low" });
-    expect(toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolMaxTokens: 1_000_001 })).toEqual({});
-    expect(toRuntimeConfig({ adopted: true, recallPolicyOwned: true, recallToolMaxTokens: 1.5 })).toEqual({});
-  });
-
-  it("keeps an untouched page's exact projection — no recall keys appear by default", () => {
-    expect(toRuntimeConfig({ adopted: true, retainSessions: false })).toEqual({ retainSessions: false });
-  });
-});
-
-/**
- * The three channel keys through the settings projection.
- *
- * Two properties, because both are ways this could go wrong silently:
- *  - each key is projected INDEPENDENTLY: naming one channel must not carry (or claim) another;
- *  - a document that never carried them projects NONE of them, so a 0.3.1 profile is untouched —
- *    while an explicit `off` IS sent, because absence and "off" are different decisions.
- */
-describe("recall channels in toRuntimeConfig", () => {
-  it("projects nothing when the six keys are absent", () => {
-    expect(toRuntimeConfig({ adopted: true, recallPolicyOwned: true, autoRecallBudget: "mid" })).toEqual({
-      recallOptions: { budget: "mid" },
-    });
-    expect(toRuntimeConfig({ ownedFields: JSON.stringify(["retainSessions"]), retainSessions: false })).toEqual({
-      retainSessions: false,
-    });
-  });
-
-  it("projects one channel without claiming the others", () => {
-    const raw = toRuntimeConfig({
-      ownedFields: JSON.stringify(["syncRecallDepth"]),
-      syncRecallDepth: "high",
-    });
-    expect(raw.syncRecallDepth).toBe("high");
-    expect("backgroundPromptDepth" in raw).toBe(false);
-    expect("backgroundAssistantDepth" in raw).toBe(false);
-    expect("recallOptions" in raw).toBe(false);
-  });
-
-  it("sends an explicit off instead of dropping it", () => {
-    const raw = toRuntimeConfig({
-      ownedFields: JSON.stringify(["syncRecallDepth", "backgroundPromptDepth"]),
-      syncRecallDepth: "off",
-      backgroundPromptDepth: "off",
-    });
-    expect(raw.syncRecallDepth).toBe("off");
-    expect(raw.backgroundPromptDepth).toBe("off");
-  });
-
-  it("projects each cap, keeping 0 as 'omit max_tokens'", () => {
-    const raw = toRuntimeConfig({
-      ownedFields: JSON.stringify(["syncRecallMaxTokens", "backgroundAssistantMaxTokens"]),
-      syncRecallMaxTokens: 0,
-      backgroundAssistantMaxTokens: 512,
-    });
-    expect(raw.syncRecallMaxTokens).toBe(0);
-    expect(raw.backgroundAssistantMaxTokens).toBe(512);
-  });
-
-  it("refuses a cap the wire cannot carry", () => {
-    for (const value of [-1, 1.5, 1_000_001, Number.NaN]) {
-      expect(
-        toRuntimeConfig({
-          ownedFields: JSON.stringify(["backgroundPromptMaxTokens"]),
-          backgroundPromptMaxTokens: value,
-        })
-      ).toEqual({});
-    }
-  });
-
-  it("keeps the legacy automatic-recall projection while the sync channel is unowned", () => {
-    const raw = toRuntimeConfig({
-      adopted: true,
-      recallPolicyOwned: true,
-      autoRecallBudget: "mid",
-      autoRecallMaxTokens: 4096,
-    });
-    expect(raw.recallOptions).toEqual({ budget: "mid", max_tokens: 4096 });
-    expect("syncRecallDepth" in raw).toBe(false);
+  it("omits invalid or zero manual caps", () => {
+    for (const recallToolMaxTokens of [0, -1, 1.5, 1_000_001, Number.NaN]) expect(toRuntimeConfig({ ownedFields: '["recallToolMaxTokens"]', recallToolMaxTokens })).toEqual({});
   });
 });

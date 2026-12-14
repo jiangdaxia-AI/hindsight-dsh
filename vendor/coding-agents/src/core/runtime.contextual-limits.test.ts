@@ -7,7 +7,7 @@ import { buildContextualQuery } from "./contextual-query";
 describe("contextual background transport limits", () => {
   it("uses recall timeout independently of the legacy turn deadline and budgets returned tokens", async () => {
     const recallStructured = vi.fn(async () => []);
-    const cfg = resolveConfig({ recallMode: "contextual", injectTimeoutMs: 40000, recallTimeoutMs: 120000 });
+    const cfg = resolveConfig({ injectTimeoutMs: 40000, recallTimeoutMs: 120000 });
     const runtime = new RuntimeCore({ apiUrl: "https://synthetic.invalid", recallStructured } as unknown as HindsightClient, "bank", cfg);
     const policy = runtime.contextualPolicy;
     const query = buildContextualQuery([{ entryId: "u", kind: "user_text", text: "question" }], { maxCodePoints: 100 });
