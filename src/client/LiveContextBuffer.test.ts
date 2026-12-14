@@ -25,9 +25,9 @@ const hooks = vi.hoisted(() => {
   };
 });
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useState: hooks.state, useEffect: hooks.effect }));
-function draw(sessionId?: string) {
+function draw(sessionId?: string, active = true) {
   hooks.begin();
-  const tree = LiveContextBuffer({ sessionId, t: key => key });
+  const tree = LiveContextBuffer({ sessionId, active, t: key => key });
   const seen: ReactElement<Record<string, unknown>>[] = [];
   function walk(node: ReactNode): string {
     if (node == null || typeof node === "boolean") return "";
@@ -39,22 +39,50 @@ function draw(sessionId?: string) {
   }
   return { text: walk(tree), seen };
 }
+function start(sessionId?: string) {
+  const rendered = draw(sessionId);
+  (rendered.seen.find(element => element.type === Button)?.props.onClick as () => void)();
+  return draw(sessionId);
+}
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 afterEach(() => { hooks.reset(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("live buffer lifecycle", () => {
+  it("defaults off, does no reads and creates no entry DOM until explicitly started", () => {
+    const fetcher = vi.fn(() => new Promise<Response>(() => {})); vi.stubGlobal("fetch", fetcher);
+    const rendered = draw("a");
+    expect(rendered.text).toContain("live.viewerOff");
+    expect(rendered.text).toContain("live.startViewer");
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(rendered.seen.some(element => element.props["data-entry-id"])).toBe(false);
+    start("a");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    hooks.reset();
+    expect(draw("a").text).toContain("live.viewerOff");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("aborts an enabled observer when its retained panel is inactive and restarts on return", () => {
+    const fetcher = vi.fn(() => new Promise<Response>(() => {})); vi.stubGlobal("fetch", fetcher);
+    start("a");
+    expect(draw("a", false).text).toContain("live.hidden");
+    expect((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].signal?.aborted).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    draw("a", true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for (const call of fetcher.mock.calls as unknown as [string, RequestInit][]) expect(call[1].method).toBe("GET");
+  });
   it("does not fetch without a session and preserves no-session state", () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
-    expect(draw().text).toContain("live.noSession");
+    expect(start().text).toContain("live.noSession");
     expect(fetcher).not.toHaveBeenCalled();
   });
   it("pauses, resumes, aborts on session change and unmounts without mutations", () => {
     const fetcher = vi.fn(() => new Promise<Response>(() => {})); vi.stubGlobal("fetch", fetcher);
-    let rendered = draw("a");
+    let rendered = start("a");
     expect(fetcher).toHaveBeenCalledTimes(1);
     (rendered.seen.find(element => element.type === Button)?.props.onClick as () => void)();
     rendered = draw("a");
-    expect(rendered.text).toContain("live.paused");
+    expect(rendered.text).toContain("live.viewerOff");
     expect((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].signal?.aborted).toBe(true);
     (rendered.seen.find(element => element.type === Button)?.props.onClick as () => void)();
     draw("a"); expect(fetcher).toHaveBeenCalledTimes(2);
@@ -70,13 +98,31 @@ describe("live buffer lifecycle", () => {
     const doc = { hidden: false, addEventListener: (_: string, callback: () => void) => listeners.add(callback), removeEventListener: (_: string, callback: () => void) => listeners.delete(callback) };
     vi.stubGlobal("document", doc);
     const fetcher = vi.fn(() => new Promise<Response>(() => {})); vi.stubGlobal("fetch", fetcher);
-    draw("a"); doc.hidden = true; listeners.forEach(callback => callback());
+    start("a"); doc.hidden = true; listeners.forEach(callback => callback());
     expect(draw("a").text).toContain("live.hidden");
     expect((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].signal?.aborted).toBe(true);
     expect(fetcher).toHaveBeenCalledTimes(1);
     doc.hidden = false; listeners.forEach(callback => callback()); draw("a");
     expect(fetcher).toHaveBeenCalledTimes(2);
     hooks.reset(); expect(listeners.size).toBe(0);
+  });
+  it("mounts long text only on disclosure and does not carry expansion across sessions", async () => {
+    const text = "😀".repeat(4000);
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => Promise.resolve(Response.json({
+      status: "ready", sessionId: url.includes("sessionId=b") ? "b" : "a",
+      entries: [{ entryId: "same-id", kind: "user_text", text, truncated: false }],
+      selectedEntryIds: [], truncated: false, totalEntries: 1,
+    }))));
+    start("a"); await flush();
+    let rendered = draw("a");
+    expect(rendered.text).toContain("😀".repeat(120));
+    expect(rendered.seen.some(element => element.type === "pre")).toBe(false);
+    const disclosure = rendered.seen.find(element => element.type === "details")!;
+    (disclosure.props.onToggle as (event: unknown) => void)({ currentTarget: { open: true } });
+    rendered = draw("a");
+    expect(rendered.seen.find(element => element.type === "pre")?.props.children).toBe(text);
+    draw("b"); await flush();
+    expect(draw("b").seen.some(element => element.type === "pre")).toBe(false);
   });
   it("renders real bounded entry text and applied policy, never the recall query", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
@@ -85,7 +131,7 @@ describe("live buffer lifecycle", () => {
       query: { wireQuery: "secret query must not display", I: ["entry-1"], provenanceSpans: [] },
       policy: { enabled: true, windowSize: 10, allowed: ["user"], maxCodePoints: 4096 },
     })));
-    draw("a"); await flush();
+    start("a"); await flush();
     const rendered = draw("a");
     expect(rendered.text).toContain("real context input");
     expect(rendered.text).toContain("live.policy");

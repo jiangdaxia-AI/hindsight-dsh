@@ -1,5 +1,9 @@
 /** Host-native, page-scoped aliases. Never redefine host tokens or Appearance. */
 export const HINDSIGHT_CHROME_CSS = `
+/* Keep dialog geometry stable while switching Hindsight tabs; only this plugin's page opts in. */
+@media (min-width:1248px) {
+  [data-shortcut-modal="settings"][role="dialog"]:has([data-hindsight-page]) { width:min(1476px,calc(100vw - 32px)) }
+}
 [data-hindsight-page] {
   --hd-bg:var(--dsw-alias-bg-base); --hd-frame:var(--dsw-alias-settings-card-fill);
   --hd-surface:var(--dsw-alias-settings-card-fill); --hd-field:var(--dsw-alias-bg-layer-3);
@@ -34,11 +38,8 @@ export const HINDSIGHT_CHROME_CSS = `
 }
 `;
 
-/** Recall policy and read-only buffer layout. Only the marked settings dialog may widen. */
+/** Recall policy and read-only buffer layout; dialog geometry belongs to the stable page chrome. */
 export const AUTORECALL_CSS = `
-@media (min-width:1248px) {
-  [data-shortcut-modal="settings"][role="dialog"]:has([data-hindsight-autorecall="true"]) { width:min(1476px,calc(100vw - 32px)) }
-}
 [data-hindsight-page][data-hindsight-autorecall] { max-width:1240px; container:hindsight-v2 / inline-size }
 [data-hindsight-autorecall] :is(.hd-policy,.hd-preview) { min-width:0; border:1px solid var(--hd-line); border-radius:var(--dsw-radius-lg); padding:clamp(12px,1.7vw,20px) }
 [data-hindsight-autorecall] .hd-layout { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:20px }
@@ -54,7 +55,6 @@ export const AUTORECALL_CSS = `
 [data-hindsight-autorecall] .hd-intro { margin-bottom:12px }
 [data-hindsight-autorecall] .hd-jump { min-height:44px; margin-block:-6px; border:0; background:none; color:var(--hd-on-selected); font-family:inherit; font-size:12px; font-weight:550; line-height:1.4; cursor:pointer; padding:0 6px; text-decoration:underline; text-underline-offset:2px }
 [data-hindsight-autorecall] .hd-master { padding-inline:12px; background:var(--hd-surface); border:1px solid var(--hd-line); border-radius:var(--dsw-radius-md) }
-[data-hindsight-autorecall] .hd-master[data-master-on="true"] { background:var(--hd-selected); border-color:var(--hd-accent) }
 [data-hindsight-autorecall] .hd-master [data-switch-row] > div:first-child > div:first-child { font-size:14px !important; font-weight:500 !important }
 [data-hindsight-autorecall] .hd-group { margin:16px 0 0 }
 [data-hindsight-autorecall] .hd-group > h4 { margin-bottom:4px }

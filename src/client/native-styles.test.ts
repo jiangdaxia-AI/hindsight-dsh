@@ -19,10 +19,11 @@ describe("native Hindsight styling contract", () => {
     expect(css).not.toContain("[data-hindsight-page] +");
   });
 
-  it("limits its sole host exception to the active marked settings dialog", () => {
-    expect(AUTORECALL_CSS).toContain('@media (min-width:1248px)');
-    expect(AUTORECALL_CSS).toContain('[data-shortcut-modal="settings"][role="dialog"]:has([data-hindsight-autorecall="true"])');
-    expect(AUTORECALL_CSS).toContain("width:min(1476px,calc(100vw - 32px))");
+  it("keeps dialog geometry stable across Hindsight tabs and limits its sole host exception", () => {
+    expect(HINDSIGHT_CHROME_CSS).toContain('@media (min-width:1248px)');
+    expect(HINDSIGHT_CHROME_CSS).toContain('[data-shortcut-modal="settings"][role="dialog"]:has([data-hindsight-page])');
+    expect(HINDSIGHT_CHROME_CSS).toContain("width:min(1476px,calc(100vw - 32px))");
+    expect(AUTORECALL_CSS).not.toContain('[data-shortcut-modal');
     const hostSelectors = css.match(/[^{}]*\[data-shortcut-modal[^{}]*\{/g) ?? [];
     expect(hostSelectors).toHaveLength(1);
     expect(css).not.toMatch(/(?:^|\})\s*(?:body|html|:root)\b/);
@@ -36,6 +37,11 @@ describe("native Hindsight styling contract", () => {
     expect(css).toContain("prefers-reduced-motion:reduce");
     expect(css).toContain("overflow-wrap:anywhere");
     expect(css).not.toContain("text-overflow:ellipsis");
+  });
+
+  it("does not highlight the autorecall master card when enabled", () => {
+    expect(AUTORECALL_CSS).not.toContain('.hd-master[data-master-on="true"]');
+    expect(AUTORECALL_CSS).toContain('.hd-master { padding-inline:12px; background:var(--hd-surface)');
   });
 
   it("supports the read-only live observer's native class hooks", () => {

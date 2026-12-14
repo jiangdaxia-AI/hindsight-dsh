@@ -156,6 +156,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
   return {
     ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     disabledTools: [],
+    toolDefaults: {},
     available: true,
     writable: true,
     dirty: false,
@@ -276,11 +277,12 @@ function buttonIndex(seen: Seen[], label: string): number {
 }
 
 describe("shared buffer-preview chrome", () => {
-  it.each(["overview", "recall", "retain", "tools", "connection"] as const)("shares the approved palette in %s without widening other views", (view) => {
+  it.each(["overview", "recall", "retain", "tools", "connection"] as const)("shares the native chrome in %s with stable plugin dialog geometry", (view) => {
     const { seen } = page(cardState(), view);
     const styles = seen.filter(item => item.type === "style").map(item => item.props.children);
     expect(styles).toContain(HINDSIGHT_CHROME_CSS);
-    expect(styles.includes(AUTORECALL_CSS)).toBe(view === "recall");
+    // Keep rules mounted across tabs; only the active Recall marker applies them.
+    expect(styles).toContain(AUTORECALL_CSS);
     const root = seen.find(item => item.props["data-hindsight-page"] === "true");
     expect(root?.props["data-hindsight-autorecall"]).toBe(view === "recall" ? "true" : undefined);
   });
@@ -291,9 +293,9 @@ describe("shared buffer-preview chrome", () => {
     expect(HINDSIGHT_CHROME_CSS).not.toMatch(/--dsw-[\w-]+\s*:/);
     expect(HINDSIGHT_CHROME_CSS).toContain("button,input,select,summary,[tabindex]");
     expect(HINDSIGHT_CHROME_CSS).toContain("[data-hindsight-page] [data-effective-field] dd");
-    expect(HINDSIGHT_CHROME_CSS).not.toContain("data-shortcut-modal");
+    expect(HINDSIGHT_CHROME_CSS).toContain(':has([data-hindsight-page])');
     expect(HINDSIGHT_CHROME_CSS).not.toContain(".hd-layout");
-    expect(AUTORECALL_CSS).toContain(':has([data-hindsight-autorecall="true"])');
+    expect(AUTORECALL_CSS).not.toContain('data-shortcut-modal');
   });
 
   it("gives native cards the inspector heading rhythm and wrapping actions", () => {
@@ -559,7 +561,9 @@ describe("layout promises the page can test structurally", () => {
   it("ships the container rule, the narrow fallback and the 44px touch target", () => {
     const { html } = page(cardState());
     expect(html).not.toContain("container-type:inline-size");
-    expect(html).not.toContain("@container");
+    expect(html).toContain("@container hindsight-v2");
+    // Rules are stable across navigation; Overview does not opt into their container.
+    expect(page(cardState()).seen.find(item => item.props["data-hindsight-page"] === "true")?.props["data-hindsight-autorecall"]).toBeUndefined();
     expect(html).toContain("@media (max-width:640px)");
     expect(html).toContain("min-height:44px");
     // All plugin views now use the approved preview's visible keyboard focus treatment.

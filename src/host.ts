@@ -952,10 +952,14 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
     // A session-content route must not inherit the config route's unscoped assumption.
     // Re-admit against the standard connection fence and allow only the owner principal;
     // unknown/future scoped principals fail closed rather than leaking arbitrary sessions.
-    ctx.inject?.(["connection"], child => {
+    // admit reads the separately provided authentication sub-service through Cordis's caller
+    // scope: declaring only connection makes that nested read throw before credentials run.
+    ctx.inject?.(["connection", "connection.authentication"], child => {
       const scope = (child ?? ctx) as ConnectionScope;
       const connection = scope.connection;
       if (!connection?.fetch?.register) return;
+      // At most one safe warning per failure stage per mounted observer, not every poll.
+      const diagnosedStages = new Set<string>();
       scope.effect?.(() => {
         connection.fetch!.register({
           path: CONTEXT_WINDOW_ROUTE, methods: ["GET"], requestBody: "buffered",
@@ -966,6 +970,11 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
             },
             available: () => !shuttingDown && !!services && !!storage,
             snapshot: id => adapters.get(id)?.adapter.inspect(id) ?? Promise.resolve(undefined),
+            diagnose: stage => {
+              if (diagnosedStages.has(stage)) return;
+              diagnosedStages.add(stage);
+              log.warn(HARNESS, "live context observer failed", { stage });
+            },
           }),
         });
       }, "hindsight: live context observer");

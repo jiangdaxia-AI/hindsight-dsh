@@ -111,10 +111,11 @@ describe("every key resolves factory, effective and page state consistently", ()
     // "0 ms" / "off" — those are different facts (G-21).
     const parsed = parseEffectiveConfig({ ok: true, serverMode: "daemon", apiPort: 9077 });
     expect(parsed?.missing).toEqual(
-      expect.arrayContaining(["injectTimeoutMs", "autoInject", "retainSessions", "bankId", "apiUrl", "disabledTools"])
+      expect.arrayContaining(["injectTimeoutMs", "autoInject", "retainSessions", "bankId", "apiUrl", "disabledTools", "toolDefaults"])
     );
     // An older host has not stated a tool preference; absence must not claim all tools enabled.
     expect(parsed?.disabledTools).toBeUndefined();
+    expect(parsed?.toolDefaults).toBeUndefined();
     const full = parseEffectiveConfig({
       ok: true,
       serverMode: "daemon",
@@ -148,6 +149,7 @@ describe("every key resolves factory, effective and page state consistently", ()
       logLevel: "info",
       enabled: true,
       disabledTools: [],
+      toolDefaults: {},
     });
     expect(full?.missing).toEqual([]);
     expect(full?.disabledTools).toEqual([]);

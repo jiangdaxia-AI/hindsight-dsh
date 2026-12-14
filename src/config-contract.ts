@@ -1,3 +1,4 @@
+import { normalizeToolDefaults, validToolDefaults, type ToolDefaults } from "./tool-settings";
 import { normalizeDisabledTools, HINDSIGHT_TOOL_IDS, type HindsightToolId } from "./tool-settings";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
@@ -48,6 +49,7 @@ export interface EffectiveConfig extends AutorecallSettings {
   enabled: boolean;
   /** dsh profile-owned advertised-tool preference; absent on older hosts (unknown). */
   disabledTools?: HindsightToolId[];
+  toolDefaults?: ToolDefaults;
   /** Non-empty in self-hosted/cloud mode: the server a session would talk to. */
   apiUrl: string;
   /**
@@ -132,6 +134,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   const bool = (key: string): boolean => raw[key] === true;
   const known = (key: string): boolean => raw[key] !== undefined && raw[key] !== null;
   const toolsKnown = Array.isArray(raw.disabledTools) && raw.disabledTools.every(id => typeof id === "string" && (HINDSIGHT_TOOL_IDS as readonly string[]).includes(id));
+  const defaultsKnown = raw.toolDefaults !== undefined && validToolDefaults(raw.toolDefaults);
   const missing = [
     "serverMode",
     "enabled",
@@ -155,8 +158,9 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   return {
     ok: true,
     ...(targetFallback && { targetFallback }),
+    ...(defaultsKnown ? { toolDefaults: normalizeToolDefaults(raw.toolDefaults) } : {}),
     ...(toolsKnown ? { disabledTools: normalizeDisabledTools(raw.disabledTools) } : {}),
-    missing: [...new Set([...missing, ...(!toolsKnown ? ["disabledTools"] : []), ...(Array.isArray(raw.missing)
+    missing: [...new Set([...missing, ...(!toolsKnown ? ["disabledTools"] : []), ...(!defaultsKnown ? ["toolDefaults"] : []), ...(Array.isArray(raw.missing)
       ? raw.missing.filter((key): key is string => typeof key === "string") : [])])],
     ...(typeof raw.apiUrlExplicit === "boolean" ? { apiUrlExplicit: raw.apiUrlExplicit } : {}),
     ...(Array.isArray(raw.pageFields) && { pageFields: raw.pageFields.filter((key): key is string => typeof key === "string") }),

@@ -157,9 +157,13 @@ export class RuntimeCore {
     this.fetchTranscript = fetch;
   }
 
+  /** The resolved workspace policy, including shared-file defaults when the page owns none. */
+  get toolDefaults() { return this.cfg.toolDefaults; }
+
   /** The hindsight_* knowledge + recall tools, bound to this bank, for the harness to register natively. */
   toolSpecs(): ToolSpec[] {
     const tools = buildKnowledgeTools(this.client, this.bankId, {
+      toolDefaults: this.cfg.toolDefaults,
       repoDir: this.projectDir,
       harness: this.harness,
       pageTrigger: buildPageTrigger(this.cfg),

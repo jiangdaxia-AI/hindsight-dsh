@@ -92,9 +92,10 @@ visual integration target.
   budget may share a row. Labels, URLs, bank ids and live records wrap. The host
   owns page scrolling; a wide readout may scroll within a bounded viewport.
 - **Only host exception.** At viewport widths ≥1248px, the existing settings
-  dialog marker plus `:has([data-hindsight-autorecall="true"])` may widen that
-  dialog to at most 1476px, bounded by 16px viewport margins. It stops applying
-  when the marked Recall content is unmounted. No other host/global selectors,
+  dialog marker plus `:has([data-hindsight-page])` may widen that
+  dialog to at most 1476px, bounded by 16px viewport margins. Geometry stays
+  stable across plugin tabs to avoid repeated ancestor relayout; it stops applying
+  when the Hindsight page is unmounted. No other host/global selectors,
   no hashed host class dependencies. Without container queries or `:has()`, the
   default stacked layout remains usable.
 - **Native controls.** `SettingsForm`, `Switch`, `SettingsValueField`,
@@ -106,8 +107,24 @@ visual integration target.
   `off | low | mid | high` trigger budgets and their X/K thresholds; preserve
   all additional existing policy controls. Budget collisions use the maximum,
   not the sum. UI grouping must not rewrite valid or legacy stored values.
+- **Tool preferences.** Each of the fourteen tool registrations exposes native,
+  descriptor-driven optional defaults, with explicit per-call arguments taking
+  precedence. Required content, queries and target identifiers are never stored
+  as defaults. Recall kind/types are one alternative selector group; its existing
+  depth/token settings remain canonical. Unset preferences preserve existing
+  behavior; per-parameter reset removes an override. Invalid drafts stay visible
+  and block Save, including after draft restoration. New preferences require
+  explicit ownership even on legacy adopted profiles. Unknown effective values
+  must not be presented as known factory values. Native schemas are JSON-safe;
+  strict unknown-key and cross-field validation runs before writes and at runtime
+  configuration boundaries. Tool controls never invoke the tool.
 - **Live input observer.** The side panel observes actual session input records
-  and W/I state. It is read-only: it does not search facts, generate simulated
+  and W/I state. The local viewer is off on each settings mount and performs no
+  reads until explicitly started; this never disables the automatic recall engine.
+  Leaving Recall or hiding the document aborts observation. Recall's native form
+  mounts on first visit and remains hidden between tabs; styles remain mounted
+  for the section lifetime to avoid repeated insertion and control remount work.
+  It is read-only: it does not search facts, generate simulated
   memory hits, modify configuration or trigger recall. Do not equate observed
   input with a successful backend search or injected memory. Show unavailable,
   empty and error states honestly. Panel hooks are `.hd-live-head`,

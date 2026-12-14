@@ -50,6 +50,7 @@ import {
 import type { LibraryRow } from "../library-contract";
 import { HINDSIGHT_TOOL_CATALOGUE, normalizeDisabledTools } from "../tool-settings";
 import type { CardState, LibrariesState } from "./controller";
+import { TOOL_DEFAULT_FIELDS } from "../../vendor/coding-agents/src/core/tool-defaults";
 import { LiveContextBuffer } from "./LiveContextBuffer";
 const POLICY_HEADING_ID = "hindsight-policy-heading";
 import { demoLimit } from "./demo-model";
@@ -1337,8 +1338,8 @@ function contextualOutOfRange(field: string, text: string) {
 }
 
 /** Independent source admission and natural-event trigger controls share the existing host draft. */
-function AutorecallView({ t, state, sessionId, disabled, onStage, onResetStaged, onEdit, onResetField }: {
-  t: Translate; state: CardState; sessionId?: string | null; disabled: boolean;
+function AutorecallView({ t, state, sessionId, active, disabled, onStage, onResetStaged, onEdit, onResetField }: {
+  t: Translate; state: CardState; sessionId?: string | null; active?: boolean; disabled: boolean;
   onStage: (field: string, value: unknown) => void; onResetStaged: (field: string) => void;
   onEdit: (field: string, text: string) => void; onResetField: (field: string) => void;
 }) {
@@ -1421,12 +1422,12 @@ function AutorecallView({ t, state, sessionId, disabled, onStage, onResetStaged,
       </section>}
       <p className="hd-policy-summary">{t("policy.summary", { master: t(state.contextualEnabled ? "switchOn" : "switchOff"), sources: sourceCount, triggers: enabledCount, n: n ?? "—", cap: cap ?? "—" })}</p>
     </section>
-    <LiveContextBuffer t={t} sessionId={sessionId} />
+    <LiveContextBuffer t={t} sessionId={sessionId} active={active} />
   </div>;
 }
 
 type BehaviorProps = {
-  t: Translate; state: CardState; sessionId?: string | null; disabled: boolean;
+  t: Translate; state: CardState; sessionId?: string | null; active?: boolean; disabled: boolean;
   onStage: (field: string, value: unknown) => void;
   onResetStaged: (field: string) => void;
   onEdit: (field: string, text: string) => void;
@@ -1539,6 +1540,109 @@ function RetainView({ t, state, disabled, onStage, onResetStaged }: BehaviorProp
           />
   </Card>;
 }
+/** Descriptor-driven preferences, never required content, identifiers or executable tool calls. */
+export function ToolDefaultsEditor({ t, state, tool, disabled, onStage }: {
+  t: Translate; state: CardState; tool: string; disabled: boolean;
+  onStage: (field: string, value: unknown) => void;
+}) {
+  const fields = TOOL_DEFAULT_FIELDS[tool] ?? {};
+  const defaults = state.toolDefaults ?? {};
+  const selected = defaults[tool] ?? {};
+  const current = state.effective?.toolDefaults?.[tool] ?? {};
+  const currentKnown = state.effectiveRead === "ready" && state.effective?.toolDefaults !== undefined &&
+    !state.effective?.missing?.includes("toolDefaults");
+  const set = (name: string, value: unknown) => {
+    const next = { ...selected };
+    if (value === undefined) delete next[name]; else next[name] = value;
+    // These are alternative explicit argument groups, never simultaneous defaults.
+    if (name === "kind" && value !== undefined) delete next.types;
+    if (name === "types" && value !== undefined) delete next.kind;
+    const all = { ...defaults };
+    if (Object.keys(next).length) all[tool] = next; else delete all[tool];
+    onStage("toolDefaults", all);
+  };
+  const optionText = (value: string) => t(`toolDefaultValue.${value}`);
+  const display = (value: unknown) => value === undefined ? t("toolDefaultsUpstream")
+    : Array.isArray(value) ? (value.length ? value.map(item => optionText(String(item))).join(", ") : t("toolDefaultsNone"))
+    : typeof value === "boolean" ? t(value ? "switchOn" : "switchOff")
+    : typeof value === "string" && Object.values(fields).some(field => field.values?.includes(value)) ? optionText(value) : String(value);
+  const hasFilter = Object.hasOwn(fields, "kind") && Object.hasOwn(fields, "types");
+  const mode = Object.hasOwn(selected, "types") ? "types" : Object.hasOwn(selected, "kind") ? "kind" : "inherit";
+  return <div data-tool-defaults={tool}>
+    <p style={hintStyle}>{t("toolDefaultsHint")}</p>
+    {hasFilter ? <div style={controlRowStyle}>
+      <label style={labelStyle} htmlFor={`${tool}-filter`}>{t("toolDefaultsFilter")}</label>
+      <select id={`${tool}-filter`} style={selectStyleOf(disabled)} disabled={disabled} value={mode}
+        aria-describedby={`${tool}-filter-hint ${tool}-filter-note`}
+        onChange={event => {
+          const next = { ...selected }; delete next.kind; delete next.types;
+          if (event.target.value === "kind") next.kind = "all";
+          if (event.target.value === "types") next.types = ["world"];
+          const all = { ...defaults };
+          if (Object.keys(next).length) all[tool] = next; else delete all[tool];
+          onStage("toolDefaults", all);
+        }}>
+        <option value="inherit">{t("toolDefaultsInherit")}</option>
+        <option value="kind">{t("toolDefaultsKind")}</option>
+        <option value="types">{t("toolDefaultsTypes")}</option>
+      </select>
+      <p id={`${tool}-filter-hint`} style={hintStyle}>{t("toolDefaultsFilterHint")}</p>
+      <p id={`${tool}-filter-note`} style={hintStyle}>{t("toolDefaultsCurrent")}: {currentKnown ? display(current.types ?? current.kind ?? "all") : t("unknownValue")}</p>
+    </div> : null}
+    {Object.entries(fields).filter(([name]) => !(tool === "hindsight_recall_facts" && (name === "budget" || name === "max_tokens")))
+      .filter(([name]) => !hasFilter || (name !== "kind" && name !== "types") || name === mode)
+      .map(([name, field]) => {
+        const id = `${tool}-default-${name}`;
+        const value = selected[name];
+        const label = t(`toolDefault.${name}`);
+        const number = typeof value === "number" ? value : Number(value);
+        const invalid = value !== undefined && (field.type === "integer"
+          ? typeof value !== "number" || !Number.isSafeInteger(number) || (field.min !== undefined && number < field.min) || (field.max !== undefined && number > field.max)
+          : field.type === "enum-array" && (!Array.isArray(value) || value.length < (field.min ?? 0) || value.length > (field.max ?? Infinity)));
+        const factory = field.default;
+        const changed = JSON.stringify(value) !== JSON.stringify(current[name]);
+        return <div key={name} data-tool-default-field={name} style={controlRowStyle}>
+          <label style={labelStyle} htmlFor={id}>{label} <code style={hintStyle}>{name}</code></label>
+          {field.type === "integer" ? <>
+            <input id={id} type="number" step={1} min={field.min} max={field.max} value={value === undefined ? "" : String(value)}
+              disabled={disabled} style={{ ...selectStyleOf(disabled), backgroundImage: "none", cursor: "text" }}
+              aria-invalid={invalid || undefined} aria-describedby={`${id}-hint ${id}-note${invalid ? ` ${id}-error` : ""}`}
+              placeholder={t("toolDefaultsInherit")}
+              onChange={event => {
+                const text = event.target.value;
+                // Invalid text remains in the shared draft and blocks Save, not a stale last-valid value.
+                set(name, event.target.validity?.badInput ? "invalid" : text === "" ? undefined : /^-?\d+$/.test(text) ? Number(text) : text);
+              }} />
+            <p id={`${id}-hint`} style={hintStyle}>{t("toolDefaultsRange", { min: field.min ?? "—", max: field.max ?? "—" })}{name.includes("token") ? ` · ${t("toolDefaultsTokens")}` : ""}{name === "timeout_ms" ? ` · ${t("toolDefaultsMilliseconds")}` : ""}</p>
+            {invalid ? <p id={`${id}-error`} role="alert" style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)" }}>{t("toolDefaultsInvalid")}</p> : null}
+          </> : field.type === "enum-array" ? <fieldset id={id} disabled={disabled} style={{ border: 0, margin: 0, padding: 0 }} aria-describedby={`${id}-hint ${id}-note`}>
+            <legend style={srOnlyStyle}>{label}</legend>
+            {(field.values ?? []).map(option => <label key={option} style={{ ...labelStyle, display: "block", fontWeight: 400 }}>
+              <input type="checkbox" aria-describedby={`${id}-hint ${id}-note`} checked={Array.isArray(value) && value.includes(option)} onChange={event => {
+                const previous = Array.isArray(value) ? value : [];
+                set(name, event.target.checked ? [...previous, option] : previous.filter(item => item !== option));
+              }} /> {optionText(option)}
+            </label>)}
+          </fieldset> : <select id={id} style={selectStyleOf(disabled)} disabled={disabled}
+            value={value === undefined ? "" : String(value)} aria-describedby={`${id}-hint ${id}-note`}
+            onChange={event => set(name, event.target.value === "" ? undefined : field.type === "boolean" ? event.target.value === "true" : event.target.value)}>
+            <option value="">{t("toolDefaultsInherit")}</option>
+            {(field.type === "boolean" ? ["true", "false"] : field.values ?? []).map(option =>
+              <option key={option} value={option}>{field.type === "boolean" ? t(option === "true" ? "switchOn" : "switchOff") : optionText(option)}</option>)}
+          </select>}
+          {field.type !== "integer" ? <p id={`${id}-hint`} style={hintStyle}>{t(field.type === "enum-array" ? "toolDefaultsFilterHint" : "toolDefaultsHint")}</p> : null}
+          {invalid && field.type === "enum-array" ? <p role="alert" style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)" }}>{t("toolDefaultsSelectOne")}</p> : null}
+          <p id={`${id}-note`} style={hintStyle} data-tool-default-origin={!currentKnown ? "unknown" : Object.hasOwn(current, name) ? "configured" : "factory"}>
+            {t("toolDefaultsCurrent")}: {currentKnown ? display(Object.hasOwn(current, name) ? current[name] : factory) : t("unknownValue")} — {t(!currentKnown ? "chip.unknown" : Object.hasOwn(current, name) ? "toolDefaultsConfigured" : "toolDefaultsFactory")}
+            {changed ? ` · ${t("afterSave")} ${value === undefined ? t("toolDefaultsInherit") : display(value)}` : ""}
+          </p>
+          <div><Button type="button" size="sm" variant="ghost" disabled={disabled || value === undefined}
+            aria-label={`${t("toolDefaultsReset")}: ${label}`} onClick={() => set(name, undefined)}>{t("toolDefaultsReset")}</Button></div>
+        </div>;
+      })}
+  </div>;
+}
+
 function ToolsView({ t, state, disabled, onStage, onResetStaged, onEdit, onResetField }: BehaviorProps) {
   const valueField = (field: ValueFieldName, value: FieldState, numeric = false) =>
     valueFieldOf({ t, state, field, value, numeric, disabled, onEdit, onReset: onResetField });
@@ -1579,12 +1683,13 @@ function ToolsView({ t, state, disabled, onStage, onResetStaged, onEdit, onReset
             <p id={`${tool.id}-hint`} style={hintStyle}>{t(`tool.${tool.id}`)}</p>
             <details style={advancedStyle}>
               <summary style={advancedSummaryStyle}>{t("toolsParameters")}</summary>
-              {Object.keys(tool.parameters).length === 0 ? <p style={hintStyle}>{t("toolsNoParameters")}</p> : <dl style={snapshotListStyle}>
-                {Object.entries(tool.parameters).map(([name, description]) => <div key={name} style={snapshotRowStyle}>
+              {Object.keys(tool.parameters).length === 0 && Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).length === 0 ? <p style={hintStyle}>{t("toolsNoParameters")}</p> : <dl style={snapshotListStyle}>
+                {Object.entries({ ...tool.parameters, ...Object.fromEntries(Object.entries(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).map(([name, field]) => [name, `${t("toolDefaultsOptional")} · ${t(`toolDefaultType.${field.type}`)}`])) }).map(([name, description]) => <div key={name} style={snapshotRowStyle}>
                   <dt style={effectiveValueStyle}>{name}</dt><dd style={{ ...hintStyle, margin: 0 }}>{description}</dd>
                 </div>)}
               </dl>}
               <p style={hintStyle}>{t("toolsParameterHint")}</p>
+              <ToolDefaultsEditor t={t} state={state} tool={tool.id} disabled={disabled} onStage={onStage} />
             </details>
           </section>;
         })}
@@ -1900,6 +2005,11 @@ export function HindsightSection(props: SectionProps) {
   const { t } = props;
   const state = props.useHindsightCard((snapshot) => snapshot);
   const [view, setView] = useState<View>("overview");
+  const [recallVisited, setRecallVisited] = useState(false);
+  const selectView = (next: View) => {
+    if (next === "recall") setRecallVisited(true);
+    setView(next);
+  };
   const sessionId = (props.useCurrentHindsightSessionId ?? noCurrentSession)();
   // The unsaved-draft guard deliberately lives in the plugin entrypoint (`index.tsx`), not here:
   // the host's Settings dialog unmounts this section on every close path, so an effect here would
@@ -1920,9 +2030,9 @@ export function HindsightSection(props: SectionProps) {
       onSave={props.save}
       onDiscard={props.discard}
     >
-      {/* Styles are removed with the section. Widening requires an active Autorecall marker. */}
+      {/* Stable stylesheet nodes avoid reparsing Recall's rules on every tab switch. */}
       <style>{HINDSIGHT_CHROME_CSS}</style>
-      {view === "recall" && <style>{AUTORECALL_CSS}</style>}
+      <style>{AUTORECALL_CSS}</style>
       <style>
         {"[data-hindsight-page]{max-width:720px;width:100%;min-width:0}" +
           "[data-hindsight-nav]{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px;padding:0 0 6px}" +
@@ -1938,7 +2048,17 @@ export function HindsightSection(props: SectionProps) {
           </p>
         ) : null}
 
-        <ViewNav t={t} view={view} onSelect={setView} />
+        <ViewNav t={t} view={view} onSelect={selectView} />
+
+        {/* Keep the costly native-control subtree at a stable React position after first use.
+            Hidden panels cannot paint/focus; their read-only observer is explicitly inactive. */}
+        <div key="recall-panel" data-recall-panel="true" hidden={view !== "recall"}>
+          {(recallVisited || view === "recall") && <RecallView
+            t={t} state={state} allOff={allOff} sessionId={sessionId} active={view === "recall"}
+            disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField}
+            onEdit={props.edit} onResetField={props.resetField}
+          />}
+        </div>
 
         {state.pending === undefined ? null : (
           <ConfirmTarget t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
@@ -1980,18 +2100,6 @@ export function HindsightSection(props: SectionProps) {
           />
             </Card>
           </>
-        ) : view === "recall" ? (
-          <RecallView
-            t={t}
-            state={state}
-            allOff={allOff}
-            sessionId={sessionId}
-            disabled={disabled}
-            onStage={props.stage}
-            onResetStaged={props.resetStagedField}
-            onEdit={props.edit}
-            onResetField={props.resetField}
-          />
         ) : view === "retain" || view === "tools" ? (
           view === "retain" ? <RetainView t={t} state={state} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
             : <ToolsView t={t} state={state} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />

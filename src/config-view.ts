@@ -1,4 +1,4 @@
-import { normalizeDisabledTools } from "./tool-settings";
+import { normalizeToolDefaults, normalizeDisabledTools } from "./tool-settings";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * The settings page's read-only view of the EFFECTIVE configuration.
@@ -23,6 +23,7 @@ import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload, t
 /** The resolved values, as the page reads them. */
 export type ConfigView = AutorecallSettings & Pick<
   Config,
+  | "toolDefaults"
   | "serverMode"
   | "disabled"
   | "apiUrl"
@@ -66,6 +67,7 @@ export function effectiveConfigOf(
 ): EffectiveConfig {
   return {
     source,
+    toolDefaults: normalizeToolDefaults(cfg.toolDefaults),
     ...autorecallOf(cfg),
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,

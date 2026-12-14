@@ -1,3 +1,4 @@
+import type { ToolDefaults } from "../vendor/coding-agents/src/core/tool-defaults";
 import type { HindsightToolId } from "./tool-settings";
 import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SWITCHES, AUTORECALL_TRIGGERS, AUTORECALL_DEPTHS, type AutorecallSettings } from "./autorecall-fields";
 /**
@@ -59,6 +60,8 @@ export interface DshSettings extends AutorecallSettings {
   enabled: boolean;
   /** Individual advertised tools to omit; empty keeps every existing tool enabled. */
   disabledTools: HindsightToolId[];
+  /** Optional per-tool preferences; absent arguments only, never required content. */
+  toolDefaults: ToolDefaults;
   serverMode: ServerMode;
   apiUrl: string;
   apiToken: string;
@@ -140,6 +143,7 @@ export const DEFAULT_SETTINGS: DshSettings = {
   ownedFields: "",
   enabled: true,
   disabledTools: [],
+  toolDefaults: {},
   serverMode: "daemon",
   apiUrl: "",
   apiToken: "",
@@ -256,6 +260,7 @@ export const RUNTIME_KEYS = [
   ...AUTORECALL_KEYS,
   "enabled",
   "disabledTools",
+  "toolDefaults",
   "serverMode",
   "apiUrl",
   "apiToken",

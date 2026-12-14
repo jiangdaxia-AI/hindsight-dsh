@@ -1,10 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createCurrentSessionHook, currentMainViewSessionId, observeLiveContext, visibleLiveState, type LiveState } from "./live-context";
+import { createCurrentSessionHook, currentMainViewSessionId, liveTextPreview, observeLiveContext, visibleLiveState, type LiveState } from "./live-context";
 import type { ContextWindowView } from "../contextual-inspector";
 
 const view = (sessionId = "a", text = "actual input"): ContextWindowView => ({ status: "ready", sessionId, entries: [{ entryId: "e1", kind: "user_text", text, truncated: false }], selectedEntryIds: ["e1"], truncated: false, totalEntries: 1 });
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 afterEach(() => vi.useRealTimers());
+
+describe("bounded live text preview", () => {
+  it("counts Unicode code points and keeps the 500-point disclosure boundary", () => {
+    expect(liveTextPreview("😀".repeat(500))).toEqual({ long: false, preview: "😀".repeat(120) });
+    expect(liveTextPreview("😀".repeat(501))).toEqual({ long: true, preview: "😀".repeat(120) });
+  });
+  it("does not traverse beyond the disclosure decision", () => {
+    let visits = 0;
+    const text = { *[Symbol.iterator]() { for (let i = 0; i < 100000; i++) { visits++; yield "x"; } } };
+    expect(liveTextPreview(text as unknown as string)).toEqual({ long: true, preview: "x".repeat(120) });
+    expect(visits).toBe(501);
+  });
+});
 
 describe("actual current-session selection", () => {
   it("uses retained mainView, not ids order or settings-panel name", () => {
@@ -54,8 +67,8 @@ describe("read-only sequential observation", () => {
     const states: LiveState[] = [];
     const stop = observeLiveContext("a", state => states.push(state), { fetch: fetcher });
     await flush(); expect(states.at(-1)?.view).toBeDefined();
-    await vi.advanceTimersByTimeAsync(2000); expect(states.at(-1)).toEqual({ sessionId: "a", status: "forbidden" });
-    await vi.advanceTimersByTimeAsync(2000); expect(states.at(-1)).toEqual({ sessionId: "a", status: "error" });
+    await vi.advanceTimersByTimeAsync(2000); expect(states.at(-1)).toEqual({ sessionId: "a", status: "forbidden", diagnostic: "http-403" });
+    await vi.advanceTimersByTimeAsync(2000); expect(states.at(-1)).toEqual({ sessionId: "a", status: "error", diagnostic: "network" });
     stop();
   });
   it("aborts timed-out reads and rejects their late success", async () => {
@@ -66,9 +79,16 @@ describe("read-only sequential observation", () => {
     const stop = observeLiveContext("a", state => states.push(state), { fetch: fetcher, timeoutMs: 100 });
     await vi.advanceTimersByTimeAsync(100);
     expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
-    expect(states.at(-1)).toEqual({ sessionId: "a", status: "error" });
+    expect(states.at(-1)).toEqual({ sessionId: "a", status: "error", diagnostic: "timeout" });
     resolve(Response.json(view())); await flush();
     expect(states.at(-1)?.view).toBeUndefined(); stop();
+  });
+  it("reports safe host stages without exposing raw reasons", async () => {
+    const states: LiveState[] = [];
+    const stop = observeLiveContext("a", state => states.push(state), { fetch: vi.fn().mockResolvedValue(Response.json({ ...view(), status: "error", diagnostic: "snapshot", reason: "secret" })) });
+    await flush();
+    expect(states.at(-1)).toEqual({ sessionId: "a", status: "error", diagnostic: "host-snapshot" });
+    stop();
   });
   it.each(["empty", "not-initialized", "unavailable", "no-session"] as const)("keeps %s distinct", async status => {
     const states: LiveState[] = [];

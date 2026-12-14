@@ -16,13 +16,19 @@ export interface ContextWindowView {
   truncated: boolean;
   totalEntries: number;
   reason?: string;
+  /** Bounded stage identifier only; never carries exception messages or transcript text. */
+  diagnostic?: ContextWindowDiagnostic;
 }
+export type ContextWindowDiagnostic = "authorization" | "request" | "availability" | "snapshot" | "presentation";
+
 export interface ContextWindowDeps {
   /** Reuses Connection authentication. Only owner has unscoped session visibility. */
   authorize(request: Request): boolean | Promise<boolean>;
   available(): boolean;
   /** Must inspect an existing owner only: no open, replay, flush, settle or search. */
   snapshot(sessionId: string): Promise<ContextWindowSnapshot | undefined>;
+  /** Optional host diagnostic sink. Receives only a fixed enum, never the caught error. */
+  diagnose?(stage: ContextWindowDiagnostic): void;
 }
 const MAX_ENTRIES = 200;
 const MAX_BYTES = 128 * 1024;
@@ -62,20 +68,27 @@ export function contextWindowView(sessionId: string, snapshot: ContextWindowSnap
 }
 export async function handleContextWindowRequest(request: Request, deps: ContextWindowDeps): Promise<Response> {
   const reply = (value: ContextWindowView | { error: string }, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+  let stage: ContextWindowDiagnostic = "authorization";
   try {
     // Authorize BEFORE validating the ID or observing adapter existence.
     if (!await deps.authorize(request)) return reply({ error: "Forbidden" }, 403);
+    stage = "request";
     if (request.method !== "GET") return reply({ error: "Method not allowed" }, 405);
     const params = new URL(request.url).searchParams;
     if (params.getAll("sessionId").length > 1 || [...params.keys()].some(key => key !== "sessionId")) return reply({ error: "Invalid query" }, 400);
     const id = params.get("sessionId")?.trim();
     if (!id) return reply(base("no-session"));
     if (id.length > 256 || !/^[a-zA-Z0-9_-]+$/.test(id)) return reply({ error: "Invalid session ID" }, 400);
+    stage = "availability";
     if (!deps.available()) return reply(base("unavailable", id));
+    stage = "snapshot";
     const snapshot = await deps.snapshot(id);
+    stage = "presentation";
     return reply(snapshot ? contextWindowView(id, snapshot) : base("not-initialized", id));
   } catch {
     // Never echo storage/network errors: these can contain credentials or message text.
-    return reply({ ...base("error"), reason: "Live context could not be read" });
+    // Diagnostic failures must not replace the original sanitized route response.
+    try { deps.diagnose?.(stage); } catch { /* diagnostic sink is best effort */ }
+    return reply({ ...base("error"), reason: "Live context could not be read", diagnostic: stage });
   }
 }

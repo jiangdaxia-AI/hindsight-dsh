@@ -164,6 +164,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
   return {
     ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     disabledTools: [],
+    toolDefaults: {},
     available: true,
     writable: true,
     dirty: false,
@@ -301,6 +302,27 @@ function button(seen: Seen[], label: string): Record<string, unknown> | undefine
 }
 
 describe("the settings page, rendered", () => {
+  it("retains Recall at a stable keyed hidden panel after visiting without staging settings", () => {
+    const first = page(cardState());
+    const panel = (seen: Seen[]) => seen.find(item => item.props["data-recall-panel"] === "true")!;
+    expect(panel(first.seen).props.hidden).toBe(true);
+    expect(first.seen.some(item => item.props["data-switch-row"] === "contextualEnabled")).toBe(false);
+    (first.seen.find(item => item.props["data-view"] === "recall")!.props.onClick as () => void)();
+    const recall = first.redraw();
+    expect(panel(recall.seen).props.hidden).toBe(false);
+    const retainedChild = panel(recall.seen).props.children as ReactElement;
+    expect(retainedChild.props).toMatchObject({ active: true });
+    (recall.seen.find(item => item.props["data-view"] === "retain")!.props.onClick as () => void)();
+    const away = first.redraw();
+    expect(panel(away.seen).props.hidden).toBe(true);
+    const hiddenChild = panel(away.seen).props.children as ReactElement;
+    expect(hiddenChild.type).toBe(retainedChild.type);
+    expect(hiddenChild.props).toMatchObject({ active: false });
+    expect(away.seen.some(item => item.props["data-switch-row"] === "contextualEnabled")).toBe(true);
+    expect(first.props.stage).not.toHaveBeenCalled();
+    expect(first.props.edit).not.toHaveBeenCalled();
+    expect(first.props.save).not.toHaveBeenCalled();
+  });
   it("draws the whole page without a React or library failure", () => {
     const { html } = page(cardState({ rows: [ROW], endpoint: "http://127.0.0.1:9077" }));
     expect(html).toContain("title");
@@ -524,7 +546,8 @@ describe("Autorecall tab and preserved manual policy", () => {
     expect(rendered.props.save).not.toHaveBeenCalled();
     expect(rendered.props.checkEndpoint).not.toHaveBeenCalled();
     expect(rendered.html).toContain("toolsParameterHint");
-    expect(rendered.html).toContain("toolsNoParameters");
+    expect(rendered.html).toContain("toolDefaultsOptional");
+    expect(rendered.html).toContain('data-tool-defaults="hindsight_sync_status"');
     (button(rendered.seen, "toolsReset")?.onClick as () => void)();
     expect(rendered.props.resetStagedField).toHaveBeenCalledExactlyOnceWith("disabledTools");
   });
@@ -567,7 +590,7 @@ describe("Autorecall tab and preserved manual policy", () => {
           (e.props.onReset as () => void)();
           expect(rendered.props.resetField).toHaveBeenLastCalledWith(field);
           covered.add(field);
-        } else if (e.type === "select") {
+        } else if (e.type === "select" && /^hindsight-(.+)-hint /.test(String(e.props["aria-describedby"]))) {
           const field = String(e.props["aria-describedby"]).match(/^hindsight-(.+)-hint /)![1]!;
           (e.props.onChange as (event: unknown) => void)({ target: { value: e.props.value } });
           expect(field === "serverMode" ? rendered.props.requestStage : rendered.props.stage).toHaveBeenLastCalledWith(field, e.props.value);

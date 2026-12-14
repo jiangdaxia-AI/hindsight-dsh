@@ -1,3 +1,6 @@
+import { normalizeToolDefaults } from "../vendor/coding-agents/src/core/tool-defaults";
+export { TOOL_DEFAULT_FIELDS, normalizeToolDefaults, type ToolDefaults, type ToolDefaultField } from "../vendor/coding-agents/src/core/tool-defaults";
+
 /** JSON-only tool preferences shared by the host and client (no runtime dependencies). */
 export const HINDSIGHT_TOOL_IDS = [
   "hindsight_sync_status", "hindsight_diagnose",
@@ -119,3 +122,12 @@ export const HINDSIGHT_TOOL_CATALOGUE = [
     }
   }
 ] as const;
+
+/** Validate rather than coerce: an invalid selector must never become a broader search. */
+export function validToolDefaults(value: unknown): boolean {
+  try { normalizeToolDefaults(value); return true; } catch { return false; }
+}
+export function sameToolDefaults(a: unknown, b: unknown): boolean {
+  try { return JSON.stringify(normalizeToolDefaults(a)) === JSON.stringify(normalizeToolDefaults(b)); }
+  catch { return false; }
+}

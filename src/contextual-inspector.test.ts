@@ -57,6 +57,18 @@ describe("read-only live context inspector", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.text()).not.toContain("secret");
   });
+  it("reports only bounded failure stages, even when the diagnostic sink throws", async () => {
+    const diagnose = vi.fn(() => { throw new Error("sink secret"); });
+    const deps: ContextWindowDeps = { authorize: () => true, available: () => true, snapshot: async () => { throw new Error("transcript credential"); }, diagnose };
+    const response = await handleContextWindowRequest(request(), deps);
+    expect(await response.json()).toMatchObject({ status: "error", diagnostic: "snapshot", reason: "Live context could not be read" });
+    expect(diagnose).toHaveBeenCalledExactlyOnceWith("snapshot");
+    deps.authorize = () => { throw new Error("authorization credential"); };
+    expect(await (await handleContextWindowRequest(request(), deps)).json()).toMatchObject({ status: "error", diagnostic: "authorization" });
+    deps.authorize = () => true;
+    deps.snapshot = async () => ({ entries: [], query: undefined, policy: { enabled: true, allowed: [] } } as never);
+    expect(await (await handleContextWindowRequest(request(), deps)).json()).toMatchObject({ status: "error", diagnostic: "presentation" });
+  });
   it("distinguishes no current session, unavailable, uninitialized and empty", async () => {
     const deps: ContextWindowDeps = { authorize: () => true, available: () => false, snapshot: async () => undefined };
     expect((await (await handleContextWindowRequest(request(""), deps)).json()).status).toBe("no-session");
