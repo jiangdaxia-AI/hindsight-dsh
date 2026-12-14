@@ -64,9 +64,22 @@ export class ContextualDsh {
     if (this.closed.has(session) || this.closingSessions.has(session)) return undefined;
     const config = this.appliedPolicies.get(engine);
     if (!config) return undefined;
-    const entries = engine.window().map(entry => {
-      const match = /^event-(\d+)$/.exec(entry.entryId);
-      return { ...entry, ...(match ? { seq: Number(match[1]) } : {}) };
+    const window = engine.window(), state = engine.journal.state;
+    const remaining = new Set(window.map(entry => entry.entryId));
+    const completed = new Map<string, "low" | "mid" | "high">();
+    // Searches are serialized. Newest successful source provenance wins, independent
+    // of fact delivery/ACK (including an empty successful transport response).
+    for (const search of [...state.searches.values()].reverse()) {
+      if (!state.successes.has(search.searchId) || search.namespace.backendContextIdentity !== config.namespace.backendContextIdentity || search.namespace.bankId !== config.namespace.bankId) continue;
+      for (const id of search.query.I) {
+        if (!remaining.delete(id)) continue;
+        if (search.budget) completed.set(id, search.budget);
+      }
+      if (!remaining.size) break;
+    }
+    const entries = window.map(entry => {
+      const match = /^event-(\d+)$/.exec(entry.entryId), completedRecallBudget = completed.get(entry.entryId);
+      return { ...entry, ...(match ? { seq: Number(match[1]) } : {}), ...(completedRecallBudget ? { completedRecallBudget } : {}) };
     });
     return {
       entries, query: buildContextualQuery(entries, config.bounds),

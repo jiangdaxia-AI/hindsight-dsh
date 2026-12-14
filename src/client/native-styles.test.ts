@@ -44,6 +44,24 @@ describe("native Hindsight styling contract", () => {
     expect(AUTORECALL_CSS).toContain('.hd-master { padding-inline:12px; background:var(--hd-surface)');
   });
 
+  it("keeps live text primary, native and wrapping with secondary technical disclosures", () => {
+    expect(AUTORECALL_CSS).toMatch(/\.hd-live-text[^}]*font-family:inherit/);
+    expect(AUTORECALL_CSS).toMatch(/\.hd-live-entry \{[^}]*border-inline-start:2px solid var\(--hd-line\)/);
+    expect(AUTORECALL_CSS).toContain('.hd-live-kind[data-live-kind="assistant_text"]');
+    expect(AUTORECALL_CSS).toContain('.hd-live-kind[data-live-kind="tool_title"]');
+    expect(AUTORECALL_CSS).toContain('.hd-live-policy { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr)');
+    expect(AUTORECALL_CSS).toMatch(/\.hd-live-actions button[^}]*white-space:normal/);
+    expect(AUTORECALL_CSS).not.toMatch(/gradient\(/);
+  });
+
+  it("keeps completed recall markers tiny and semantic without budget palettes", () => {
+    expect(AUTORECALL_CSS).toMatch(/\.hd-live-completed \{[^}]*color:var\(--hd-success\)[^}]*font-size:11px/);
+    expect(AUTORECALL_CSS).not.toMatch(/data-completed-recall-budget[^}]*color:/);
+    expect(AUTORECALL_CSS).not.toMatch(/gradient\(/);
+    expect(AUTORECALL_CSS).toContain("-webkit-line-clamp:2");
+    expect(AUTORECALL_CSS).toContain("max-height:min(24rem,50dvh)");
+  });
+
   it("supports the read-only live observer's native class hooks", () => {
     for (const name of ["head", "list", "entry", "meta", "text", "status", "actions"]) {
       expect(AUTORECALL_CSS).toContain(`.hd-live-${name}`);

@@ -131,6 +131,19 @@ visual integration target.
   `.hd-live-list`, `.hd-live-entry`, `.hd-live-meta`, `.hd-live-text`,
   `.hd-live-status`, `.hd-live-actions`; use `.hd-live-panel` or `.hd-preview`
   alongside `.hd-policy` inside `.hd-layout`.
+  The visible list contains only entries selected in the canonical current query
+  (`I`), not all journal/window entries or a focused entry outside that selection.
+  A minimal `✓ low/mid/high` annotation means that source ID participated in the
+  latest successful recall carrying a recorded dispatch budget in this session
+  and namespace; it does not assert fact delivery or a separate request per entry.
+  Pending, failed and cancelled requests do not create completion annotations.
+  Long-text disclosures preserve the clicked summary's scroll anchor and use a
+  bounded inner text scroller; full text remains lazily mounted.
+- **Journal budget compatibility (buffer branch).** New `started` records carry
+  the actual optional dispatch `budget`. The new reader accepts legacy records
+  without inventing their budgets. Older strict readers reject this extra field:
+  deployment/downgrade must account for journal backup or retained reader support.
+  No existing journal is rewritten or migrated by this change.
 - **Accessibility.** Preserve visible keyboard focus, native accessible names,
   text errors, Unicode wrapping, 44px main touch targets and at least 24px
   secondary targets. Switch hit areas may extend without repainting the host

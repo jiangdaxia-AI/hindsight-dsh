@@ -118,14 +118,39 @@ export const AUTORECALL_CSS = `
 [data-hindsight-autorecall] .hd-wire { padding:6px 8px; margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--hd-surface); border-radius:var(--hd-radius); border:1px solid var(--hd-line) }
 /* Live data is an observer readout, not a facts search or configuration input. */
 [data-hindsight-autorecall] :is(.hd-live,.hd-live-panel) { min-width:0; padding:clamp(12px,1.7vw,20px); border:1px solid var(--hd-line); border-radius:var(--dsw-radius-lg); background:var(--hd-surface) }
-[data-hindsight-autorecall] :is(.hd-live-head,.hd-live-meta,.hd-live-actions) { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px }
-[data-hindsight-autorecall] .hd-live-head { justify-content:space-between; margin-bottom:12px }
-[data-hindsight-autorecall] .hd-live-list { display:grid; gap:8px; padding:0; margin:8px 0; list-style:none }
-[data-hindsight-autorecall] .hd-live-entry { min-width:0; padding:8px; border:1px solid var(--hd-line); border-radius:var(--dsw-radius-sm) }
-[data-hindsight-autorecall] :is(.hd-live-meta,.hd-live-status) { color:var(--hd-muted); font-size:12px; line-height:1.5 }
-[data-hindsight-autorecall] .hd-live-text { margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--hd-mono); font-size:12px; line-height:1.6 }
-[data-hindsight-autorecall] .hd-live-actions { margin-top:12px }
-[data-hindsight-autorecall] .hd-live-actions button { min-height:44px }
+[data-hindsight-autorecall] :is(.hd-live-head,.hd-live-meta,.hd-live-actions,.hd-live-metrics,.hd-live-entry-head) { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; min-width:0 }
+[data-hindsight-autorecall] .hd-live-head { justify-content:space-between; align-items:flex-start; gap:8px 16px; padding-bottom:12px; border-bottom:1px solid var(--hd-line) }
+[data-hindsight-autorecall] .hd-live-heading { flex:1 1 200px; min-width:0 }
+[data-hindsight-autorecall] :is(.hd-live-subtitle,.hd-live-note) { color:var(--hd-muted); font-size:12px; line-height:1.6; margin-top:4px }
+[data-hindsight-autorecall] .hd-live-status { padding-top:10px; min-height:2em }
+[data-hindsight-autorecall] .hd-live-status:is([data-live-state="error"],[data-live-state="forbidden"]) { color:var(--hd-danger) }
+[data-hindsight-autorecall] .hd-live-metrics { padding-top:6px; font-size:12px; line-height:1.6; color:var(--hd-muted); gap:4px 16px }
+[data-hindsight-autorecall] .hd-live-metrics strong { color:var(--hd-text); font-weight:500; font-variant-numeric:tabular-nums }
+[data-hindsight-autorecall] .hd-live-list { display:grid; gap:0; padding:0; margin:12px 0 0; list-style:none }
+[data-hindsight-autorecall] .hd-live-entry { min-width:0; padding:12px 0 12px 12px; border-top:1px solid var(--hd-line); border-inline-start:2px solid var(--hd-line) }
+[data-hindsight-autorecall] .hd-live-entry[data-selected="true"] { border-inline-start-color:var(--hd-border) }
+[data-hindsight-autorecall] .hd-live-entry-head { justify-content:space-between; margin-bottom:6px; font-size:12px; line-height:1.5 }
+[data-hindsight-autorecall] .hd-live-kind { font-weight:500; color:var(--hd-text) }
+[data-hindsight-autorecall] .hd-live-kind[data-live-kind="assistant_text"] { color:var(--hd-success) }
+[data-hindsight-autorecall] .hd-live-kind[data-live-kind="tool_title"] { color:var(--hd-warning) }
+[data-hindsight-autorecall] :is(.hd-live-meta,.hd-live-status,.hd-live-selection) { color:var(--hd-muted); font-size:12px; line-height:1.6 }
+[data-hindsight-autorecall] .hd-live-completed { color:var(--hd-success); font-size:11px; line-height:1.5; white-space:nowrap; font-variant-numeric:tabular-nums }
+[data-hindsight-autorecall] .hd-live-text { white-space:pre-wrap; overflow-wrap:anywhere; font-family:inherit; font-size:13px; line-height:1.7; color:var(--hd-text) }
+/* A stable excerpt keeps the clicked summary the same height in either state. */
+[data-hindsight-autorecall] .hd-live-preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; margin-top:4px }
+[data-hindsight-autorecall] :is(.hd-live-technical,.hd-live-entry-details) { color:var(--hd-muted); font-size:12px; line-height:1.6 }
+[data-hindsight-autorecall] .hd-live-technical { margin-top:10px }
+[data-hindsight-autorecall] .hd-live-entry-details { margin-top:6px }
+[data-hindsight-autorecall] :is(.hd-live-technical,.hd-live-entry-details,.hd-live-content) > summary { cursor:pointer; overflow-wrap:anywhere }
+[data-hindsight-autorecall] :is(.hd-live-technical,.hd-live-entry-details) > summary { padding-block:4px }
+[data-hindsight-autorecall] .hd-live-technical > :not(summary) { margin-top:8px }
+[data-hindsight-autorecall] .hd-live-policy { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:4px 12px; margin:6px 0 0 }
+[data-hindsight-autorecall] .hd-live-policy :is(dt,dd) { margin:0; min-width:0 }
+[data-hindsight-autorecall] .hd-live-policy dd { color:var(--hd-text); font-variant-numeric:tabular-nums }
+[data-hindsight-autorecall] .hd-live-read { color:var(--hd-muted); font-size:12px; line-height:1.6 }
+[data-hindsight-autorecall] .hd-live-fulltext { margin-top:8px; max-height:24rem; max-height:min(24rem,50dvh); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin }
+[data-hindsight-autorecall] .hd-live-actions { flex:0 1 auto }
+[data-hindsight-autorecall] .hd-live-actions button { min-height:44px; max-width:100%; white-space:normal; overflow-wrap:anywhere }
 @container hindsight-v2 (max-width:479px) {
   [data-hindsight-autorecall] [data-switch-row] { flex-wrap:wrap }
   [data-hindsight-autorecall] [data-switch-row] > div:first-child { flex:1 1 180px; min-width:0 }

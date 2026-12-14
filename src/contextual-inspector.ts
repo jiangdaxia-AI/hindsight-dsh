@@ -2,14 +2,14 @@ import type { ContextualEntry, ContextualQuery } from "../vendor/coding-agents/s
 
 export const CONTEXT_WINDOW_ROUTE = "/api/hindsight/context-window";
 export interface ContextWindowSnapshot {
-  entries: readonly (ContextualEntry & { seq?: number; timestamp?: string | number })[];
+  entries: readonly (ContextualEntry & { seq?: number; timestamp?: string | number; completedRecallBudget?: "low" | "mid" | "high" })[];
   query: ContextualQuery;
   policy: { enabled: boolean; windowSize: number; allowed: readonly string[]; maxCodePoints: number; compatibilityMaxCost?: number };
 }
 export interface ContextWindowView {
   status: "ready" | "empty" | "no-session" | "not-initialized" | "unavailable" | "error";
   sessionId?: string;
-  entries: { entryId: string; kind: ContextualEntry["kind"]; text: string; seq?: number; timestamp?: string | number; truncated: boolean }[];
+  entries: { entryId: string; kind: ContextualEntry["kind"]; text: string; seq?: number; timestamp?: string | number; completedRecallBudget?: "low" | "mid" | "high"; truncated: boolean }[];
   selectedEntryIds: string[];
   query?: { wireQuery: string; I: string[]; provenanceSpans: { entryId: string; start: number; end: number }[] };
   policy?: ContextWindowSnapshot["policy"];

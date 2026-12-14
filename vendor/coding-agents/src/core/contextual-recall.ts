@@ -108,7 +108,7 @@ export class ContextualRecall {
 
       this.flight = (async () => {
         try {
-          await this.journal.append({ type: "started", searchId, namespace, query: { wireQuery: query.wireQuery, I: [...query.I], provenanceSpans: query.provenanceSpans.map(s => ({ ...s })) } });
+          await this.journal.append({ type: "started", searchId, namespace, budget, query: { wireQuery: query.wireQuery, I: [...query.I], provenanceSpans: query.provenanceSpans.map(s => ({ ...s })) } });
           if (this.stopped || this.suspended || !this.config.enabled) { this.flight = undefined; return; }
           const facts = await transport(Object.freeze({ query, namespace, budget, maxResultBytes: max }));
           if (this.stopped) { this.flight = undefined; return; } // a disposed generation cannot commit late response

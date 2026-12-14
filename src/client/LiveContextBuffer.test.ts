@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
 import { LiveContextBuffer } from "./LiveContextBuffer";
+import { captureLiveScrollAnchor } from "./live-scroll-anchor";
+
+vi.mock("./live-scroll-anchor", () => ({ captureLiveScrollAnchor: vi.fn(() => vi.fn()) }));
+import { DICTIONARIES } from "./locales";
+import { readFileSync } from "node:fs";
 
 const hooks = vi.hoisted(() => {
   let cursor = 0;
@@ -24,10 +29,10 @@ const hooks = vi.hoisted(() => {
     },
   };
 });
-vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useState: hooks.state, useEffect: hooks.effect }));
-function draw(sessionId?: string, active = true) {
+vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useState: hooks.state, useEffect: hooks.effect, useLayoutEffect: hooks.effect, useRef: (initial: unknown) => hooks.state(() => ({ current: initial }))[0] }));
+function draw(sessionId?: string, active = true, selectedEntryId?: string) {
   hooks.begin();
-  const tree = LiveContextBuffer({ sessionId, active, t: key => key });
+  const tree = LiveContextBuffer({ sessionId, active, selectedEntryId, t: key => key });
   const seen: ReactElement<Record<string, unknown>>[] = [];
   function walk(node: ReactNode): string {
     if (node == null || typeof node === "boolean") return "";
@@ -48,6 +53,93 @@ const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve()
 afterEach(() => { hooks.reset(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("live buffer lifecycle", () => {
+  it("provides all live viewer labels in English, Russian and Chinese", () => {
+    const source = readFileSync(new URL("./LiveContextBuffer.tsx", import.meta.url), "utf8");
+    const keys = new Set([...source.matchAll(/label\("([^"]+)"\)/g)].map(match => `live.${match[1]}`));
+    for (const key of ["ready", "empty", "noSession", "notInitialized", "unavailable", "error", "loading", "forbidden", "stopViewer", "startViewer", "enabled", "disabled", "collapseText", "fullText", "kind.user_text", "kind.assistant_text", "kind.tool_title"]) keys.add(`live.${key}`);
+    for (const dictionary of Object.values(DICTIONARIES)) {
+      for (const key of keys) expect((dictionary as Record<string, string>)[key]?.trim(), key).toBeTruthy();
+      expect(dictionary["live.selected"]).toBe(dictionary["live.selectedCount"]);
+    }
+  });
+  it("shows displayed/selected counts without claiming all journal entries have been searched, and clears on stop", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      status: "ready", sessionId: "a", entries: [{ entryId: "one", kind: "assistant_text", text: "original text", truncated: false }],
+      selectedEntryIds: ["one", "omitted"], truncated: true, totalEntries: 8,
+    })));
+    start("a"); await flush();
+    let rendered = draw("a");
+    expect(rendered.text).toContain("live.entries: 1");
+    expect(rendered.text).toContain("live.selectedCount: 2");
+    expect(rendered.text).not.toMatch(/searched|facts/i);
+    (rendered.seen.find(element => element.type === Button)?.props.onClick as () => void)();
+    rendered = draw("a");
+    expect(rendered.text).not.toContain("original text");
+    expect(rendered.seen.some(element => element.props["data-entry-id"])).toBe(false);
+    expect(rendered.text).not.toContain("live.selectedCount");
+  });
+  it("renders only selected IDs, never a focus-only entry or synthetic query text", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      status: "ready", sessionId: "a", entries: [
+        { entryId: "included", kind: "user_text", text: "selected journal text" },
+        { entryId: "focus-only", kind: "assistant_text", text: "excluded journal text" },
+      ], selectedEntryIds: ["included"], truncated: false, totalEntries: 2,
+      query: { wireQuery: "synthetic query", I: ["included"] },
+    })));
+    start("a"); await flush();
+    const rendered = draw("a", true, "focus-only");
+    expect(rendered.text).toContain("selected journal text");
+    expect(rendered.text).not.toContain("excluded journal text");
+    expect(rendered.text).not.toContain("focus-only");
+    expect(rendered.text).not.toContain("synthetic query");
+    expect(rendered.seen.filter(element => element.props["data-entry-id"]).map(element => element.props["data-entry-id"])).toEqual(["included"]);
+    expect(draw("a", false).text).not.toContain("selected journal text");
+  });
+  it("shows only recognized completed recall budgets with accessible localized labels", async () => {
+    const budgets = ["low", "mid", "high", undefined, "unknown"];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      status: "ready", sessionId: "a", entries: budgets.map((completedRecallBudget, i) => ({
+        entryId: String(i), kind: "user_text", text: `entry ${i}`, completedRecallBudget,
+      })), selectedEntryIds: budgets.map((_, i) => String(i)), truncated: false, totalEntries: 5,
+    })));
+    start("a"); await flush();
+    const rendered = draw("a");
+    const marks = rendered.seen.filter(element => element.props["data-completed-recall-budget"]);
+    expect(marks.map(element => element.props["data-completed-recall-budget"])).toEqual(["low", "mid", "high"]);
+    for (const mark of marks) {
+      const label = `live.completedRecall: ${mark.props["data-completed-recall-budget"]}`;
+      expect(mark.props["aria-label"]).toBe(label);
+      expect(mark.props.title).toBe(label);
+      expect(mark.props.role).toBe("img");
+    }
+    expect(rendered.text).not.toContain("✓ unknown");
+    expect(DICTIONARIES.ru["live.completedRecall"]).toBe("Запрос выполнен: бюджет");
+  });
+  it.each([false, true])("keeps empty selection honest when display is bounded=%s", async truncated => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      status: "ready", sessionId: "a", entries: [{ entryId: "raw", kind: "user_text", text: "unselected raw input" }],
+      selectedEntryIds: [], truncated, totalEntries: 20,
+    })));
+    start("a"); await flush();
+    const rendered = draw("a");
+    expect(rendered.text).toContain("live.entries: 0");
+    expect(rendered.text).toContain("live.selectedCount: 0");
+    expect(rendered.text).not.toContain("unselected raw input");
+    expect(rendered.seen.some(element => element.props["data-entry-id"])).toBe(false);
+    expect(rendered.text).toContain(truncated ? "live.truncated" : "live.noSelected");
+    if (truncated) expect(rendered.text).not.toContain("live.noSelected");
+  });
+  it("reports missing selected IDs even when the DTO does not mark truncation", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      status: "ready", sessionId: "a", entries: [], selectedEntryIds: ["outside-cap"], truncated: false, totalEntries: 1,
+    })));
+    start("a"); await flush();
+    const rendered = draw("a");
+    expect(rendered.text).toContain("live.entries: 0");
+    expect(rendered.text).toContain("live.selectedCount: 1");
+    expect(rendered.text).toContain("live.truncated");
+    expect(rendered.text).not.toContain("live.noSelected");
+  });
   it("defaults off, does no reads and creates no entry DOM until explicitly started", () => {
     const fetcher = vi.fn(() => new Promise<Response>(() => {})); vi.stubGlobal("fetch", fetcher);
     const rendered = draw("a");
@@ -111,18 +203,62 @@ describe("live buffer lifecycle", () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => Promise.resolve(Response.json({
       status: "ready", sessionId: url.includes("sessionId=b") ? "b" : "a",
       entries: [{ entryId: "same-id", kind: "user_text", text, truncated: false }],
-      selectedEntryIds: [], truncated: false, totalEntries: 1,
+      selectedEntryIds: ["same-id"], truncated: false, totalEntries: 1,
     }))));
     start("a"); await flush();
     let rendered = draw("a");
     expect(rendered.text).toContain("😀".repeat(120));
     expect(rendered.seen.some(element => element.type === "pre")).toBe(false);
-    const disclosure = rendered.seen.find(element => element.type === "details")!;
-    (disclosure.props.onToggle as (event: unknown) => void)({ currentTarget: { open: true } });
+    const disclosure = rendered.seen.find(element => element.props.className === "hd-live-content")!;
+    expect(disclosure.props.open).toBe(false);
+    expect(rendered.text).not.toContain(text);
+    expect(rendered.seen.find(element => element.type === "summary" && element.props["aria-label"] === "live.fullText: live.kind.user_text")).toBeTruthy();
+    expect(disclosure.props.onToggle).toBeUndefined();
+    const clickSummary = (tree: ReturnType<typeof draw>) => {
+      const summary = tree.seen.find(element => element.type === "summary" && element.props["aria-expanded"] !== undefined)!;
+      const preventDefault = vi.fn();
+      (summary.props.onClick as (event: unknown) => void)({ preventDefault, currentTarget: {} });
+      expect(preventDefault).toHaveBeenCalledOnce();
+    };
+    clickSummary(rendered);
+    const restore = vi.mocked(captureLiveScrollAnchor).mock.results.at(-1)!.value;
+    expect(restore).not.toHaveBeenCalled();
     rendered = draw("a");
     expect(rendered.seen.find(element => element.type === "pre")?.props.children).toBe(text);
+    expect(restore).toHaveBeenCalledOnce();
+    draw("a"); // An unrelated observer render must not replay scroll restoration.
+    expect(restore).toHaveBeenCalledOnce();
+    clickSummary(rendered);
+    rendered = draw("a");
+    expect(rendered.seen.some(element => element.type === "pre")).toBe(false);
+    expect(rendered.text).not.toContain(text);
+    clickSummary(rendered);
+    expect(draw("a").seen.some(element => element.type === "pre")).toBe(true);
     draw("b"); await flush();
     expect(draw("b").seen.some(element => element.type === "pre")).toBe(false);
+  });
+  it("keeps independent disclosures and consumes no pending anchor on later renders", async () => {
+    const text = "long ".repeat(300);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      status: "ready", sessionId: "a", entries: ["one", "two"].map(entryId => ({ entryId, kind: "user_text", text, truncated: false })),
+      selectedEntryIds: ["one", "two"], truncated: false, totalEntries: 2,
+    })));
+    start("a"); await flush();
+    const summaries = (tree: ReturnType<typeof draw>) => tree.seen.filter(element => element.type === "summary" && element.props["aria-expanded"] !== undefined);
+    const click = (element: ReactElement<Record<string, unknown>>) => (element.props.onClick as (event: unknown) => void)({ preventDefault() {}, currentTarget: {} });
+    click(summaries(draw("a"))[0]);
+    let rendered = draw("a");
+    expect(summaries(rendered).map(element => element.props["aria-expanded"])).toEqual([true, false]);
+    click(summaries(rendered)[1]);
+    rendered = draw("a");
+    expect(summaries(rendered).map(element => element.props["aria-expanded"])).toEqual([true, true]);
+    click(summaries(rendered)[0]);
+    rendered = draw("a");
+    expect(summaries(rendered).map(element => element.props["aria-expanded"])).toEqual([false, true]);
+    expect(rendered.seen.filter(element => element.type === "pre")).toHaveLength(1);
+    const restore = vi.mocked(captureLiveScrollAnchor).mock.results.at(-1)!.value;
+    draw("a", false); draw("a");
+    expect(restore).toHaveBeenCalledOnce();
   });
   it("renders real bounded entry text and applied policy, never the recall query", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
@@ -134,10 +270,15 @@ describe("live buffer lifecycle", () => {
     start("a"); await flush();
     const rendered = draw("a");
     expect(rendered.text).toContain("real context input");
+    expect(rendered.text).toContain("live.ready");
+    expect(rendered.text).toContain("live.entries: 1");
+    expect(rendered.text).toContain("live.selectedCount: 1");
+    expect(rendered.seen.find(element => element.props.className === "hd-live-technical")?.props.open).not.toBe(true);
+    expect(rendered.seen.find(element => element.props.className === "hd-live-entry-details")?.props.open).not.toBe(true);
     expect(rendered.text).toContain("live.policy");
     expect(rendered.text).toContain("live.draftNote");
     expect(rendered.text).not.toContain("secret query");
-    expect(rendered.seen.find(element => element.props["data-entry-id"] === "entry-1")?.props["data-selected"]).toBe(true);
+    expect(rendered.seen.find(element => element.props["data-entry-id"] === "entry-1")?.props["data-selected"]).toBeUndefined();
     expect(rendered.seen.some(element => element.type === "time")).toBe(false);
     expect(draw("b").text).not.toContain("real context input");
   });
