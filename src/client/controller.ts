@@ -1239,15 +1239,17 @@ export class HindsightCardController {
    * The form fields as ops, computed here instead of by `form.save()`.
    *
    * The host form model stages text and would write it in a SECOND mutation; this page needs the
-   * same decision inside its one write. A field whose text is unchanged plans nothing, so the
-   * "dirty" flag and the plan can never disagree. Numbers are parsed the same way the form's own
+   * same decision inside its one write. Only explicit edits (including resets and restored drafts)
+   * are write intent: an untouched field's displayed text is not a request to clear its saved value.
+   * A field whose text is unchanged plans nothing. Numbers are parsed the same way the form's own
    * `settingsNumberField` parses them.
    */
   private formFieldOps(): SettingsOp[] {
     const ops: SettingsOp[] = [];
     const value = this.scope.getSnapshot().value ?? {};
     for (const field of FORM_FIELDS) {
-      const text = this.form.field(field).text.trim();
+      if (!this.draftEdits.has(field)) continue;
+      const text = this.draftEdits.get(field)!.trim();
       const current = value[field];
       if (isNumericField(field)) {
         if (text === "") {

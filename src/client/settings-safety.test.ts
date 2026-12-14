@@ -9,7 +9,7 @@ import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
  * actually holds — and against the resolved configuration the host publishes.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SettingsOp, SettingsScope, SettingsScopeSnapshot } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SettingsFormModel, type SettingsOp, type SettingsScope, type SettingsScopeSnapshot } from "@deepseek-ai/dsh-client-ui-primitives";
 import { EFFECTIVE_RETRY_LIMIT, EFFECTIVE_RETRY_MS, HindsightCardController } from "./controller";
 import { CONFIG_CLIENT_ROUTE, type EffectiveConfigPayload } from "../config-contract";
 import { DEFAULT_SETTINGS, NAMESPACE } from "../fields";
@@ -121,6 +121,7 @@ async function settle(): Promise<void> {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   // Node exposes a real `sessionStorage`; the controller mirrors unsaved drafts there, so a test's
   // edit would otherwise be restored by the next test's controller.
@@ -132,6 +133,60 @@ afterEach(() => {
 });
 
 describe("settings page safety", () => {
+  it.each(["saved", "inherited"])("saves Autorecall without mounting Connection and preserves its %s target", async (layer) => {
+    serveConfig({ ...IN_FORCE, apiUrlExplicit: true });
+    const connection = { apiUrl: IN_FORCE.apiUrl, bankId: IN_FORCE.bankId, apiToken: "stored-secret" };
+    const scope = new SparseScope(layer === "saved" ? { ...connection, adopted: true } : {});
+    const { card, face } = controllerFor(scope);
+    await settle();
+    // The native model reads the scope directly; it does not require field components to mount.
+    // No React Connection fields are rendered in this controller-only Autorecall save.
+    card.stage("contextualEnabled", true);
+    await face.save();
+    expect(scope.writes.flat().filter(op => op.path[0] !== "ownedFields")).toEqual([
+      { op: "set", path: ["contextualEnabled"], value: true },
+    ]);
+    expect(face.hooks.hindsightCard.getSnapshot().saveBlocked).toBeUndefined();
+    if (layer === "saved") expect(scope.value).toMatchObject(connection);
+    card.dispose();
+  });
+
+  it("does not infer clears from blank untouched form projections", async () => {
+    serveConfig({ ...IN_FORCE, apiUrlExplicit: true });
+    const scope = new SparseScope({ adopted: true, apiUrl: IN_FORCE.apiUrl, bankId: IN_FORCE.bankId, injectTimeoutMs: 40000 });
+    const { card, face } = controllerFor(scope);
+    await settle();
+    // Defensive stale-projection test, NOT a claim that the native model lazily registers fields.
+    // The installed native model reads snapshots synchronously; blank presentation is never intent.
+    const nativeField = SettingsFormModel.prototype.field;
+    vi.spyOn(SettingsFormModel.prototype, "field").mockImplementation(function (this: SettingsFormModel, field: string) {
+      const state = nativeField.call(this, field);
+      return { ...state, text: "" };
+    });
+    card.stage("contextualEnabled", true);
+    await face.save();
+    expect(scope.writes.flat().filter(op => op.path[0] !== "ownedFields")).toEqual([
+      { op: "set", path: ["contextualEnabled"], value: true },
+    ]);
+    expect(scope.value.apiUrl).toBe(IN_FORCE.apiUrl);
+    expect(scope.value.bankId).toBe(IN_FORCE.bankId);
+    expect(scope.value.injectTimeoutMs).toBe(40000);
+    card.dispose();
+  });
+
+  it("still blocks an explicit URL clear when it would fall through to Cloud", async () => {
+    serveConfig({ ...IN_FORCE, apiUrlExplicit: true, pageFields: ["apiUrl"], targetFallback: { serverMode: "self-hosted", apiUrl: "", bankId: IN_FORCE.bankId, bankIdTemplate: IN_FORCE.bankIdTemplate } });
+    const scope = new SparseScope({ adopted: true, apiUrl: IN_FORCE.apiUrl, bankId: IN_FORCE.bankId });
+    const { card, face } = controllerFor(scope);
+    await settle();
+    face.edit("apiUrl", "");
+    card.stage("contextualEnabled", true);
+    await face.save();
+    expect(scope.writes).toEqual([]);
+    expect(face.hooks.hindsightCard.getSnapshot().saveBlocked).toBe("endpoint");
+    expect(scope.value.apiUrl).toBe(IN_FORCE.apiUrl);
+    card.dispose();
+  });
   it("reads the config in force with a GET, and writes nothing while doing it", async () => {
     const calls = serveConfig();
     const scope = new SparseScope();
