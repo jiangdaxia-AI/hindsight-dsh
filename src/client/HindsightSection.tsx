@@ -22,7 +22,7 @@ import { AUTORECALL_DEPTHS, AUTORECALL_TRIGGERS, AUTORECALL_SWITCHES, AUTORECALL
  * `RiskConfirmation` confirms a bank delete; an alertdialog confirms a target move with
  * Apply-first focus, keyboard containment, Escape and focus return.
  *
- * Only Autorecall opts into the Hindsight v2 palette and wide settings dialog. Every tab keeps
+ * Every view shares the buffer preview palette; only Autorecall widens the settings dialog. Each keeps
  * the host form, draft, scroll and modal behavior.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -51,7 +51,7 @@ import type { LibraryRow } from "../library-contract";
 import type { CardState, LibrariesState } from "./controller";
 import { DemoBuffer, DEMO_HEADING_ID, focusAutorecallHeading, POLICY_HEADING_ID } from "./demo-buffer";
 import { demoLimit } from "./demo-model";
-import { AUTORECALL_CSS } from "./autorecall-styles";
+import { AUTORECALL_CSS, HINDSIGHT_CHROME_CSS } from "./autorecall-styles";
 
 /** The four in-slot views. Not a router, not a nested scroll area. */
 export type View = "overview" | "memory" | "autorecall" | "connection" | "diagnostics";
@@ -124,22 +124,22 @@ const introStyle: CSSProperties = { color: "var(--dsw-alias-label-tertiary)", fo
 const cardStyle: CSSProperties = {
   border: "0.5px solid var(--dsw-alias-settings-card-stroke)",
   background: "var(--dsw-alias-settings-card-fill)",
-  borderRadius: "var(--dsw-radius-xl)",
+  borderRadius: "calc(var(--hd-radius) * 2)",
   maxWidth: "100%",
   minWidth: 0,
   padding: "2px 16px 6px",
   margin: "0 0 12px",
 };
 const cardTitleStyle: CSSProperties = {
-  color: "var(--dsw-alias-label-primary)",
-  fontSize: 16,
-  fontWeight: 500,
+  color: "var(--hd-strong)",
+  fontSize: 17,
+  fontWeight: 650,
   lineHeight: "24px",
   margin: 0,
   padding: "12px 0 2px",
 };
 /** The card's first line: its title on the left, one trailing action on the right. */
-const cardHeadStyle: CSSProperties = { alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" };
+const cardHeadStyle: CSSProperties = { alignItems: "center", display: "flex", flexWrap: "wrap", gap: "6px 12px", justifyContent: "space-between", minWidth: 0 };
 const rowStyle: CSSProperties = { display: "flex", alignItems: "flex-start", gap: 16, padding: "12px 0", minWidth: 0 };
 const effectiveRowStyle: CSSProperties = { display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 };
 const effectiveValueStyle: CSSProperties = {
@@ -299,7 +299,7 @@ const CHEVRON =
 /** One group of rows, outlined the way the Models page outlines its cards. */
 function Card({ title, action, children }: { title?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section style={cardStyle}>
+    <section style={cardStyle} data-hindsight-card="true">
       {title === undefined ? null : action === undefined ? (
         <h3 style={cardTitleStyle}>{title}</h3>
       ) : (
@@ -1910,6 +1910,7 @@ export function HindsightSection(props: SectionProps) {
       onDiscard={props.discard}
     >
       {/* Styles are removed with the section. Widening requires an active Autorecall marker. */}
+      <style>{HINDSIGHT_CHROME_CSS}</style>
       {view === "autorecall" && <style>{AUTORECALL_CSS}</style>}
       <style>
         {"[data-hindsight-page]{max-width:720px;width:100%;min-width:0}" +

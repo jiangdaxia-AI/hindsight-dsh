@@ -39,10 +39,9 @@ function enumOf<T extends string>(members: readonly T[]) {
 const Config = z.object({
   ...Object.fromEntries(AUTORECALL_SWITCHES.map(key => [key, z.boolean().default(AUTORECALL_DEFAULTS[key]).volatile()])),
   ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, enumOf(AUTORECALL_DEPTHS).default("off").volatile()])),
-  contextualMinRerankerScore: z.transform(z.number().min(0).max(1), value => {
-    if (!Number.isFinite(value)) throw new Error("Minimum reranker score must be finite (0–1)");
-    return value;
-  }).default(0).volatile(),
+  // Settings schemas cross JSON to the browser: transform callbacks serialize as strings and
+  // cannot be rehydrated there. autorecallOf validates finiteness at the runtime boundary.
+  contextualMinRerankerScore: z.number().min(0).max(1).default(0).volatile(),
   contextualWindow: z.number().step(1).min(1).max(1000).default(12).volatile(),
   contextualQueryChars: z.number().step(1).min(18).max(100000).default(2000).volatile(),
   contextualRenewalPercent: z.number().min(1).max(100).default(100).volatile(),

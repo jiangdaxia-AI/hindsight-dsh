@@ -1,9 +1,6 @@
-/** Autorecall v2 tokens and layout. The single host selector depends on its settings marker, not a hashed class. */
-export const AUTORECALL_CSS = `
-@media (min-width:1248px) {
-  [data-shortcut-modal="settings"][role="dialog"]:has([data-hindsight-autorecall="true"]) { width:1476px }
-}
-[data-hindsight-page][data-hindsight-autorecall] {
+/** Shared chrome comes from the approved buffer preview; it never themes other host sections. */
+export const HINDSIGHT_CHROME_CSS = `
+[data-hindsight-page] {
   --hd-bg:#0b0b0d; --hd-frame:#131317; --hd-surface:#0f0f13; --hd-field:#1b1b21; --hd-hover:#212127;
   --hd-text:#dadadb; --hd-strong:#f2f2f4; --hd-muted:#9a9aa0; --hd-line:#ffffff1a; --hd-border:#6a6a6b;
   --hd-accent:#4e7dff; --hd-primary:#3560e0; --hd-selected:#19213a; --hd-on-selected:#dce5ff; --hd-ring:#85a5ff;
@@ -15,14 +12,37 @@ export const AUTORECALL_CSS = `
   --dsw-alias-border-l2:var(--hd-border); --dsw-alias-interactive-bg-hover:var(--hd-hover);
   --dsw-alias-state-error-primary:var(--hd-danger); --dsw-alias-state-warn-primary:var(--hd-warning);
   --dsw-alias-state-success-primary:var(--hd-success); accent-color:var(--hd-accent);
-  box-sizing:border-box; max-width:1240px; container:hindsight-v2 / inline-size; color-scheme:dark;
+  --dsw-alias-bg-layer-3:var(--hd-field); --dsw-alias-border-l4:var(--hd-border);
+  box-sizing:border-box; color-scheme:dark;
   padding:clamp(8px,1.3vw,16px); border-radius:calc(var(--hd-radius) * 2); color:var(--hd-text); background:var(--hd-bg);
   font:450 14px/1.5 Inter,system-ui,-apple-system,'Segoe UI',sans-serif; overflow-wrap:anywhere;
 }
-[data-hindsight-autorecall] *, [data-hindsight-autorecall] *::before { box-sizing:border-box }
-[data-hindsight-autorecall] :is(button,input,[tabindex]):focus-visible { outline:2px solid var(--hd-ring); outline-offset:3px }
-[data-hindsight-autorecall] [data-hindsight-nav] button[aria-current] { background:var(--hd-selected); color:var(--hd-on-selected) }
-[data-hindsight-autorecall] [data-hindsight-nav] button { color:var(--hd-text) }
+[data-hindsight-page] *, [data-hindsight-page] *::before { box-sizing:border-box }
+[data-hindsight-page] :is(button,input,select,summary,[tabindex]):focus-visible { outline:2px solid var(--hd-ring); outline-offset:3px }
+[data-hindsight-page] [data-hindsight-nav] button[aria-current] { background:var(--hd-selected); color:var(--hd-on-selected) }
+[data-hindsight-page] [data-hindsight-nav] button { color:var(--hd-text); min-height:44px }
+[data-hindsight-page] [data-effective-field] { padding:8px 0; border-bottom:1px solid var(--hd-line) }
+[data-hindsight-page] [data-effective-field]:last-child { border-bottom:0 }
+[data-hindsight-page] [data-effective-field] dd { padding:6px 8px; background:var(--hd-surface); border:1px solid var(--hd-line); border-radius:var(--hd-radius); white-space:pre-wrap }
+[data-hindsight-page] :is(code,[data-effective-field] dd) { font-family:var(--hd-mono); font-variant-numeric:tabular-nums }
+[data-hindsight-page] [data-switch-row] button[role="switch"] { position:relative; width:44px; height:22px; border:1px solid var(--hd-border); border-radius:9999px; background:var(--hd-bg) }
+[data-hindsight-page] [data-switch-row] button[role="switch"]::before { content:''; position:absolute; inset:-11px 0 }
+[data-hindsight-page] [data-switch-row] button[role="switch"][aria-checked="true"] { background:var(--hd-primary); border-color:var(--hd-accent) }
+[data-hindsight-page] [data-value-field] input { background:var(--hd-field); color:var(--hd-text); border:1px solid var(--hd-border); border-radius:var(--hd-radius); font-size:16px; font-variant-numeric:tabular-nums }
+[data-hindsight-page] [data-value-field] input:hover { background:var(--hd-hover) }
+[data-hindsight-page] [data-value-field] input[aria-invalid="true"] { border-color:var(--hd-danger) }
+/* The adjacent footer is owned by SettingsForm; only this plugin's button is themed. */
+[data-hindsight-page] + div > button:not(:disabled) { background:#3560e0; color:#fff }
+[data-hindsight-page] + div > button { border-radius:9999px; min-height:44px }
+[data-hindsight-page] + div > button:focus-visible { outline:2px solid #85a5ff; outline-offset:3px }
+`;
+
+/** Autorecall-only inspector layout and animation. The single host selector depends on its settings marker, not a hashed class. */
+export const AUTORECALL_CSS = `
+@media (min-width:1248px) {
+  [data-shortcut-modal="settings"][role="dialog"]:has([data-hindsight-autorecall="true"]) { width:1476px }
+}
+[data-hindsight-page][data-hindsight-autorecall] { max-width:1240px; container:hindsight-v2 / inline-size }
 [data-hindsight-autorecall] :is(.hd-policy,.hd-preview) { min-width:0; border:1px solid var(--hd-line); border-radius:calc(var(--hd-radius) * 2); padding:clamp(12px,1.7vw,20px) }
 [data-hindsight-autorecall] .hd-layout { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:20px }
 [data-hindsight-autorecall] .hd-policy { background:var(--hd-frame) }
@@ -43,16 +63,10 @@ export const AUTORECALL_CSS = `
 [data-hindsight-autorecall] .hd-group > h4 { margin-bottom:4px }
 [data-hindsight-autorecall] [data-switch-row] { align-items:center !important; flex-direction:row !important; gap:8px !important; padding:8px 0 !important }
 [data-hindsight-autorecall] [data-switch-row] > div:last-child { align-self:center; justify-content:flex-end }
-[data-hindsight-autorecall] [data-switch-row] button[role="switch"] { position:relative; width:44px; height:22px; border:1px solid var(--hd-border); border-radius:9999px; background:var(--hd-bg) }
-[data-hindsight-autorecall] [data-switch-row] button[role="switch"]::before { content:''; position:absolute; inset:-11px 0 }
-[data-hindsight-autorecall] [data-switch-row] button[role="switch"][aria-checked="true"] { background:var(--hd-primary); border-color:var(--hd-accent) }
 [data-hindsight-autorecall] [data-switch-row] button:not([role="switch"]), [data-hindsight-autorecall] .hd-reset-budget { min-height:24px; color:var(--hd-muted) }
 [data-hindsight-autorecall] .hd-source-settings { border-top:1px solid var(--hd-line) }
 [data-hindsight-autorecall] .hd-source-settings [data-switch-row], [data-hindsight-autorecall] [data-value-field] { border-bottom:1px solid var(--hd-line) }
 [data-hindsight-autorecall] [data-value-field] { padding-block:4px }
-[data-hindsight-autorecall] [data-value-field] input { background:var(--hd-field); color:var(--hd-text); border:1px solid var(--hd-border); border-radius:var(--hd-radius); font-size:16px; font-variant-numeric:tabular-nums }
-[data-hindsight-autorecall] [data-value-field] input:hover { background:var(--hd-hover) }
-[data-hindsight-autorecall] [data-value-field] input[aria-invalid="true"] { border-color:var(--hd-danger) }
 [data-hindsight-autorecall] .hd-trigger { display:grid; grid-template-columns:minmax(0,1fr); gap:0 12px; align-items:center; min-width:0; padding:8px 0; border-bottom:1px solid var(--hd-line) }
 [data-hindsight-autorecall] .hd-trigger-label { font-weight:650 }
 [data-hindsight-autorecall] .hd-trigger-meta { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; min-width:0 }
@@ -79,10 +93,6 @@ export const AUTORECALL_CSS = `
 [data-hindsight-autorecall] .hd-demo-button.hd-primary { background:var(--hd-primary); color:#fff; border-color:var(--hd-primary) }
 [data-hindsight-autorecall] .hd-demo-button.hd-primary:hover:not(:disabled) { background:var(--hd-selected); color:var(--hd-on-selected); border-color:var(--hd-accent) }
 [data-hindsight-autorecall] .hd-actions { display:flex; justify-content:flex-end; margin-top:12px; padding-top:12px; border-top:1px solid var(--hd-line) }
-/* SettingsForm owns this adjacent footer; reuse its button and change only this view's palette. */
-[data-hindsight-autorecall] + div > button:not(:disabled) { background:var(--hd-save-bg,#3560e0); color:#fff }
-[data-hindsight-autorecall] + div > button { border-radius:9999px; min-height:44px }
-[data-hindsight-autorecall] + div > button:focus-visible { outline:2px solid #85a5ff; outline-offset:3px }
 [data-hindsight-autorecall] #hindsight-demo-heading, [data-hindsight-autorecall] #hindsight-autorecall-heading { scroll-margin-block:12px }
 [data-hindsight-autorecall] .hd-demo-status { min-height:1.5em; color:var(--hd-on-selected); font-size:12px }
 [data-hindsight-autorecall] .hd-inspect { margin:12px 0 0; padding:10px 12px; background:var(--hd-bg); border:1px solid var(--hd-line); border-radius:calc(var(--hd-radius) * 1.5) }

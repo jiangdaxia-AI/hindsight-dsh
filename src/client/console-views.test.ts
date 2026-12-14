@@ -14,6 +14,7 @@ import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
 import { describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import { HindsightSection, type SectionProps } from "./HindsightSection";
+import { AUTORECALL_CSS, HINDSIGHT_CHROME_CSS } from "./autorecall-styles";
 import { HindsightCardController, SETUP_ANSWER_TIMEOUT_MS, type CardState } from "./controller";
 import type { SettingsOp } from "@deepseek-ai/dsh-client-ui-primitives";
 import { DEFAULT_SETTINGS } from "../fields";
@@ -273,6 +274,35 @@ function buttonIndex(seen: Seen[], label: string): number {
   return seen.findIndex((element) => element.type === "button" && textOf(element.props.children) === label);
 }
 
+describe("shared buffer-preview chrome", () => {
+  it.each(["overview", "memory", "autorecall", "connection", "diagnostics"] as const)("shares the approved palette in %s without widening other views", (view) => {
+    const { seen } = page(cardState(), view);
+    const styles = seen.filter(item => item.type === "style").map(item => item.props.children);
+    expect(styles).toContain(HINDSIGHT_CHROME_CSS);
+    expect(styles.includes(AUTORECALL_CSS)).toBe(view === "autorecall");
+    const root = seen.find(item => item.props["data-hindsight-page"] === "true");
+    expect(root?.props["data-hindsight-autorecall"]).toBe(view === "autorecall" ? "true" : undefined);
+  });
+
+  it("keeps theme, focus and readout rules plugin-scoped and the width exception separate", () => {
+    expect(HINDSIGHT_CHROME_CSS).toContain("--hd-bg:#0b0b0d");
+    expect(HINDSIGHT_CHROME_CSS).toContain("--dsw-alias-settings-card-fill:var(--hd-frame)");
+    expect(HINDSIGHT_CHROME_CSS).toContain("button,input,select,summary,[tabindex]");
+    expect(HINDSIGHT_CHROME_CSS).toContain("[data-hindsight-page] [data-effective-field] dd");
+    expect(HINDSIGHT_CHROME_CSS).not.toContain("data-shortcut-modal");
+    expect(HINDSIGHT_CHROME_CSS).not.toContain(".hd-layout");
+    expect(AUTORECALL_CSS).toContain(':has([data-hindsight-autorecall="true"])');
+  });
+
+  it("gives native cards the inspector heading rhythm and wrapping actions", () => {
+    const { seen } = page(cardState(), "diagnostics");
+    const heading = seen.find(item => item.type === "h3" && item.props.children === "reachability");
+    expect(heading?.props.style).toMatchObject({ fontSize: 17, fontWeight: 650 });
+    const header = seen.find(item => item.type === "div" && (item.props.style as Record<string, unknown> | undefined)?.justifyContent === "space-between");
+    expect(header?.props.style).toMatchObject({ flexWrap: "wrap", minWidth: 0 });
+  });
+});
+
 describe("one page, four views", () => {
   it("opens on Overview, with a four-item index and the first item current", () => {
     const { html, seen } = page(cardState({ libraries: { ...cardState().libraries, rows: [ROW] } }));
@@ -500,7 +530,8 @@ describe("layout promises the page can test structurally", () => {
     expect(html).not.toContain("@container");
     expect(html).toContain("@media (max-width:640px)");
     expect(html).toContain("min-height:44px");
-    expect(html).not.toContain("outline:2px");
+    // All plugin views now use the approved preview's visible keyboard focus treatment.
+    expect(html).toContain(":focus-visible { outline:2px solid var(--hd-ring)");
   });
 });
 
