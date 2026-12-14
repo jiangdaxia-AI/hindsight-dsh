@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SWITCHES, AUTORECALL_TRIGGERS, AUTORECALL_DEPTHS, autorecallOf } from "./autorecall-fields";
 /**
  * The host half's configuration surface: one Schemastery schema, and the projection of its values
  * onto the shared memory runtime's own config shape.
@@ -24,11 +25,7 @@ import {
   LOG_LEVELS,
   MAX_RECALL_TOOL_TOKENS,
   parseOwnedFields,
-  parseRecallOptionsBase,
   RECALL_BUDGETS,
-  RECALL_CHANNEL_DEPTHS,
-  RECALL_TYPE_COMBOS,
-  recallTypesOf,
   REHYDRATE_MODES,
   type RuntimeKey,
   SERVER_MODES,
@@ -40,11 +37,12 @@ function enumOf<T extends string>(members: readonly T[]) {
 }
 
 const Config = z.object({
-  recallMode: enumOf(["legacy", "contextual"]).default(DEFAULT_SETTINGS.recallMode).volatile(),
-  contextualWindow: z.number().min(1).max(1000).default(DEFAULT_SETTINGS.contextualWindow).volatile(),
-  contextualQueryChars: z.number().min(1).max(100000).default(DEFAULT_SETTINGS.contextualQueryChars).volatile(),
-  contextualBudget: enumOf(["low", "mid", "high"]).default(DEFAULT_SETTINGS.contextualBudget).volatile(),
-  contextualSources: enumOf(["user_text", "assistant_text", "tool_title", "user_text+assistant_text", "user_text+tool_title", "assistant_text+tool_title", "user_text+assistant_text+tool_title"]).default(DEFAULT_SETTINGS.contextualSources).volatile(),
+  ...Object.fromEntries(AUTORECALL_SWITCHES.map(key => [key, z.boolean().default(AUTORECALL_DEFAULTS[key]).volatile()])),
+  ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, enumOf(AUTORECALL_DEPTHS).default("off").volatile()])),
+  contextualWindow: z.number().step(1).min(1).max(1000).default(12).volatile(),
+  contextualQueryChars: z.number().step(1).min(18).max(100000).default(2000).volatile(),
+  contextualRenewalPercent: z.number().min(1).max(100).default(100).volatile(),
+  contextualNewEntries: z.number().step(1).min(1).max(1000).default(3).volatile(),
   adopted: z
     .boolean()
     .default(DEFAULT_SETTINGS.adopted)
@@ -152,13 +150,6 @@ const Config = z.object({
     .description(
       "Repeat the chosen retrieval source on every message instead of only a session's first prompt. Retrieval only — no model call, nothing cached. Ignored when the source is a synthesis."
     ),
-  backgroundRecall: z
-    .boolean()
-    .default(DEFAULT_SETTINGS.backgroundRecall)
-    .volatile()
-    .description(
-      "With raw recall, ask the bank without holding the first step and deliver the answer on a later step of the same turn. A one-step answer may get no memory; nothing carries into the next turn."
-    ),
   injectTimeoutMs: z
     .number()
     // No `.step()`: Schemastery validates a multiple of the step OFFSET BY `min`, so a 1000 step
@@ -169,92 +160,12 @@ const Config = z.object({
     .description(
       "How long one step waits for memory, in milliseconds. Raise it when a large bank answers slower than the default and the block would otherwise arrive empty."
     ),
-  autoRecallTypes: enumOf(RECALL_TYPE_COMBOS)
-    .default(DEFAULT_SETTINGS.autoRecallTypes)
-    .volatile()
-    .description(
-      "Which fact classes automatic recall asks for: observation (consolidated beliefs), world (objective facts), experience (what was done) — one, a combination, or all three."
-    ),
-  autoRecallBudget: enumOf(RECALL_BUDGETS)
-    .default(DEFAULT_SETTINGS.autoRecallBudget)
-    .volatile()
-    .description(
-      "Automatic recall depth. low is the hook-safe default; raise it on a large bank that returns too little."
-    ),
-  autoRecallMaxTokens: z
-    .number()
-    // `.step(1)` over a 0 floor is Schemastery's integer check (a fractional cap is a typo, not a
-    // preference). `.int()` does not exist on this schema type.
-    .step(1)
-    .min(0)
-    .max(MAX_RECALL_TOOL_TOKENS)
-    .default(DEFAULT_SETTINGS.autoRecallMaxTokens)
-    .volatile()
-    .description(
-      "Cap on the fact text automatic recall injects, in tokens (2000 by default; 0 sends no cap and lets the server decide)."
-    ),
-  recallOptionsBase: z
-    .string()
-    .default(DEFAULT_SETTINGS.recallOptionsBase)
-    .volatile()
-    .description(
-      "The rest of the file's recall options, as JSON. Written by this page at adoption so a save keeps keys it does not render. Not a user preference."
-    ),
-  recallPolicyOwned: z
-    .boolean()
-    .default(DEFAULT_SETTINGS.recallPolicyOwned)
-    .volatile()
-    .description(
-      "Whether this page owns automatic recall selection. Written at adoption together with the values then in force; until then the file stays authoritative."
-    ),
   recallToolBudget: enumOf(RECALL_BUDGETS)
     .default(DEFAULT_SETTINGS.recallToolBudget)
     .volatile()
     .description(
       "Depth of an explicit hindsight_recall_facts call (mid by default). Independent of automatic recall: a deliberate search may go deeper than a hook can afford."
     ),
-  syncRecallDepth: enumOf(RECALL_CHANNEL_DEPTHS)
-    .default(DEFAULT_SETTINGS.syncRecallDepth)
-    .volatile()
-    .description(
-      "Depth of the synchronous recall before a step's first model call, or off to leave that step to the background channels. Independent of both background depths."
-    ),
-  syncRecallMaxTokens: z
-    .number()
-    .step(1)
-    .min(0)
-    .max(MAX_RECALL_TOOL_TOKENS)
-    .default(DEFAULT_SETTINGS.syncRecallMaxTokens)
-    .volatile()
-    .description("Cap on the synchronous channel's fact text, in tokens (0 sends no cap; the server default applies)."),
-  backgroundPromptDepth: enumOf(RECALL_CHANNEL_DEPTHS)
-    .default(DEFAULT_SETTINGS.backgroundPromptDepth)
-    .volatile()
-    .description(
-      "Depth of the background prompt channel — the same user prompt asked without holding the step, delivered on a later step of that turn. Independent of the synchronous depth."
-    ),
-  backgroundPromptMaxTokens: z
-    .number()
-    .step(1)
-    .min(0)
-    .max(MAX_RECALL_TOOL_TOKENS)
-    .default(DEFAULT_SETTINGS.backgroundPromptMaxTokens)
-    .volatile()
-    .description("Cap on the background prompt channel's fact text, in tokens (0 sends no cap)."),
-  backgroundAssistantDepth: enumOf(RECALL_CHANNEL_DEPTHS)
-    .default(DEFAULT_SETTINGS.backgroundAssistantDepth)
-    .volatile()
-    .description(
-      "Depth of the background assistant channel — committed intermediate tool-call text of the same turn, delivered on a later step. Independent of the other two."
-    ),
-  backgroundAssistantMaxTokens: z
-    .number()
-    .step(1)
-    .min(0)
-    .max(MAX_RECALL_TOOL_TOKENS)
-    .default(DEFAULT_SETTINGS.backgroundAssistantMaxTokens)
-    .volatile()
-    .description("Cap on the background assistant channel's fact text, in tokens (0 sends no cap)."),
   recallToolMaxTokens: z
     .number()
     .step(1)
@@ -339,11 +250,8 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   const owned = parseOwnedFields(value.ownedFields);
   /** Whether this document supplies `key` — the whole page for a legacy adopt, else the manifest. */
   const supplies = (key: RuntimeKey): boolean => adopted || owned.has(key);
-  if (supplies("recallMode") && value.recallMode !== undefined) raw.recallMode = value.recallMode;
-  if (supplies("contextualBudget") && value.contextualBudget !== undefined) raw.contextualBudget = value.contextualBudget;
-  if (supplies("contextualSources") && value.contextualSources !== undefined) raw.contextualSources = value.contextualSources;
-  if (supplies("contextualWindow") && Number.isSafeInteger(value.contextualWindow) && value.contextualWindow! > 0 && value.contextualWindow! <= 1000) raw.contextualWindow = value.contextualWindow;
-  if (supplies("contextualQueryChars") && Number.isSafeInteger(value.contextualQueryChars) && value.contextualQueryChars! > 0 && value.contextualQueryChars! <= 100000) raw.contextualQueryChars = value.contextualQueryChars;
+  const contextual = autorecallOf(value);
+  for (const key of AUTORECALL_KEYS) if (owned.has(key) && value[key] !== undefined) (raw as Record<string, unknown>)[key] = contextual[key];
   // Presence, not truthiness: `false` and `0` are real choices, and `enabled: false` has to be able
   // to turn memory off.
   if (supplies("enabled") && value.enabled !== undefined) raw.disabled = value.enabled === false;
@@ -353,9 +261,6 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   if (supplies("autoInject") && value.autoInject !== undefined) raw.autoInject = value.autoInject;
   if (supplies("autoInjectEveryTurn") && value.autoInjectEveryTurn !== undefined) {
     raw.autoInjectEveryTurn = value.autoInjectEveryTurn === true;
-  }
-  if (supplies("backgroundRecall") && value.backgroundRecall !== undefined) {
-    raw.backgroundRecall = value.backgroundRecall === true;
   }
   // A nonsense deadline is not a choice to forward: a zero/negative/NaN budget would time every
   // retrieval out, so it is omitted and the file's (or the runtime's) value stays in force.
@@ -381,70 +286,7 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   const bank = supplies("bankId") ? value.bankId?.trim() : "";
   if (bank) raw.bankId = bank;
 
-  // ── recall selection ─────────────────────────────────────────────────────────
-  // A document written before these fields existed carries their SCHEMA DEFAULTS, so neither
-  // `adopted` (a pre-recall whole-page document) nor a manifest-less document may claim them:
-  // projecting those defaults would reset a hand-configured `recallOptions` on the first unrelated
-  // save. Two things may claim them, and both are explicit:
-  //   - `recallPolicyOwned` — a document written by the build that used its own marker;
-  //   - this build's per-field manifest naming any of the three rendered keys.
-  //
-  // The three are ONE claim, because `recallOptions` is a single object on the wire: projecting it
-  // sends the whole object, and sending only the key the user touched would drop the file's values
-  // for the other two. The controller therefore writes all three (with the values in force at that
-  // moment) whenever it claims the group, so the claim alone never changes behaviour.
-  const legacyRecallOwned = value.recallPolicyOwned === true;
-  const ownsAutoRecall =
-    legacyRecallOwned ||
-    owned.has("autoRecallTypes") ||
-    owned.has("autoRecallBudget") ||
-    owned.has("autoRecallMaxTokens");
-  // The explicit tool's policy is two independent scalars, claimed one at a time.
-  const claimsTool = (key: "recallToolBudget" | "recallToolMaxTokens"): boolean =>
-    legacyRecallOwned || owned.has(key);
-
-  // ...and only when the document actually carries an automatic-recall value. Projecting an empty
-  // object would REPLACE the file's `recallOptions` with nothing, which is the failure this whole
-  // gate exists to prevent. The controller always writes the three when it claims the group, so a
-  // manifest claim always satisfies this; a legacy marker written without them does not.
-  const carriesAuto =
-    value.autoRecallTypes !== undefined ||
-    value.autoRecallBudget !== undefined ||
-    typeof value.autoRecallMaxTokens === "number";
-  if (ownsAutoRecall && carriesAuto) {
-    const options: Record<string, unknown> = parseRecallOptionsBase(value.recallOptionsBase);
-    delete options.max_tokens;
-    // Inside an explicitly owned automatic group, the manifest makes a control authoritative.
-    // An adopted document may supply readable siblings only when no opaque passthrough exists;
-    // `adopted` alone never opens the group above. The passthrough can carry an array this
-    // build's closed combo list cannot spell (a fact class a newer server added), and rewriting it
-    // from the control replaced real classes with the list's approximation — the one member inside
-    // a rendered key that `recallOptionsBaseOf` did not protect. The controller claims the key only
-    // when the user picks a combo, and that save also strips `types` from the passthrough.
-    if ((owned.has("autoRecallTypes") || (adopted && !Object.hasOwn(options, "types"))) && value.autoRecallTypes !== undefined) {
-      options.types = recallTypesOf(value.autoRecallTypes);
-    }
-    if ((owned.has("autoRecallBudget") || ((adopted || legacyRecallOwned) && !Object.hasOwn(options, "budget"))) &&
-      value.autoRecallBudget !== undefined) {
-      options.budget = value.autoRecallBudget;
-    }
-    // 0 is this page's explicit "send no max_tokens" — the server's own default then applies.
-    if (
-      typeof value.autoRecallMaxTokens === "number" &&
-      Number.isInteger(value.autoRecallMaxTokens) &&
-      value.autoRecallMaxTokens > 0
-    ) {
-      options.max_tokens = value.autoRecallMaxTokens;
-    }
-    raw.recallOptions = options;
-    // ...and the cap of 0 has to be STATED, because it is written as an ABSENT key: a sentinel 0
-    // would be a zero-token recall, which the API does not have. Absence alone is not enough —
-    // a file that never configured a cap keeps sending the default 2000 — so the page names the
-    // omission and the runtime keeps the client from merging its own 2000 back over it. Without
-    // this, "0 sends no cap" held only where a channel key happened to rewrite the body.
-    if (value.autoRecallMaxTokens === 0) raw.recallOmit = ["max_tokens"];
-  }
-
+  const claimsTool = (key: "recallToolBudget" | "recallToolMaxTokens") => owned.has(key);
   if (claimsTool("recallToolBudget") && value.recallToolBudget !== undefined) {
     raw.recallToolBudget = value.recallToolBudget;
   }
@@ -458,49 +300,6 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
     value.recallToolMaxTokens <= MAX_RECALL_TOOL_TOKENS
   ) {
     raw.recallToolMaxTokens = value.recallToolMaxTokens;
-  }
-  // ── the three independent channels ───────────────────────────────────────────
-  // Each key is its own scalar on the wire (`syncRecallDepth`, …), so the group-claim machinery
-  // above is deliberately NOT reused here: naming one channel must never claim or carry another.
-  //
-  // `adopted` CANNOT claim these. That marker means "a document an OLDER build saved as a whole",
-  // and a document written before these keys existed carries their SCHEMA DEFAULTS — the Loader
-  // fills every default in, so presence proves nothing. Projecting those defaults would switch a
-  // legacy profile into channel mode on an unrelated save: A reset to `low`, B/C off, every cap
-  // 2000, and a file that opted into a background channel silently losing it. The per-field
-  // manifest is the only honest claim, because it records what THIS build's page wrote.
-  //
-  // `off` travels as the value it is. `0` on a cap ALSO travels: the runtime reads it as "omit
-  // max_tokens", not as "not set", and dropping it would silently restore the legacy cap.
-  const channelDepths = [
-    ["syncRecallDepth", value.syncRecallDepth],
-    ["backgroundPromptDepth", value.backgroundPromptDepth],
-    ["backgroundAssistantDepth", value.backgroundAssistantDepth],
-  ] as const;
-  for (const [key, depth] of channelDepths) {
-    if (
-      owned.has(key) &&
-      typeof depth === "string" &&
-      (RECALL_CHANNEL_DEPTHS as readonly string[]).includes(depth)
-    ) {
-      raw[key] = depth as DshSettings[typeof key];
-    }
-  }
-  const channelCaps = [
-    ["syncRecallMaxTokens", value.syncRecallMaxTokens],
-    ["backgroundPromptMaxTokens", value.backgroundPromptMaxTokens],
-    ["backgroundAssistantMaxTokens", value.backgroundAssistantMaxTokens],
-  ] as const;
-  for (const [key, cap] of channelCaps) {
-    if (
-      owned.has(key) &&
-      typeof cap === "number" &&
-      Number.isInteger(cap) &&
-      cap >= 0 &&
-      cap <= MAX_RECALL_TOOL_TOKENS
-    ) {
-      raw[key] = cap;
-    }
   }
   return raw;
 }

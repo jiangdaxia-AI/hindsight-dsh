@@ -142,25 +142,6 @@ const SYNTHESIS_FAILED_ATTEMPTS = 2;
  */
 const RETRIEVAL_EMPTY_ATTEMPTS = 5;
 
-/**
- * Servers older than the query truncation reject a recall query over 500 tokens with HTTP 400,
- * which cost the turn its memory on long or non-Latin prompts. A byte-level BPE token never covers
- * less than one UTF-8 byte, so non-ASCII is costed at its byte length (a true ceiling) and ASCII at
- * half a token, which still leaves English and code ~1000 characters.
- */
-const RECALL_QUERY_MAX_TOKENS = 500;
-
-export function boundRecallQuery(prompt: string): string {
-  let cost = 0;
-  let end = 0;
-  for (const ch of prompt) {
-    const cp = ch.codePointAt(0)!;
-    cost += cp < 0x80 ? 0.5 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    if (cost > RECALL_QUERY_MAX_TOKENS) break;
-    end += ch.length;
-  }
-  return prompt.slice(0, end);
-}
 
 /** One retrieval answer: the rendered body, plus the facts it was rendered from when it has any. */
 interface Retrieval {
@@ -192,28 +173,6 @@ async function injectPages(
   }
 }
 
-/** Raw recall over the bank (what it asks for is the client's `recallOptions`), formatted for
- *  injection; same contract as `injectPages`, plus the facts for cross-channel dedup. Never throws. */
-async function injectRecall(
-  harness: string,
-  prompt: string,
-  client: AutoInjectClient,
-  timeoutMs: number,
-  event: string,
-  lead?: string
-): Promise<Retrieval | null | undefined> {
-  const t0 = Date.now();
-  try {
-    const observations = await client.recallObservations(boundRecallQuery(prompt), { timeoutMs });
-    diag(harness, event, { ms: Date.now() - t0, count: observations.length });
-    return observations.length
-      ? { body: formatRecallFallback(observations, lead), facts: observations }
-      : null;
-  } catch (e) {
-    diag(harness, `${event}_failed`, { ms: Date.now() - t0, error: describeError(e) });
-    return undefined;
-  }
-}
 
 /**
  * What to cache for a once-per-session injection, given what a retrieval source returned.
@@ -312,10 +271,6 @@ export class AutoInject {
   ): Promise<AutoInjectDelivery> {
     const st = this.stateFor(req);
 
-    // (0) Explicit all-off is "no automatic memory": not a lower cap, and not a channel at a time.
-    // The synthesis is skipped too — a reflect is an automatic memory call, so leaving it running
-    // would contradict the one setting that says the user does not want one.
-    if (req.cfg.recallChannels.allOff) return { source: "none", failed: false };
 
     // (1) Whatever step this is, take a synthesis that no step has collected yet. This is the whole
     // delivery channel for an answer that missed its step's wait, and it is why a tool continuation
@@ -334,8 +289,8 @@ export class AutoInject {
     writeSessionCache(req.cacheFile, { ...readSessionCache(req.cacheFile), injectionUserTurns: st.userTurns });
     const cadence = req.cfg.autoInjectEveryTurns || (req.cfg.autoInjectEveryTurn ? 1 : 0);
     const everyTurn = cadence > 0 && (st.userTurns === 1 || (st.userTurns - 1) % cadence === 0) &&
-      (req.cfg.autoInject === "pages" || req.cfg.autoInject === "recall");
-    if (cadence > 0 && !everyTurn && (req.cfg.autoInject === "pages" || req.cfg.autoInject === "recall"))
+      (req.cfg.autoInject === "pages");
+    if (cadence > 0 && !everyTurn && (req.cfg.autoInject === "pages"))
       return { source: "none", failed: false };
 
     // (2) A real user turn. A new/empty bank defers its first synthesis so the tool-guide preamble
@@ -349,7 +304,7 @@ export class AutoInject {
 
     // (3) Retrieval-only sources: no LLM, so no patience and no late delivery — they are cheap
     // enough to be the step's own synchronous answer, which is what they have always been.
-    if (req.cfg.autoInject === "pages" || req.cfg.autoInject === "recall") {
+    if (req.cfg.autoInject === "pages") {
       // Per-turn retrieval (cfg.autoInjectEveryTurn). The session cache and its once-only slot
       // describe the ONE answer a session gets, so a source re-asked per turn must neither read them
       // (`cacheResolved` is skipped above) nor write them: recording a recall body there would freeze
@@ -622,31 +577,10 @@ export class AutoInject {
   private retrievalSource(
     req: AutoInjectInputs,
     prompt: string,
-    mode: "pages" | "recall"
+    mode: "pages"
   ): Promise<Retrieval | null | undefined> {
     if (req.cfg.injectQueryMaxChars) prompt = prompt.slice(0, req.cfg.injectQueryMaxChars);
-    // A synchronous depth of `off` is a choice not to run the RAW channel. It is an empty answer,
-    // not a failure: the caller must not report "memory failed" for a channel the user disabled.
-    if (mode === "recall" && req.cfg.recallChannels.configured && req.cfg.recallChannels.sync.depth === "off") {
-      return Promise.resolve(null);
-    }
-    return mode === "pages"
-      ? injectPages(
-          req.harness,
-          prompt,
-          req.client,
-          req.cfg.injectTimeoutMs,
-          "inject_pages",
-          PAGE_INJECT_LEAD
-        )
-      : injectRecall(
-          req.harness,
-          prompt,
-          req.client,
-          req.cfg.injectTimeoutMs,
-          "inject_recall",
-          RECALL_INJECT_LEAD
-        );
+    return injectPages(req.harness, prompt, req.client, req.cfg.injectTimeoutMs, "inject_pages", PAGE_INJECT_LEAD);
   }
 
   /**
@@ -665,29 +599,6 @@ export class AutoInject {
     req: AutoInjectInputs,
     prompt: string
   ): Promise<Retrieval | null | undefined> {
-    const deadline = Date.now() + req.cfg.injectTimeoutMs;
-    const remaining = () => Math.max(deadline - Date.now(), 1);
-    return (
-      (await injectPages(
-        req.harness,
-        prompt,
-        req.client,
-        remaining(),
-        "reflect_fallback_pages"
-      )) ??
-      // Event name predates the `injectRecall` rename and is kept: it is a logged contract that
-      // other tools read, so renaming it would silently break them.
-      // A synchronous depth of `off` disables the recall half of the fallback too, and stops there
-      // rather than reaching for a channel the user turned off.
-      (req.cfg.recallChannels.configured && req.cfg.recallChannels.sync.depth === "off"
-        ? null
-        : await injectRecall(
-            req.harness,
-            prompt,
-            req.client,
-            remaining(),
-            "reflect_fallback_observations"
-          ))
-    );
+    return injectPages(req.harness, prompt, req.client, req.cfg.injectTimeoutMs, "reflect_fallback_pages");
   }
 }

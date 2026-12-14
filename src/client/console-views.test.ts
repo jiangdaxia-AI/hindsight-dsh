@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
 /**
  * The four views of the memory console, rendered.
  *
@@ -117,6 +118,7 @@ function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}(${JSON.stringify(params)})` : key);
 
 const IN_FORCE: EffectiveConfigPayload = {
+  ...AUTORECALL_DEFAULTS,
   ok: true,
   source: "file",
   serverMode: "self-hosted",
@@ -124,21 +126,8 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "recall",
+  autoInject: "pages",
   autoInjectEveryTurn: true,
-  backgroundRecall: false,
-  autoRecallTypes: "observation",
-  autoRecallBudget: "low",
-  autoRecallMaxTokens: 2000,
-  recallChannelsConfigured: true,
-  syncRecallDepth: "low",
-  syncRecallMaxTokens: 2000,
-  backgroundPromptDepth: "off",
-  backgroundPromptMaxTokens: 2000,
-  backgroundAssistantDepth: "off",
-  backgroundAssistantMaxTokens: 2000,
-  supersededRecallKeys: [],
-  recallOptions: {},
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
   injectTimeoutMs: 40000,
@@ -164,6 +153,7 @@ const ROW = {
 function cardState(overrides: Partial<CardState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
+    ...AUTORECALL_DEFAULTS, contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     available: true,
     writable: true,
     dirty: false,
@@ -171,18 +161,8 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
-    autoInject: "recall",
+    autoInject: "pages",
     autoInjectEveryTurn: true,
-    backgroundRecall: false,
-    autoRecallTypes: "observation",
-    autoRecallBudget: "low",
-    autoRecallMaxTokens: field(),
-    syncRecallDepth: "low",
-    syncRecallMaxTokens: field(),
-    backgroundPromptDepth: "off",
-    backgroundPromptMaxTokens: field(),
-    backgroundAssistantDepth: "off",
-    backgroundAssistantMaxTokens: field(),
     recallToolBudget: "mid",
     recallToolMaxTokens: field(),
     injectTimeoutMs: field(),
@@ -242,7 +222,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
   };
 }
 
-function page(state: CardState, view: "overview" | "memory" | "connection" | "diagnostics" = "overview") {
+function page(state: CardState, view: "overview" | "memory" | "autorecall" | "connection" | "diagnostics" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
@@ -299,7 +279,7 @@ describe("one page, four views", () => {
     const labels = seen
       .filter((element) => element.type === "button" && String(element.props["data-view"] ?? "") !== "")
       .map((element) => String(element.props["data-view"]));
-    expect(labels).toEqual(["overview", "memory", "connection", "diagnostics"]);
+    expect(labels).toEqual(["overview", "memory", "autorecall", "connection", "diagnostics"]);
     expect(html).toContain('data-view="overview"');
     expect(html).toMatch(/data-view="overview"[^>]*aria-current="page"/);
     // The other views are not mounted: the page shows one view over one form, not four hidden forms.
@@ -310,12 +290,12 @@ describe("one page, four views", () => {
   it("keeps every index button a non-submit button", () => {
     const { seen } = page(cardState());
     const nav = seen.filter((element) => element.props["data-view"] !== undefined);
-    expect(nav.length).toBe(4);
+    expect(nav.length).toBe(5);
     for (const element of nav) expect(element.props.type).toBe("button");
   });
 
   it("renders the other three views from the same state", () => {
-    expect(page(cardState(), "memory").html).toContain("channelsIntro");
+    expect(page(cardState(), "memory").html).toContain("explicitRecall");
     expect(page(cardState(), "connection").html).toContain("connectionHint");
     expect(page(cardState(), "diagnostics").html).toContain("reachability");
   });
@@ -462,23 +442,7 @@ describe("canonical provenance on every control (UI-01)", () => {
     expect(note(page(factory, "memory").seen, "autoInject")?.["data-origin"]).toBe("factory");
   });
 
-  it("writes the canonical field key for the three legacy selects while keeping stable ids", () => {
-    const { seen } = page(cardState(), "memory");
-    for (const [id, field] of [
-      ["hindsight-auto-recall-types", "autoRecallTypes"],
-      ["hindsight-auto-recall-budget", "autoRecallBudget"],
-      ["hindsight-recall-tool-budget", "recallToolBudget"],
-    ] as const) {
-      expect(seen.some((element) => element.type === "select" && element.props.id === id)).toBe(true);
-      expect(seen.some((element) => element.props["data-select-row"] === field)).toBe(true);
-      expect(note(seen, field)).toBeDefined();
-    }
-  });
 
-  it("previews an unsaved draft separately from the value in force", () => {
-    const { html } = page(cardState({ dirty: true, autoInject: "none" }), "memory");
-    expect(html).toContain("afterSave");
-  });
 });
 
 describe("the target confirmation is the host modal (UI-05)", () => {
@@ -526,42 +490,6 @@ describe("the target confirmation is the host modal (UI-05)", () => {
     const { seen } = page(cardState({ pending }));
     const dialog = seen.find((element) => element.props.role === "alertdialog");
     expect(textOf(dialog?.props.children)).toContain("apiUrl");
-  });
-});
-
-describe("the all-off fact is authoritative (UI-07)", () => {
-  const allOffEffective = { ...IN_FORCE, syncRecallDepth: "off", backgroundPromptDepth: "off", backgroundAssistantDepth: "off" } as EffectiveConfigPayload;
-
-  it("says all three channels are off in Overview and Memory", () => {
-    const state = cardState({ effective: allOffEffective });
-    expect(page(state).html).toContain("allChannelsOff");
-    expect(page(state, "memory").html).toContain("allChannelsOff");
-  });
-
-  it("does not say it when the host says false", () => {
-    expect(page(cardState({ effective: { ...IN_FORCE, syncRecallDepth: "low" } })).html).not.toContain("allChannelsOff");
-  });
-
-  it("derives it from complete depths for an older host, and stays silent when a depth is missing", () => {
-    const complete = { ...IN_FORCE } as Record<string, unknown>;
-    complete.syncRecallDepth = "off";
-    complete.backgroundPromptDepth = "off";
-    complete.backgroundAssistantDepth = "off";
-    expect(page(cardState({ effective: complete as unknown as EffectiveConfigPayload })).html).toContain("allChannelsOff");
-
-    complete.syncRecallDepth = "";
-    expect(page(cardState({ effective: complete as unknown as EffectiveConfigPayload })).html).not.toContain("allChannelsOff");
-  });
-
-  it("keeps the global switch and autoInject:none as separate reasons", () => {
-    const off = page(cardState({ enabled: false, enabledInForce: false, effective: { ...allOffEffective } })).html;
-    expect(off).toContain("statusOff");
-    expect(off).not.toContain("allChannelsOff");
-    const none = page(
-      cardState({ autoInject: "none", effective: { ...allOffEffective, autoInject: "none" } })
-    ).html;
-    expect(none).toContain("automaticOff");
-    expect(none).not.toContain("allChannelsOff");
   });
 });
 

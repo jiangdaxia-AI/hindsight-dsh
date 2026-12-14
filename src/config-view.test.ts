@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS } from "./autorecall-fields";
 /**
  * The config route, and the round trip that matters: a page layer that names ONE field must not
  * disturb anything the shared config file supplies.
@@ -14,14 +15,14 @@ import { loadConfig } from "../vendor/coding-agents/src/core/config";
 /** A config a session would use, as the vendor's resolver produces it. */
 function cfgOf(overrides: Partial<ConfigView> = {}): ConfigView {
   return {
+    ...AUTORECALL_DEFAULTS,
     serverMode: "self-hosted",
     disabled: false,
     apiUrl: "http://127.0.0.1:8888",
     bankId: "hermes-personal",
     bankIdTemplate: "coding-agent::{gitProject}",
-    autoInject: "recall",
+    autoInject: "pages",
     autoInjectEveryTurn: true,
-    backgroundRecall: true,
     injectTimeoutMs: 40000,
     retainSessions: true,
     compactionAware: true,
@@ -31,13 +32,6 @@ function cfgOf(overrides: Partial<ConfigView> = {}): ConfigView {
     rehydrateMode: "handle",
     logLevel: "info",
     apiPort: 9077,
-    recallChannels: {
-      configured: false,
-      allOff: false,
-      sync: { depth: "low", maxTokens: 2000, explicit: false },
-      backgroundPrompt: { depth: "off", maxTokens: 2000, explicit: false },
-      backgroundAssistant: { depth: "off", maxTokens: 2000, explicit: false },
-    },
     ...overrides,
   } as ConfigView;
 }
@@ -52,10 +46,9 @@ const FILE = {
       retainSessions: true,
       autoSeed: false,
       codebaseSurvey: false,
-      autoInject: "recall",
+      autoInject: "pages",
       autoInjectEveryTurn: true,
-      backgroundRecall: true,
-      injectTimeoutMs: 40000,
+        injectTimeoutMs: 40000,
       recallTimeoutMs: 120000,
       recallOptions: { types: ["observation"], budget: "low", max_tokens: 2000 },
       retainMetadata: { agent_identity: "dsh" },
@@ -89,7 +82,7 @@ describe("config route", () => {
     expect(body.apiUrl).toBe("http://127.0.0.1:8888");
     expect(body.bankId).toBe("hermes-personal");
     expect(body.autoInjectEveryTurn).toBe(true);
-    expect(body.backgroundRecall).toBe(true);
+    expect(body.contextualEnabled).toBe(false);
     expect(body.injectTimeoutMs).toBe(40000);
     // Never a credential, never a path. (`max_tokens` is a recall PARAMETER, not a credential —
     // the earlier `/token/` spelling would have banned the whole rendered recall policy with it.)
@@ -123,8 +116,8 @@ describe("config route", () => {
   });
 
   it("does not equate older-host omissions with an explicit false", () => {
-    expect(parseEffectiveConfig({ ok: true })?.missing).toContain("backgroundRecall");
-    expect(parseEffectiveConfig({ ok: true, backgroundRecall: false })?.missing).not.toContain("backgroundRecall");
+    expect(parseEffectiveConfig({ ok: true })?.contextualEnabled).toBe(false);
+    expect(parseEffectiveConfig({ ok: true, contextualEnabled: true })?.contextualEnabled).toBe(true);
   });
 
   it("refuses a write: this route is read-only", async () => {
@@ -175,9 +168,8 @@ describe("page layer over the shared config file", () => {
     expect(cfg.serverMode).toBe("self-hosted"); // everything else, from the file
     expect(cfg.apiUrl).toBe("http://127.0.0.1:8888");
     expect(cfg.bankId).toBe("hermes-personal");
-    expect(cfg.autoInject).toBe("recall");
+    expect(cfg.autoInject).toBe("pages");
     expect(cfg.autoInjectEveryTurn).toBe(true);
-    expect(cfg.backgroundRecall).toBe(true);
     expect(cfg.injectTimeoutMs).toBe(40000);
     expect(cfg.autoSeed).toBe(false);
     expect(cfg.retainMetadata).toEqual({ agent_identity: "dsh" });
@@ -191,14 +183,13 @@ describe("page layer over the shared config file", () => {
     expect(cfg.autoInject).toBe("reflect");
     expect(cfg.injectTimeoutMs).toBe(9000);
     expect(cfg.autoInjectEveryTurn).toBe(true);
-    expect(cfg.backgroundRecall).toBe(true);
     expect(cfg.retainMetadata).toEqual({ agent_identity: "dsh" });
   });
 
   it("projects nothing at all before the page has saved", () => {
     const path = writeConfig(FILE);
     const cfg = loadConfig({ path, harness: "dsh", overrides: toRuntimeConfig({ autoInject: "none" }) });
-    expect(cfg.autoInject).toBe("recall");
+    expect(cfg.autoInject).toBe("pages");
     expect(cfg.retainSessions).toBe(true);
   });
 });
@@ -221,75 +212,5 @@ describe("the config route's failure carries no path", () => {
     // A reason that already names no path is kept: the page words an unreadable route without it.
     const plain = await ask("config unreadable");
     expect(((await plain.json()) as Record<string, unknown>).error).toBe("config unreadable");
-  });
-});
-
-/**
- * The three channels on the page's read-only wire.
- *
- * The page must render the EFFECTIVE depth/cap, not its own saved document, and it must be able to
- * say which legacy controls an explicit channel has superseded — the legacy values are preserved,
- * not deleted, so the page has to explain why they no longer decide anything.
- */
-describe("the effective channel policy", () => {
-  const channels = (overrides: Record<string, unknown> = {}) => ({
-    configured: true,
-    allOff: false,
-    sync: { depth: "high", maxTokens: 4096, explicit: true, depthExplicit: true, capExplicit: true },
-    backgroundPrompt: { depth: "low", maxTokens: 512, explicit: true, depthExplicit: true, capExplicit: false },
-    backgroundAssistant: { depth: "off", maxTokens: 2000, explicit: false, depthExplicit: false, capExplicit: false },
-    ...overrides,
-  });
-
-  it("reports each channel's resolved depth and cap", () => {
-    const eff = effectiveConfigOf(cfgOf({ recallChannels: channels() } as never), "file");
-    expect(eff.syncRecallDepth).toBe("high");
-    expect(eff.syncRecallMaxTokens).toBe(4096);
-    expect(eff.backgroundPromptDepth).toBe("low");
-    expect(eff.backgroundPromptMaxTokens).toBe(512);
-    expect(eff.backgroundAssistantDepth).toBe("off");
-    expect(eff.recallChannelsConfigured).toBe(true);
-  });
-
-  it("marks only the legacy knobs a channel really took over, without hiding their values", () => {
-    const eff = effectiveConfigOf(
-      cfgOf({ recallChannels: channels(), recallOptions: { budget: "high", max_tokens: 4096 } } as never),
-      "file"
-    );
-    // `sync` is explicit for depth AND cap here; `backgroundPrompt` only for depth, and
-    // `backgroundAssistant` not at all — so the legacy cap still feeds two channels and the legacy
-    // boolean still decides the assistant one.
-    expect(eff.supersededRecallKeys).toEqual(["autoRecallBudget"]);
-    // Preserved, not blanked.
-    expect(eff.autoRecallBudget).toBe("high");
-    expect(eff.autoRecallMaxTokens).toBe(4096);
-  });
-
-  it("claims nothing when the config has no channel key", () => {
-    const eff = effectiveConfigOf(
-      cfgOf({
-        recallChannels: {
-          configured: false,
-          allOff: false,
-          sync: { depth: "low", maxTokens: 2000, explicit: false },
-          backgroundPrompt: { depth: "off", maxTokens: 2000, explicit: false },
-          backgroundAssistant: { depth: "off", maxTokens: 2000, explicit: false },
-        },
-      } as never),
-      "file"
-    );
-    expect(eff.recallChannelsConfigured).toBe(false);
-    expect(eff.supersededRecallKeys).toEqual([]);
-  });
-
-  it("round-trips through the wire parser, naming unknown keys instead of inventing them", () => {
-    const eff = effectiveConfigOf(cfgOf({ recallChannels: channels() } as never), "file");
-    const parsed = parseEffectiveConfig({ ok: true, ...eff });
-    expect(parsed?.syncRecallDepth).toBe("high");
-    expect(parsed?.backgroundPromptMaxTokens).toBe(512);
-    expect(parsed?.supersededRecallKeys).toEqual(eff.supersededRecallKeys);
-    const older = parseEffectiveConfig({ ok: true, serverMode: "daemon" });
-    expect(older?.missing).toContain("syncRecallDepth");
-    expect(older?.missing).toContain("backgroundAssistantMaxTokens");
   });
 });

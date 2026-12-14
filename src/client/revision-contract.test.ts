@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
 /**
  * The Save contract: one mutation, fresh revisions, no false "Saved".
  *
@@ -87,6 +88,7 @@ class RevisionScope implements SettingsScope {
 
 /** The configuration the shared file supplies for this profile. */
 const IN_FORCE: EffectiveConfigPayload = {
+  ...AUTORECALL_DEFAULTS,
   ok: true,
   source: "file",
   serverMode: "self-hosted",
@@ -94,21 +96,8 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "recall",
+  autoInject: "pages",
   autoInjectEveryTurn: true,
-  backgroundRecall: false,
-  autoRecallTypes: "observation",
-  autoRecallBudget: "low",
-  autoRecallMaxTokens: 2000,
-  recallChannelsConfigured: false,
-  syncRecallDepth: "low",
-  syncRecallMaxTokens: 2000,
-  backgroundPromptDepth: "off",
-  backgroundPromptMaxTokens: 2000,
-  backgroundAssistantDepth: "off",
-  backgroundAssistantMaxTokens: 2000,
-  supersededRecallKeys: [],
-  recallOptions: {},
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
   injectTimeoutMs: 40000,
@@ -167,10 +156,9 @@ describe("recall cap save", () => {
     const scope = new RevisionScope();
     const { face } = controllerFor(scope);
     await settle();
-    face.edit("autoRecallMaxTokens", String(cap));
     face.edit("recallToolMaxTokens", String(cap));
     await face.save();
-    expect(documentOf(scope.value)).toMatchObject({ autoRecallMaxTokens: cap, recallToolMaxTokens: cap });
+    expect(documentOf(scope.value)).toMatchObject({ recallToolMaxTokens: cap });
     expect(scope.accepted).toHaveLength(1);
   });
 
@@ -179,30 +167,26 @@ describe("recall cap save", () => {
     const scope = new RevisionScope();
     const { face } = controllerFor(scope);
     await settle();
-    face.edit("autoRecallMaxTokens", cap);
     face.edit("recallToolMaxTokens", cap);
     await face.save();
     expect(scope.attempts).toHaveLength(0);
     const state = face.hooks.hindsightCard.getSnapshot();
-    expect(state.invalidFields).toEqual(expect.arrayContaining(["autoRecallMaxTokens", "recallToolMaxTokens"]));
-    expect(state.autoRecallMaxTokens.text).toBe(cap);
+    expect(state.invalidFields).toEqual(expect.arrayContaining(["recallToolMaxTokens"]));
     expect(state.recallToolMaxTokens.text).toBe(cap);
   });
 
   it("unsets both caps without recopying the automatic cap when another recall knob changes", async () => {
     serveConfig();
-    const scope = new RevisionScope({ autoRecallMaxTokens: 100, recallToolMaxTokens: 50,
-      ownedFields: '["autoRecallMaxTokens","recallToolMaxTokens"]' });
+    const scope = new RevisionScope({ recallToolMaxTokens: 50,
+      ownedFields: '["recallToolMaxTokens"]' });
     const { face, card } = controllerFor(scope);
     await settle();
-    face.edit("autoRecallMaxTokens", "");
     face.edit("recallToolMaxTokens", "");
-    card.stage("autoRecallBudget", "high");
+    card.stage("recallToolBudget", "high");
     await face.save();
     expect(scope.accepted[0]).toEqual(expect.arrayContaining([
-      { op: "unset", path: ["autoRecallMaxTokens"] }, { op: "unset", path: ["recallToolMaxTokens"] },
+      { op: "unset", path: ["recallToolMaxTokens"] },
     ]));
-    expect(scope.value).not.toHaveProperty("autoRecallMaxTokens");
     expect(scope.value).not.toHaveProperty("recallToolMaxTokens");
   });
 });
@@ -376,7 +360,7 @@ describe("a save supplies only the fields it writes", () => {
 
     // The fields this page did not save still read the FILE's values: staging the file's own
     // `recall` is not a change, and writes nothing.
-    card.stage("autoInject", "recall");
+    card.stage("autoInject", "pages");
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(false);
     await face.save();
     expect(scope.accepted.length).toBe(1);
@@ -417,10 +401,10 @@ describe("returning a control to the value in force", () => {
     const { card, face } = controllerFor(scope);
     await settle();
 
-    card.stage("autoInject", "pages");
+    card.stage("autoInject", "reflect");
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(true);
 
-    card.stage("autoInject", "recall");
+    card.stage("autoInject", "pages");
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(false);
 
     await face.save();

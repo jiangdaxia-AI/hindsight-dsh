@@ -92,13 +92,7 @@ describe("a cap the settings page cleared reaches the wire as no cap", () => {
     // THE DEFECT: the page's cap 0 is projected as an absent key (deliberately — see
     // settings.test.ts), the file still says 2000, and the client put its own 2000 back.
     const path = fileWith({ recallOptions: { types: ["observation"], budget: "low", max_tokens: 2000 } });
-    const overrides = toRuntimeConfig({
-      ownedFields: JSON.stringify(["autoRecallTypes", "autoRecallBudget", "autoRecallMaxTokens"]),
-      autoRecallTypes: "observation" as never,
-      autoRecallBudget: "low" as never,
-      autoRecallMaxTokens: 0,
-      recallOptionsBase: "",
-    });
+    const overrides = { recallOptions: { types: ["observation"], budget: "low" }, recallOmit: ["max_tokens"] };
     expect("max_tokens" in (overrides.recallOptions ?? {})).toBe(false);
     // ...so the projection states the omission instead of a sentinel (settings.test.ts pins that
     // the value itself never travels), and the runtime turns that into the client's delete list.
@@ -164,17 +158,4 @@ describe("a cap the settings page cleared reaches the wire as no cap", () => {
     expect(body.budget).toBe("low");
   });
 
-  it("still omits the cap in channel mode", async () => {
-    const cfg = resolveConfig({
-      apiUrl: base,
-      bankId: "coding-agent::demo",
-      recallOptions: { types: ["observation"], budget: "low", max_tokens: 2000 },
-      syncRecallDepth: "high",
-      syncRecallMaxTokens: 0,
-    } as RawConfig);
-    expect(cfg.recallOmit).toEqual(["max_tokens"]);
-    const body = await wireBody(cfg);
-    expect("max_tokens" in body).toBe(false);
-    expect(body.budget).toBe("high");
-  });
 });

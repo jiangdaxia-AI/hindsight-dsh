@@ -33,9 +33,6 @@ import { diag } from "./diag";
 import { describeError, log, setLogLevel } from "./log";
 import { HindsightClient } from "./hindsight";
 import { buildKnowledgePreamble } from "./knowledge-injection";
-import { boundRecallQuery } from "./auto-inject";
-import { formatRecallFallback } from "./inject";
-import { channelRecallOptions, type RecallChannelName, type RecallChannels } from "./recall-channels";
 import { buildKnowledgeTools, type ToolSpec } from "./knowledge-tools";
 import { buildPageTrigger } from "./missions";
 import { retainLiveSession, type TransportTurn } from "./chat";
@@ -257,7 +254,7 @@ export class RuntimeCore {
     opts: { withoutMemory?: boolean } = {}
   ): Promise<{ context?: string; recall?: string; notice?: string; deferred?: boolean; facts?: string[] }> {
     if (process.env.HINDSIGHT_DISABLE_HOOKS) return {}; // anti-recursion (see seedIfCold)
-    if (!sessionId || this.cfg.recallMode === "contextual") return {};
+    if (!sessionId) return {};
     const turn = prompt !== undefined && prompt.trim() !== "";
     const turns = turn ? (this.turnCount.get(sessionId) ?? 0) + 1 : (this.turnCount.get(sessionId) ?? 0);
     if (turn) this.turnCount.set(sessionId, turns);
@@ -346,82 +343,18 @@ export class RuntimeCore {
       : { notice: output.notice, ...deferredNote, ...factsNote, ...recallNote };
   }
 
-  /**
-   * Whether this workspace's host should run the opt-in background recall path.
-   *
-   * With no channel key configured this is exactly the 0.3.1 gate: the feature is on, the source is
-   * the RAW recall it defers, and memory is not disabled. Once a channel depth exists, B is a
-   * channel of its own — its own depth decides, and `autoInject` "none" still means no automatic
-   * memory at all. The host-coordinate part (`turn`/`step`/`signal`) is the DSH adapter's to check.
-   */
-  get backgroundRecallEnabled(): boolean {
-    if (this.cfg.recallMode === "contextual") return false;
-    if (this.cfg.disabled || process.env.HINDSIGHT_DISABLE_HOOKS) return false;
-    if (this.cfg.autoInject === "none" || this.cfg.recallChannels.allOff) return false;
-    if (this.cfg.recallChannels.configured) return this.cfg.recallChannels.backgroundPrompt.depth !== "off";
-    return this.cfg.backgroundRecall === true && this.cfg.autoInject === "recall";
-  }
-
-  get assistantRecallEnabled(): boolean {
-    if (this.cfg.disabled || process.env.HINDSIGHT_DISABLE_HOOKS) return false;
-    if (this.cfg.autoInject === "none" || this.cfg.recallChannels.allOff) return false;
-    if (this.cfg.recallChannels.configured) return this.cfg.recallChannels.backgroundAssistant.depth !== "off";
-    return this.backgroundRecallEnabled && this.cfg.backgroundRecallFromAssistant === true;
-  }
-
-  /** True when the six channel keys are present: B and C become independent instead of substitutes. */
-  get recallChannelMode(): boolean {
-    return this.cfg.recallChannels.configured;
-  }
-
-  /** Every channel is explicitly off: no automatic memory, not even a synthesis. */
-  get autoMemoryDisabled(): boolean {
-    return this.cfg.recallChannels.allOff || this.cfg.autoInject === "none";
-  }
-
-  /** The resolved policy, for the status tool and the diagnostic trail. */
-  get recallChannels(): RecallChannels {
-    return this.cfg.recallChannels;
-  }
-
-  /**
-   * One raw recall for the background path: the turn's own prompt, the channel's own body, and the
-   * CALLER's signal + deadline. Never touches the session cache, and never retries.
-   *
-   * `undefined` channel = the prompt channel. A channel that resolves to `off` answers with no
-   * facts instead of sending a request the user disabled.
-   */
-  recallBackground(query: string, signal: AbortSignal, channel: RecallChannelName = "backgroundPrompt"): Promise<string[]> {
-    return this.recallForChannel(channel, query, signal);
-  }
-
-  /** The assistant channel (C), same contract as {@link recallBackground}. */
-  recallBackgroundAssistant(query: string, signal: AbortSignal): Promise<string[]> {
-    return this.recallForChannel("backgroundAssistant", query, signal);
-  }
-
-  private recallForChannel(channel: RecallChannelName, query: string, signal: AbortSignal): Promise<string[]> {
-    const policy = this.cfg.recallChannels[channel];
-    if (this.cfg.recallChannels.configured && policy.depth === "off") return Promise.resolve([]);
-    // LEGACY (none of the six keys): the background request IS the configured automatic body —
-    // budget, cap and all. Re-deriving it from the legacy POLICY here quietly rewrote a
-    // hand-configured `budget: "high"` to the legacy default `low`, which is a behaviour change
-    // nobody asked for: absence of a channel key must mean 0.3.1, not "channel defaults".
-    const body = this.cfg.recallChannels.configured
-      ? channelRecallOptions(this.client.recallOptions, policy)
-      : this.client.recallOptions;
-    return this.client.recallRaw(boundRecallQuery(query), body, {
-      timeoutMs: this.cfg.injectTimeoutMs,
-      signal,
-    });
-  }
-
   /** The configured automatic source, for the session status tool. */
   get contextualPolicy() {
-    return { enabled: this.cfg.recallMode === "contextual" && !this.cfg.disabled,
-      config: { windowSize: this.cfg.contextualWindow, allowed: this.cfg.contextualSources.split("+") as import("./contextual-types").ContextualSource[],
-        bounds: { maxCodePoints: this.cfg.contextualQueryChars }, budget: this.cfg.contextualBudget,
-        namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
+    return { enabled: this.cfg.contextualEnabled && !this.cfg.disabled,
+       config: { enabled: this.cfg.contextualEnabled && !this.cfg.disabled,
+         triggers: { newUser: this.cfg.contextualTriggerNewUser, newAssistant: this.cfg.contextualTriggerNewAssistant,
+           toolTitle: this.cfg.contextualTriggerToolTitle, firstNonempty: this.cfg.contextualTriggerFirstNonempty,
+           windowRenewal: this.cfg.contextualTriggerWindowRenewal, newEntries: this.cfg.contextualTriggerNewEntries,
+           stepEnd: this.cfg.contextualTriggerStepEnd, turnEnd: this.cfg.contextualTriggerTurnEnd },
+         renewalPercent: this.cfg.contextualRenewalPercent, newEntries: this.cfg.contextualNewEntries,
+         windowSize: this.cfg.contextualWindow, allowed: [this.cfg.contextualUserText ? "user_text" : "", this.cfg.contextualAssistantText ? "assistant_text" : "", this.cfg.contextualToolTitle ? "tool_title" : ""].filter(Boolean) as import("./contextual-types").ContextualSource[],
+         bounds: { maxCodePoints: this.cfg.contextualQueryChars }, budget: "low" as const,
+         namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
       transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
         { budget: request.budget }, { timeoutMs: this.cfg.injectTimeoutMs, signal: new AbortController().signal }) };
   }
@@ -429,35 +362,12 @@ export class RuntimeCore {
     await this.synthesis.settle(sessionId);
     await this.standingContext.get(sessionId)?.task;
   }
-  get recallMode() { return this.cfg.recallMode; }
   get autoInjectMode(): string {
     return this.cfg.autoInject;
   }
 
   get autoInjectEveryTurn(): boolean {
     return this.cfg.autoInjectEveryTurn === true;
-  }
-
-  /**
-   * A once-per-session background answer another process already delivered. Per-turn sessions
-   * re-ask on every prompt, so they are never resolved here.
-   */
-  backgroundResolved(sessionId: string): boolean {
-    if (this.cfg.autoInjectEveryTurn === true) return false;
-    return readSessionCache(sessionCacheFile(this.harness, sessionId)).reflectAnswer !== undefined;
-  }
-
-  /**
-   * Record a covered once-per-session background answer in the same slot the synchronous recall
-   * source uses, so a resumed session does not ask again.
-   */
-  noteBackgroundInjected(sessionId: string, texts: string[]): void {
-    if (this.cfg.autoInjectEveryTurn === true) return;
-    const cacheFile = sessionCacheFile(this.harness, sessionId);
-    writeSessionCache(cacheFile, {
-      ...readSessionCache(cacheFile),
-      reflectAnswer: formatRecallFallback(texts),
-    });
   }
 
   /**

@@ -672,33 +672,13 @@ describe("recall-policy ownership", () => {
     apiPort: 9077,
   };
 
-  it("claims the three automatic-recall keys together when a save touches one of them", async () => {
+  it("claims only the automatic trigger edited, never the legacy policy", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
-    const scope = new FakeScope();
-    const { card, face } = controllerFor(scope);
-    // The read is fire-and-forget; two macrotasks let its fetch → json chain land.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(face.hooks.hindsightCard.getSnapshot().autoRecallTypes).toBe("all");
-    // The user changes ONE knob. `recallOptions` is one object on the wire, so the other two go
-    // with it — at the values already in force, which is what keeps the claim behaviour-neutral.
-    card.stage("autoRecallBudget", "low");
-    await face.save();
-    const ops = scope.writes.flat();
-    const setOf = (field: string) => ops.find((op) => op.op === "set" && op.path[0] === field);
-    expect(setOf("autoRecallBudget")).toEqual({ op: "set", path: ["autoRecallBudget"], value: "low" });
-    expect(setOf("autoRecallTypes")).toEqual({ op: "set", path: ["autoRecallTypes"], value: "all" });
-    expect(setOf("autoRecallMaxTokens")).toEqual({ op: "set", path: ["autoRecallMaxTokens"], value: 4096 });
-    // The keys the page does not render travel with it, as JSON.
-    expect(JSON.parse(String(setOf("recallOptionsBase")?.value))).toEqual({ include: { entities: null } });
-    // Consent is per field: the manifest names the group this save claimed...
-    const owned = JSON.parse(String(setOf("ownedFields")?.value)) as string[];
-    expect(owned).toContain("autoRecallBudget");
-    expect(owned).toContain("autoRecallTypes");
-    expect(owned).toContain("autoRecallMaxTokens");
-    // ...and not the explicit tool policy, which this save did not touch.
-    expect(owned).not.toContain("recallToolBudget");
-    expect(owned).not.toContain("recallToolMaxTokens");
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    card.stage("contextualTriggerNewUser", "high"); await face.save();
+    expect(scope.value.contextualTriggerNewUser).toBe("high");
+    expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualTriggerNewUser"]);
     vi.unstubAllGlobals();
   });
 
@@ -764,239 +744,29 @@ describe("recall-policy ownership", () => {
  * channel. A save that also claimed the legacy automatic-recall group would be the bug this whole
  * feature exists to avoid.
  */
-describe("independent channel writes", () => {
-  const IN_FORCE = {
-    ok: true,
-    source: "file",
-    serverMode: "self-hosted",
-    enabled: true,
-    apiUrl: "http://127.0.0.1:8888",
-    bankId: "demo",
-    bankIdTemplate: "",
-    autoInject: "recall",
-    autoInjectEveryTurn: false,
-    injectTimeoutMs: 7000,
-    autoRecallTypes: "observation",
-    autoRecallBudget: "low",
-    autoRecallMaxTokens: 2000,
-    recallOptions: { budget: "low", max_tokens: 2000 },
-    recallToolBudget: "mid",
-    recallToolMaxTokens: 0,
-    recallChannelsConfigured: false,
-    syncRecallDepth: "low",
-    syncRecallMaxTokens: 2000,
-    backgroundPromptDepth: "off",
-    backgroundPromptMaxTokens: 2000,
-    backgroundAssistantDepth: "off",
-    backgroundAssistantMaxTokens: 2000,
-    supersededRecallKeys: [],
-    retainSessions: true,
-    compactionAware: true,
-    autoSeed: true,
-    optInOnly: false,
-    codeFactEnabled: false,
-    rehydrateMode: "handle",
-    logLevel: "info",
-    apiPort: 9077,
-  };
-
-  async function ready() {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
-    const scope = new FakeScope();
-    const { card, face } = controllerFor(scope);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    return { scope, card, face };
-  }
-
-  it("writes only the depth the user picked, and owns only that key", async () => {
-    const { scope, card, face } = await ready();
-    card.stage("backgroundPromptDepth", "mid");
+describe("independent autorecall writes and endpoint intent", () => {
+  it.each(["contextualEnabled", "contextualUserText", "contextualAssistantText", "contextualToolTitle"])("owns only changed switch %s", async field => {
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    card.stage(field, field === "contextualEnabled"); await face.save();
+    expect(JSON.parse(String(scope.value.ownedFields))).toEqual([field]);
+  });
+  it("saves and reopens without rewriting a saved URL, token or bank", async () => {
+    const scope = new FakeScope({ serverMode: "self-hosted", apiUrl: "https://memory.example", bankId: "fixed", apiToken: "secret", ownedFields: JSON.stringify(["serverMode", "apiUrl", "bankId", "apiToken"]) });
+    let { card, face } = controllerFor(scope);
+    card.stage("contextualTriggerNewUser", "mid"); await face.save();
+    ({ card, face } = controllerFor(scope));
+    card.stage("contextualEnabled", true); await face.save();
+    expect(scope.value).toMatchObject({ apiUrl: "https://memory.example", bankId: "fixed", apiToken: "secret", contextualEnabled: true, contextualTriggerNewUser: "mid" });
+    expect(scope.writes.flat().filter(op => ["apiUrl", "apiToken", "bankId"].includes(String(op.path[0])))).toEqual([]);
+  });
+  it("roundtrips window bounds, independent sources and thresholds", async () => {
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    card.stage("contextualEnabled", true); card.stage("contextualUserText", false);
+    card.stage("contextualTriggerNewAssistant", "high");
+    face.edit("contextualWindow", "7"); face.edit("contextualQueryChars", "1500"); face.edit("contextualRenewalPercent", "40.5"); face.edit("contextualNewEntries", "2");
     await face.save();
-    const ops = scope.writes.flat();
-    const sets = ops.filter((op) => op.op === "set");
-    expect(sets.filter((op) => op.path[0] === "backgroundPromptDepth")).toHaveLength(1);
-    for (const legacy of ["autoRecallTypes", "autoRecallBudget", "autoRecallMaxTokens", "recallOptionsBase", "recallOptions"]) {
-      expect(sets.some((op) => op.path[0] === legacy)).toBe(false);
-    }
-    expect(sets.some((op) => op.path[0] === "syncRecallDepth")).toBe(false);
-    expect(sets.some((op) => op.path[0] === "backgroundAssistantDepth")).toBe(false);
-    const owned = JSON.parse(String(sets.find((op) => op.path[0] === "ownedFields")?.value)) as string[];
-    expect(owned).toContain("backgroundPromptDepth");
-    expect(owned).not.toContain("autoRecallBudget");
-  });
-
-  it("writes a 0 cap rather than treating it as an empty field", async () => {
-    const { scope, card, face } = await ready();
-    card.stage("syncRecallDepth", "high");
-    face.edit("syncRecallMaxTokens", "0");
-    await face.save();
-    const sets = scope.writes.flat().filter((op) => op.op === "set");
-    expect(sets.find((op) => op.path[0] === "syncRecallMaxTokens")).toEqual({
-      op: "set",
-      path: ["syncRecallMaxTokens"],
-      value: 0,
-    });
-    expect(sets.find((op) => op.path[0] === "syncRecallDepth")?.value).toBe("high");
-  });
-
-  it("shows the channel state the host resolved, not the schema defaults", async () => {
-    const { face } = await ready();
-    const state = face.hooks.hindsightCard.getSnapshot();
-    expect(state.syncRecallDepth).toBe("low");
-    expect(state.backgroundPromptDepth).toBe("off");
-    expect(state.backgroundAssistantDepth).toBe("off");
-  });
-});
-
-/**
- * F2 on the page side: an adopted 0.3.1 document does not own the six channel keys.
- *
- * The validated document always carries their schema defaults, so treating `adopted` as ownership
- * made the page show — and then save — `low`/`off` over a file that had chosen something else.
- * These tests pin both halves: what the page RENDERS before any save, and what a save records.
- */
-describe("an adopted document and the channel keys", () => {
-  const IN_FORCE = {
-    ok: true,
-    source: "page",
-    serverMode: "self-hosted",
-    enabled: true,
-    apiUrl: "http://127.0.0.1:8888",
-    bankId: "demo",
-    bankIdTemplate: "",
-    autoInject: "recall",
-    autoInjectEveryTurn: false,
-    injectTimeoutMs: 7000,
-    autoRecallTypes: "observation",
-    autoRecallBudget: "low",
-    autoRecallMaxTokens: 2000,
-    recallOptions: { types: ["observation"] },
-    recallToolBudget: "mid",
-    recallToolMaxTokens: 0,
-    recallChannelsConfigured: true,
-    syncRecallDepth: "high",
-    syncRecallMaxTokens: 8000,
-    backgroundPromptDepth: "mid",
-    backgroundPromptMaxTokens: 1024,
-    backgroundAssistantDepth: "off",
-    backgroundAssistantMaxTokens: 2000,
-    supersededRecallKeys: ["autoRecallBudget"],
-    retainSessions: true,
-    compactionAware: true,
-    autoSeed: true,
-    optInOnly: false,
-    codeFactEnabled: false,
-    rehydrateMode: "handle",
-    logLevel: "info",
-    apiPort: 9077,
-  };
-
-  async function adopted() {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
-    const scope = new FakeScope({ adopted: true, syncRecallDepth: "off", backgroundPromptDepth: "off" });
-    const { card, face } = controllerFor(scope);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    return { scope, card, face };
-  }
-
-  it("renders the channel values in force, not the document's schema defaults", async () => {
-    const { face } = await adopted();
-    const state = face.hooks.hindsightCard.getSnapshot();
-    expect(state.syncRecallDepth).toBe("high");
-    expect(state.backgroundPromptDepth).toBe("mid");
-  });
-
-  it("records a channel key in the manifest when an adopted document saves one", async () => {
-    const { scope, card, face } = await adopted();
-    card.stage("backgroundAssistantDepth", "low");
-    await face.save();
-    const sets = scope.writes.flat().filter((op) => op.op === "set");
-    expect(sets.find((op) => op.path[0] === "backgroundAssistantDepth")?.value).toBe("low");
-    const owned = JSON.parse(String(sets.find((op) => op.path[0] === "ownedFields")?.value)) as string[];
-    expect(owned).toEqual(["backgroundAssistantDepth"]);
-  });
-
-  it("does not claim a legacy key it did not write while saving a channel key", async () => {
-    const { scope, card, face } = await adopted();
-    card.stage("syncRecallDepth", "mid");
-    await face.save();
-    const sets = scope.writes.flat().filter((op) => op.op === "set");
-    // The adopted marker already supplies the legacy keys; the manifest must not start claiming them.
-    const owned = JSON.parse(String(sets.find((op) => op.path[0] === "ownedFields")?.value)) as string[];
-    expect(owned).toEqual(["syncRecallDepth"]);
-  });
-});
-
-/**
- * F7 on the save path: editing a LEGACY recall control must write the legacy values in force, not
- * the synchronous channel's resolved ones. The old view reported `recallOptions` after the channel
- * rewrite, so saving `autoRecallTypes` froze `high/8000` as the new legacy body and moved both
- * background channels' inherited cap without the user touching either.
- */
-describe("a legacy recall edit keeps the legacy values", () => {
-  const IN_FORCE = {
-    ok: true,
-    source: "file",
-    serverMode: "self-hosted",
-    enabled: true,
-    apiUrl: "http://127.0.0.1:8888",
-    bankId: "demo",
-    bankIdTemplate: "",
-    autoInject: "recall",
-    autoInjectEveryTurn: false,
-    injectTimeoutMs: 7000,
-    autoRecallTypes: "observation",
-    autoRecallBudget: "low",
-    autoRecallMaxTokens: 2000,
-    recallOptions: { types: ["observation"], include: { entities: null } },
-    recallToolBudget: "mid",
-    recallToolMaxTokens: 0,
-    recallChannelsConfigured: true,
-    syncRecallDepth: "high",
-    syncRecallMaxTokens: 8000,
-    backgroundPromptDepth: "mid",
-    backgroundPromptMaxTokens: 1024,
-    backgroundAssistantDepth: "low",
-    backgroundAssistantMaxTokens: 2000,
-    supersededRecallKeys: ["autoRecallBudget"],
-    retainSessions: true,
-    compactionAware: true,
-    autoSeed: true,
-    optInOnly: false,
-    codeFactEnabled: false,
-    rehydrateMode: "handle",
-    logLevel: "info",
-    apiPort: 9077,
-  };
-
-  it("writes the file's legacy depth/cap, not the synchronous channel's", async () => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(IN_FORCE), { status: 200 }));
-    const scope = new FakeScope();
-    const { card, face } = controllerFor(scope);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    card.stage("autoRecallTypes", "world");
-    await face.save();
-    const sets = scope.writes.flat().filter((op) => op.op === "set");
-    expect(sets.find((op) => op.path[0] === "autoRecallBudget")?.value).toBe("low");
-    expect(sets.find((op) => op.path[0] === "autoRecallMaxTokens")?.value).toBe(2000);
-    // The non-rendered keys survive, and the rewritten synchronous body does not.
-    const base = JSON.parse(String(sets.find((op) => op.path[0] === "recallOptionsBase")?.value)) as Record<string, unknown>;
-    expect(base).toEqual({ include: { entities: null } });
-  });
-});
-
-describe("contextual settings page roundtrip", () => {
-  it("saves all contextual controls and reloads without erasing hidden legacy policy", async () => {
-    const scope = new FakeScope({ autoRecallBudget: "high", syncRecallDepth: "mid" });
-    const { card, face } = controllerFor(scope);
-    card.stage("recallMode", "contextual"); card.stage("contextualBudget", "mid"); card.stage("contextualSources", "user_text+tool_title");
-    face.edit("contextualWindow", "7"); face.edit("contextualQueryChars", "1500");
-    await face.save(); face.confirmPending(); await face.save();
-    expect(scope.value).toMatchObject({ recallMode: "contextual", contextualBudget: "mid", contextualSources: "user_text+tool_title", contextualWindow: 7, contextualQueryChars: 1500, autoRecallBudget: "high", syncRecallDepth: "mid" });
-    const reloaded = controllerFor(scope).face;
-    expect(reloaded.hooks.hindsightCard.getSnapshot().recallMode).toBe("contextual"); expect(reloaded.hooks.hindsightCard.getSnapshot().contextualBudget).toBe("mid");
+    expect(scope.value).toMatchObject({ contextualEnabled: true, contextualUserText: false, contextualTriggerNewAssistant: "high", contextualWindow: 7, contextualQueryChars: 1500, contextualRenewalPercent: 40.5, contextualNewEntries: 2 });
+    const state = controllerFor(scope).face.hooks.hindsightCard.getSnapshot();
+    expect(state.contextualTriggerNewAssistant).toBe("high"); expect(state.contextualUserText).toBe(false);
   });
 });

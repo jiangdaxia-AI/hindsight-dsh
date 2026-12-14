@@ -233,8 +233,6 @@ every session of that profile.
 | Retain code changes | off | One code-grounded fact per turn that changed files. |
 | Seed cold repositories | on | Seed a repository's bank from git history on its first session. |
 | Only opted-in repositories | off | With it on, an unlisted directory leaves no trace. |
-| Recall fact types | Observations | Which classes automatic recall asks for: observations, world facts, experience — one, a combination, or all three. |
-| Automatic recall depth / cap | low / 2000 tokens | `recallOptions.budget` and `recallOptions.max_tokens`. A cap of 0 sends no `max_tokens` at all. |
 | Recall tool depth / cap | mid / none | The explicit `hindsight_recall_facts` policy. Independent of the automatic one; a per-call argument still wins. |
 | Shared bank id | — | One bank for every repository. Blank = one bank per repository. |
 | Per-repository bank name | `coding-agent::{gitProject}` | Placeholders: `{gitProject} {project} {harness} {channel} {user}`. |
@@ -246,57 +244,37 @@ once, it projects *nothing*: a hand-configured shared file stays in force untouc
 save, a text field left blank is *omitted* rather than written as empty, so the file still supplies
 endpoints, tokens and bank ids the page does not name.
 
-**Three independent recall channels.** Three paths can deliver memory, and each has its own depth
-(`off|low|mid|high`) and cap. Setting one never changes another:
+## Autorecall: contextual automation only
 
-| Key | Default | Channel |
+The separate **Autorecall** tab controls automatic fact retrieval. The previous A/B/C channels,
+legacy modes and their settings/environment variables are removed, with **no migration**.
+Manual recall/reflect, knowledge pages, retention, compaction and bank management are unchanged.
+`autoInject` now selects only `pages`, `reflect`, or `none`; it is independent of Autorecall.
+Reflect fallback searches knowledge pages only, never raw facts.
+
+| Setting | Default | Meaning |
 |---|---|---|
-| `syncRecallDepth` / `syncRecallMaxTokens` (`HINDSIGHT_SYNC_RECALL_DEPTH`, `HINDSIGHT_SYNC_RECALL_MAX_TOKENS`) | inherit `recallOptions.budget` / `max_tokens` | A — awaited before the step's first model call, and the reflect fallback's retrieval. |
-| `backgroundPromptDepth` / `backgroundPromptMaxTokens` | inherit `backgroundRecall` | B — the same user prompt, asked without holding the step. |
-| `backgroundAssistantDepth` / `backgroundAssistantMaxTokens` | inherit `backgroundRecall` + `backgroundRecallFromAssistant` | C — committed intermediate tool-call text of the same turn. |
+| `contextualEnabled` | false | Master: off prevents new intake, searches and delivery. Stored state is not erased. |
+| `contextualUserText`, `contextualAssistantText`, `contextualToolTitle` | true | Independent admission to one session buffer; admission itself is not a search trigger. |
+| `contextualWindow` | 12 | Last permitted entries (1–1000), shared across turns and sources. |
+| `contextualQueryChars` | 2000 | Query code points including labels (18–100000). |
+| `contextualRenewalPercent` | 100 | Renewal threshold X (1–100%). |
+| `contextualNewEntries` | 3 | New bounded participants threshold K (1–1000). |
 
-A cap of `0` omits `max_tokens` entirely, so the server's own default applies; an absent cap
-inherits the automatic one. **With none of the six keys present, the settings and the default
-topology are unchanged from 0.3.1** — the depth and cap come from `recallOptions`, and the two
-background booleans decide B/C, including the old "C substitutes B" scheduling. The shared
-scheduling rules below (one physical request per session, skip at the host bound, cancellation on
-abort/`turn/end`, A/B/C dedup) apply to that legacy mode too, so its timing under overlap is not the
-old one. A key that is present overrides only its own
-channel, so adopting one cannot silently disable the rest; the first channel key also makes A run
-alongside B instead of B substituting it. A legacy whole-page settings document never claims these
-keys, and a `banks.<id>`/`paths` section may set them. An explicit `off` is a choice and is preserved (not treated as absent); all three off is
-the explicit "no automatic memory", and `autoInject: "none"` keeps its old meaning. The settings
-page keeps the legacy values visible and marks them superseded once an explicit channel decides.
+Each independent trigger has the accessible slider levels `off`, `low`, `mid`, `high`, all default
+`off`: `contextualTriggerNewUser`, `contextualTriggerNewAssistant`, `contextualTriggerToolTitle`,
+`contextualTriggerFirstNonempty`, `contextualTriggerWindowRenewal`, `contextualTriggerNewEntries`,
+`contextualTriggerStepEnd`, `contextualTriggerTurnEnd`. Colliding reasons make one search at the
+maximum enabled level. Sources never select a trigger budget; editing settings never searches.
+All sources off warns and cannot create an empty query.
 
-B and C share **one physical request per session** (B first) and a host-wide bound of four
-transports; a request that arrives at that bound is skipped, never queued — including one for a
-session whose own flight is still landing. Below the bound, aborting a request does not settle its
-socket, so a newer one (a steered prompt, or the next turn's B behind a cancelled C) waits for the
-slot and then runs — it never opens a second socket for the session. A session that is closed and
-reopened under the same persistent id waits the same way. C keeps at most two unread
-results and coalesces to the newest committed text. A result is delivered only on a later natural
-step of the turn that asked — there is no extra inference and no turn-stopping wait. Stale
-turn/step/signal coordinates are refused, and the host's step signal or a `turn/end` event cancels
-B. Facts delivered to one session-turn are deduplicated across A/B/C by trimmed,
-whitespace-collapsed, NFC-normalized text; an answer that is entirely duplicate is reported
-`skipped`/`duplicate` instead of being injected again. A is filtered fact by fact, so a steer inside
-one turn keeps the new facts and drops only what that turn already read — and an all-duplicate
-answer still leaves the knowledge-page preamble it arrived with.
-
-**Experimental DSH assistant-text recall (opt in).** In the shared config, set
-`{"harnesses":{"dsh":{"autoInject":"recall","backgroundRecall":true,"backgroundRecallFromAssistant":true}}}`
-(or set `HINDSIGHT_BACKGROUND_RECALL_FROM_ASSISTANT=true` alongside raw background recall).
-This replaces the prompt-triggered search; the model gets no additional instruction or call. On
-DSH hosts that emit the completed `assistant/message` shape tested on `0.2.3-alpha.2`, it searches
-only committed text followed by a tool call with a `tool-calls` finish. Ordinary final prose,
-interrupted messages and stream fragments do not trigger it. The request starts speculatively while
-tools run: a tool can conclude the turn, in which case pending work is cancelled and no result is
-inserted. Each session has at most one active search and keeps only the latest waiting text.
-Up to two unread results are kept in order; at capacity the next search waits until a result is
-consumed. A result can be appended only to a later natural step of the same turn; there is no
-fixed per-turn request budget, extra step, or final-answer wait. The automatic recall body and timeout
-still apply. Use the existing mode on hosts without this event shape. Quality, latency and cost
-have not been measured.
+Thresholds use the final bounded query participants **I**, not the whole buffer. **P** is the previous
+successful I and **S** the union of successful I in the active backend/bank namespace. Every request
+requires nonempty I and fresh participants I−S. First-nonempty requires no previous successful
+search; renewal is `100 × |P−I| / |P| >= X`; new entries requires `|I−S| >= K`. Empty successful
+results still mark participants; errors mark none. Replayed history does not itself trigger.
+Only one physical request runs per session: natural events during it coalesce and are re-evaluated
+after settlement. Results are delivered on natural host steps, without an extra inference.
 
 **The two reflection budgets** are deliberately not on the page — they are measurements about your
 model route, not preferences. Both live in `~/.hindsight/coding-agent.json` (or as

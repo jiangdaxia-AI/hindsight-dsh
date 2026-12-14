@@ -1,3 +1,4 @@
+import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * The settings page's read-only view of the EFFECTIVE configuration.
  *
@@ -12,20 +13,15 @@
  */
 import { resolveConfig, type Config, type RawConfig } from "../vendor/coding-agents/src/core/config";
 import {
-  DEFAULT_AUTO_RECALL,
   RUNTIME_KEYS,
   RECALL_BUDGETS,
-  recallComboOf,
-  recallTypesExpressible,
   type RecallBudget,
-  type RecallTypeCombo,
 } from "./fields";
 import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload, type TargetFallback } from "./config-contract";
 
 /** The resolved values, as the page reads them. */
-export type ConfigView = Pick<
+export type ConfigView = AutorecallSettings & Pick<
   Config,
-  | "recallMode" | "contextualWindow" | "contextualQueryChars" | "contextualBudget" | "contextualSources"
   | "serverMode"
   | "disabled"
   | "apiUrl"
@@ -33,14 +29,9 @@ export type ConfigView = Pick<
   | "bankIdTemplate"
   | "autoInject"
   | "autoInjectEveryTurn"
-  | "backgroundRecall"
   | "injectTimeoutMs"
-  | "recallOptions"
-  | "recallOmit"
   | "recallToolBudget"
   | "recallToolMaxTokens"
-  | "recallChannels"
-  | "legacyRecall"
   | "retainSessions"
   | "compactionAware"
   | "autoSeed"
@@ -72,70 +63,9 @@ export function effectiveConfigOf(
   source: ConfigSource,
   scope?: { bankId?: string; directory?: string },
 ): EffectiveConfig {
-  const recall = recallViewOf(cfg.recallOptions ?? {});
-  // An unreadable recall value is not a default. The status report spells the same file
-  // "unknown" (`inspect.statusPolicyOf`), and the page cannot write back a class its Select does
-  // not name (`fields.ts`); coercing to "observation"/"low" here made the card claim a fact class
-  // and depth the file never held, contradicting the report beside it.
-  const rawRecall = cfg.recallOptions ?? {};
-  const typesUnreadable = rawRecall.types !== undefined && !recallTypesExpressible(rawRecall.types);
-  // The request body's budget may already be the synchronous channel's value. Read the
-  // original legacy value, including opaque values, from its pre-channel provenance instead.
-  const rawBudget = cfg.legacyRecall?.rawBudget === undefined ? rawRecall.budget : cfg.legacyRecall.rawBudget;
-  const budgetUnreadable = rawBudget !== undefined &&
-    !(typeof rawBudget === "string" && (RECALL_BUDGETS as readonly string[]).includes(rawBudget));
-  // Defensive: a caller holding only the fields an older view carried (or a test's partial object)
-  // gets the legacy policy derived from `recallOptions`/`backgroundRecall`, never a throw inside a
-  // render. The real host always supplies `recallChannels` and `legacyRecall`.
-  const channels = cfg.recallChannels ?? {
-    configured: false,
-    allOff: false,
-    sync: { depth: recall.budget, maxTokens: recall.maxTokens, explicit: false, depthExplicit: false, capExplicit: false },
-    backgroundPrompt: {
-      depth: cfg.backgroundRecall === true ? ("low" as const) : ("off" as const),
-      maxTokens: recall.maxTokens,
-      explicit: false,
-      depthExplicit: false,
-      capExplicit: false,
-    },
-    backgroundAssistant: {
-      depth: "off" as const,
-      maxTokens: recall.maxTokens,
-      explicit: false,
-      depthExplicit: false,
-      capExplicit: false,
-    },
-  };
-  // The PRE-channel values the file still describes. `cfg.recallOptions` is NOT that: resolving
-  // the synchronous channel rewrites it, which is why the runtime keeps `legacyRecall` beside it.
-  const legacy = cfg.legacyRecall ?? {
-    budget: recall.budget,
-    ...(recall.maxTokens === undefined ? {} : { maxTokens: recall.maxTokens }),
-  };
-  // The legacy keys an explicit channel key has taken over. Values are still reported (the page
-  // keeps showing them); this list only says which ones no longer decide anything.
-  //
-  // PER KEY, not per channel: the legacy cap is what an unset channel still INHERITS, so it stays
-  // in force until every channel has its own cap. Marking it superseded on a sync-depth change
-  // told the page a cap was dead while three channels were still reading it.
-  const superseded: string[] = [];
-  if (channels.sync.depthExplicit) superseded.push("autoRecallBudget");
-  if (channels.sync.capExplicit && channels.backgroundPrompt.capExplicit && channels.backgroundAssistant.capExplicit) {
-    superseded.push("autoRecallMaxTokens");
-  }
-  if (channels.backgroundPrompt.depthExplicit && channels.backgroundAssistant.depthExplicit) {
-    superseded.push("backgroundRecall");
-  }
-  // What the page carries through a save: the body's non-rendered keys. The rendered three are
-  // written from the controls, and the RESOLVED budget/cap must not be copied back as if the file
-  // had chosen them.
-  const baseOptions: Record<string, unknown> = { ...(cfg.recallOptions ?? {}) };
-  delete baseOptions.budget;
-  if (budgetUnreadable) baseOptions.budget = rawBudget;
-  delete baseOptions.max_tokens;
   return {
     source,
-    recallMode: cfg.recallMode, contextualWindow: cfg.contextualWindow, contextualQueryChars: cfg.contextualQueryChars, contextualBudget: cfg.contextualBudget, contextualSources: cfg.contextualSources,
+    ...autorecallOf(cfg),
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
     apiUrl: publicEndpoint(cfg.apiUrl),
@@ -151,38 +81,10 @@ export function effectiveConfigOf(
     bankIdTemplate: cfg.bankIdTemplate ?? "",
     autoInject: cfg.autoInject,
     autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
-    backgroundRecall: cfg.backgroundRecall === true,
     injectTimeoutMs: cfg.injectTimeoutMs,
-    missing: [
-      ...(typesUnreadable ? ["autoRecallTypes"] : []),
-      ...(budgetUnreadable ? ["autoRecallBudget"] : []),
-    ],
-    autoRecallTypes: recall.types,
-    autoRecallBudget: legacy.budget,
-    // A cap the page cleared to 0 is written as an ABSENT key plus `recallOmit` (fields.ts), which
-    // is exactly what `statusPolicyOf` reads as `cap none`. `legacy.maxTokens` maps that same
-    // absence to the runtime's 2000 default, so the card must consult the stated omission or the
-    // two front doors disagree about a deliberate 0. The omission counts as the LEGACY knob's own
-    // only while no channel key owns the cap: a channel cap (`capExplicit`) that removes
-    // `max_tokens` from the body leaves the legacy value as the file's, which the card keeps
-    // reporting (a scoped `recallOptions` replacement must survive a save).
-    autoRecallMaxTokens:
-      cfg.recallOptions?.max_tokens === undefined &&
-      cfg.recallOmit?.includes("max_tokens") === true &&
-      cfg.recallChannels?.sync.capExplicit !== true
-        ? 0
-        : (legacy.maxTokens ?? 0),
-    recallOptions: baseOptions,
+    missing: [],
     recallToolBudget: cfg.recallToolBudget,
     recallToolMaxTokens: cfg.recallToolMaxTokens ?? 0,
-    recallChannelsConfigured: channels.configured,
-    syncRecallDepth: channels.sync.depth,
-    syncRecallMaxTokens: channels.sync.maxTokens ?? 0,
-    backgroundPromptDepth: channels.backgroundPrompt.depth,
-    backgroundPromptMaxTokens: channels.backgroundPrompt.maxTokens ?? 0,
-    backgroundAssistantDepth: channels.backgroundAssistant.depth,
-    backgroundAssistantMaxTokens: channels.backgroundAssistant.maxTokens ?? 0,
-    supersededRecallKeys: superseded,
     retainSessions: cfg.retainSessions,
     compactionAware: cfg.compactionAware,
     autoSeed: cfg.autoSeed,
@@ -194,38 +96,6 @@ export function effectiveConfigOf(
   };
 }
 
-/**
- * The automatic recall body as the page renders it, WITHOUT inventing values the config does not
- * carry.
- *
- * The page needs all three knobs to seed its controls, so an absent key falls back to the runtime's
- * documented default — the same object the client merges over. `types: null` is preserved as the
- * "all" combo, so opening the page cannot narrow a bank that deliberately asks for every class.
- * `recallOptions` itself is passed through for the page to round-trip the keys it does not render;
- * it holds no credential (the token lives at the top level and never travels this route).
- */
-function recallViewOf(raw: Record<string, unknown>): {
-  types: RecallTypeCombo;
-  budget: RecallBudget;
-  maxTokens: number;
-  options: Record<string, unknown>;
-} {
-  const budget =
-    typeof raw.budget === "string" && (RECALL_BUDGETS as readonly string[]).includes(raw.budget)
-      ? (raw.budget as RecallBudget)
-      : DEFAULT_AUTO_RECALL.budget;
-  const maxTokens =
-    typeof raw.max_tokens === "number" && Number.isInteger(raw.max_tokens) && raw.max_tokens >= 0
-      ? raw.max_tokens
-      : DEFAULT_AUTO_RECALL.maxTokens;
-  return {
-    types: recallComboOf(raw.types === undefined ? DEFAULT_AUTO_RECALL.types : raw.types),
-    budget,
-    maxTokens,
-    options: { ...raw },
-  };
-}
-
 /** URL credentials can appear in userinfo, path, query or fragment. Expose only the origin. */
 function publicEndpoint(value: string): string {
   try { return new URL(value).origin; } catch { return ""; }
@@ -233,15 +103,10 @@ function publicEndpoint(value: string): string {
 
 /** Name resolved page-owned values from the actual projected layer, never from defaults or truthiness. */
 export function pageFieldsOf(raw: RawConfig): string[] {
-  const recallKeys = { autoRecallTypes: "types", autoRecallBudget: "budget", autoRecallMaxTokens: "max_tokens" };
   return RUNTIME_KEYS.filter((key) => {
     if (key === "apiToken") return false;
     if (key === "apiUrl" && raw.serverMode === "daemon") return false;
     if (key === "enabled") return Object.hasOwn(raw, "disabled");
-    if (key in recallKeys) {
-      // All three rendered knobs can be affected by the single automatic body override.
-      return Object.hasOwn(raw, "recallOptions");
-    }
     return Object.hasOwn(raw, key);
   });
 }

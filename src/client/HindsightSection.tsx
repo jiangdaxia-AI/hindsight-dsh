@@ -1,3 +1,4 @@
+import { AUTORECALL_DEPTHS, AUTORECALL_TRIGGERS, AUTORECALL_SWITCHES, AUTORECALL_NUMBERS } from "../autorecall-fields";
 /**
  * The Settings → Hindsight page: one memory console over one draft.
  *
@@ -43,8 +44,6 @@ import {
 
 import {
   RECALL_BUDGETS,
-  RECALL_CHANNEL_DEPTHS,
-  RECALL_TYPE_COMBOS,
   SECRET_FIELD,
   appliedChoice,
   llmChoiceKey,
@@ -53,23 +52,19 @@ import type { LibraryRow } from "../library-contract";
 import type { CardState, LibrariesState } from "./controller";
 
 /** The four in-slot views. Not a router, not a nested scroll area. */
-export type View = "overview" | "memory" | "connection" | "diagnostics";
-const VIEWS: readonly View[] = ["overview", "memory", "connection", "diagnostics"];
+export type View = "overview" | "memory" | "autorecall" | "connection" | "diagnostics";
+const VIEWS: readonly View[] = ["overview", "memory", "autorecall", "connection", "diagnostics"];
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
 type ValueFieldName =
-  | "contextualWindow" | "contextualQueryChars"
+  | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"
   | "apiUrl"
   | "apiPort"
   | "uvDir"
   | "bankId"
   | "bankIdTemplate"
   | "injectTimeoutMs"
-  | "autoRecallMaxTokens"
-  | "recallToolMaxTokens"
-  | "syncRecallMaxTokens"
-  | "backgroundPromptMaxTokens"
-  | "backgroundAssistantMaxTokens";
+  | "recallToolMaxTokens";
 
 /** The page's copy reader, which substitutes `{name}` placeholders. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
@@ -929,9 +924,7 @@ function effectiveAutoInject(state: CardState): string {
 function recallAllOffOf(state: CardState): boolean | undefined {
   const eff = state.effective;
   if (eff === undefined) return undefined;
-  const depths = [eff.syncRecallDepth, eff.backgroundPromptDepth, eff.backgroundAssistantDepth];
-  const known = depths.every((depth) => (RECALL_CHANNEL_DEPTHS as readonly string[]).includes(depth));
-  return known ? depths.every((depth) => depth === "off") : undefined;
+  return Object.keys(AUTORECALL_TRIGGERS).every(key => eff[key as keyof typeof AUTORECALL_TRIGGERS] === "off");
 }
 
 /**
@@ -1199,7 +1192,7 @@ function ViewNav({ t, view, onSelect }: { t: Translate; view: View; onSelect: (n
           aria-current={candidate === view ? "page" : undefined}
           onClick={() => onSelect(candidate)}
         >
-          {t(`view.${candidate}`)}
+          {candidate === "autorecall" ? "Autorecall" : t(`view.${candidate}`)}
         </Button>
       ))}
     </nav>
@@ -1314,7 +1307,29 @@ function valueFieldOf({
   );
 }
 
-/** The Memory view: where memory comes from, and the three channels that deliver it. */
+/** Independent source admission and natural-event trigger controls. */
+function AutorecallView({ t, state, disabled, onStage, onResetStaged, onEdit, onResetField }: {
+  t: Translate; state: CardState; disabled: boolean;
+  onStage: (field: string, value: unknown) => void; onResetStaged: (field: string) => void;
+  onEdit: (field: string, text: string) => void; onResetField: (field: string) => void;
+}) {
+  const labels = { contextualEnabled: "Enable automatic recall", contextualUserText: "User text", contextualAssistantText: "Assistant text", contextualToolTitle: "Tool titles" };
+  return <Card title="Autorecall">
+    <p style={hintStyle}>Sources only collect permitted text in one session buffer. Only enabled triggers search. Settings edits never search.</p>
+    {AUTORECALL_SWITCHES.map(field => <SwitchRow key={field} t={t} state={state} field={field} label={labels[field]} hint={field === "contextualEnabled" ? "Off prevents new capture, searches and delivery." : "Admit this source to the common buffer; does not itself request recall."} checked={state[field]} disabled={disabled} onChange={v => onStage(field, v)} onReset={() => onResetStaged(field)} />)}
+    {!state.contextualUserText && !state.contextualAssistantText && !state.contextualToolTitle && <p role="status">All sources are off. No context can be collected or searched.</p>}
+    {AUTORECALL_NUMBERS.map(field => { const value = state[field]; return value ? <div key={field}>{valueFieldOf({ t, state, field, value, numeric: true, disabled, onEdit, onReset: onResetField })}</div> : null; })}
+    {Object.entries(AUTORECALL_TRIGGERS).map(([field, label]) => {
+      const value = state[field as keyof typeof AUTORECALL_TRIGGERS]; const index = Math.max(0, AUTORECALL_DEPTHS.indexOf(value));
+      return <label key={field} style={{ display: "block", margin: "16px 0" }}>
+        <span>{label}: <strong>{AUTORECALL_DEPTHS[index]}</strong></span>
+        <input style={{ display: "block", width: "100%", accentColor: "var(--accent-color)" }} type="range" min={0} max={3} step={1} aria-label={label} aria-valuetext={AUTORECALL_DEPTHS[index]} value={index} disabled={disabled} onChange={event => onStage(field, AUTORECALL_DEPTHS[Number(event.currentTarget.value)])} />
+        <span style={hintStyle}>off · low · mid · high</span>
+      </label>;
+    })}
+  </Card>;
+}
+
 function MemoryView({
   t,
   state,
@@ -1335,10 +1350,9 @@ function MemoryView({
   onResetField: (field: string) => void;
 }) {
   const eff = state.effective;
-  const superseded = eff?.supersededRecallKeys ?? [];
   // The channel selectors need a source to act on; `none` is still the explicit "no automatic
   // memory", so the controls explain that instead of pretending a depth would apply.
-  const channelsApply = state.enabled && state.autoInject !== "none" && state.recallMode !== "contextual";
+  const channelsApply = state.enabled && state.autoInject !== "none";
   const autoInject = effectiveAutoInject(state);
   const showAllOff = allOff === true && autoInject !== "none" && state.enabledInForce;
   const valueField = (field: ValueFieldName, value: FieldState, numeric = false, alsoDisabled = false) =>
@@ -1381,108 +1395,6 @@ function MemoryView({
           onChange={(next) => onStage("autoInjectEveryTurn", next)}
           onReset={() => onResetStaged("autoInjectEveryTurn")}
         />
-        <SelectRow t={t} state={state} field="recallMode" id="hindsight-recall-mode" label={t("recallMode")} hint={t("recallModeHint")} value={state.recallMode ?? "legacy"} options={["legacy", "contextual"]} optionLabel={o => t(`recallMode.${o}`)} disabled={disabled} onChange={next => onStage("recallMode", next)} onReset={() => onResetStaged("recallMode")} />
-        {state.recallMode === "contextual" && <>
-          {state.contextualWindow && valueField("contextualWindow", state.contextualWindow, true)}
-          {state.contextualQueryChars && valueField("contextualQueryChars", state.contextualQueryChars, true)}
-          <SelectRow t={t} state={state} field="contextualBudget" id="hindsight-contextual-budget" label={t("contextualBudget")} hint={t("contextualBudgetHint")} value={state.contextualBudget ?? "low"} options={["low", "mid", "high"]} optionLabel={o => t(`recallBudget.${o}`)} disabled={disabled} onChange={next => onStage("contextualBudget", next)} onReset={() => onResetStaged("contextualBudget")} />
-          <SelectRow t={t} state={state} field="contextualSources" id="hindsight-contextual-sources" label={t("contextualSources")} hint={t("contextualSourcesHint")} value={state.contextualSources ?? "user_text+assistant_text+tool_title"} options={["user_text", "assistant_text", "tool_title", "user_text+assistant_text", "user_text+tool_title", "assistant_text+tool_title", "user_text+assistant_text+tool_title"]} optionLabel={o => o} disabled={disabled} onChange={next => onStage("contextualSources", next)} onReset={() => onResetStaged("contextualSources")} />
-        </>}
-        {state.recallMode !== "contextual" && <>
-        <p style={{ ...hintStyle, margin: "2px 0 10px" }}>{t("channelsIntro")}</p>
-        <SelectRow
-          t={t}
-          state={state}
-          field="syncRecallDepth"
-          id="hindsight-sync-recall-depth"
-          label={t("syncRecallDepth")}
-          hint={t(channelsApply ? "syncRecallDepthHint" : "channelsNotApplicable")}
-          value={state.syncRecallDepth}
-          options={RECALL_CHANNEL_DEPTHS}
-          optionLabel={(option) => t(`channelDepth.${option}`)}
-          disabled={disabled || !channelsApply}
-          onChange={(next) => onStage("syncRecallDepth", next)}
-          onReset={() => onResetStaged("syncRecallDepth")}
-        />
-        {valueField("syncRecallMaxTokens", state.syncRecallMaxTokens, true, !channelsApply)}
-        <SelectRow
-          t={t}
-          state={state}
-          field="backgroundPromptDepth"
-          id="hindsight-background-prompt-depth"
-          label={t("backgroundPromptDepth")}
-          hint={t(channelsApply ? "backgroundPromptDepthHint" : "channelsNotApplicable")}
-          value={state.backgroundPromptDepth}
-          options={RECALL_CHANNEL_DEPTHS}
-          optionLabel={(option) => t(`channelDepth.${option}`)}
-          disabled={disabled || !channelsApply}
-          onChange={(next) => onStage("backgroundPromptDepth", next)}
-          onReset={() => onResetStaged("backgroundPromptDepth")}
-        />
-        {valueField("backgroundPromptMaxTokens", state.backgroundPromptMaxTokens, true, !channelsApply)}
-        <SelectRow
-          t={t}
-          state={state}
-          field="backgroundAssistantDepth"
-          id="hindsight-background-assistant-depth"
-          label={t("backgroundAssistantDepth")}
-          hint={t(channelsApply ? "backgroundAssistantDepthHint" : "channelsNotApplicable")}
-          value={state.backgroundAssistantDepth}
-          options={RECALL_CHANNEL_DEPTHS}
-          optionLabel={(option) => t(`channelDepth.${option}`)}
-          disabled={disabled || !channelsApply}
-          onChange={(next) => onStage("backgroundAssistantDepth", next)}
-          onReset={() => onResetStaged("backgroundAssistantDepth")}
-        />
-        {valueField("backgroundAssistantMaxTokens", state.backgroundAssistantMaxTokens, true, !channelsApply)}
-        {/* The 0.3.1 controls stay editable and keep their values; an explicit channel supersedes
-            them, and the hint says so rather than hiding the fact. */}
-        <SwitchRow
-          t={t}
-          state={state}
-          field="backgroundRecall"
-          label={t("backgroundRecall")}
-          hint={t(
-            superseded.includes("backgroundRecall")
-              ? "backgroundRecallSuperseded"
-              : state.autoInject === "recall"
-                ? "backgroundRecallHint"
-                : "backgroundNotApplicable"
-          )}
-          checked={state.backgroundRecall}
-          disabled={disabled || state.autoInject !== "recall"}
-          onChange={(next) => onStage("backgroundRecall", next)}
-          onReset={() => onResetStaged("backgroundRecall")}
-        />
-        <p style={{ ...hintStyle, margin: "0 0 8px" }}>{t("backgroundRecallCaveat")}</p>
-        <SelectRow
-          t={t}
-          state={state}
-          field="autoRecallTypes"
-          id="hindsight-auto-recall-types"
-          label={t("autoRecallTypes")}
-          hint={t("autoRecallTypesHint")}
-          value={state.autoRecallTypes}
-          options={RECALL_TYPE_COMBOS}
-          optionLabel={(option) => t(`recallTypes.${option}`)}
-          disabled={disabled}
-          onChange={(next) => onStage("autoRecallTypes", next)}
-        />
-        <SelectRow
-          t={t}
-          state={state}
-          field="autoRecallBudget"
-          id="hindsight-auto-recall-budget"
-          label={t("autoRecallBudget")}
-          hint={t(superseded.includes("autoRecallBudget") ? "autoRecallBudgetSuperseded" : "autoRecallBudgetHint")}
-          value={state.autoRecallBudget}
-          options={RECALL_BUDGETS}
-          optionLabel={(option) => t(`recallBudget.${option}`)}
-          disabled={disabled}
-          onChange={(next) => onStage("autoRecallBudget", next)}
-        />
-        {valueField("autoRecallMaxTokens", state.autoRecallMaxTokens, true)}
-        </>}
         {valueField("injectTimeoutMs", state.injectTimeoutMs, true)}
         <SwitchRow
           t={t}
@@ -1757,11 +1669,9 @@ function SnapshotRow({ t, state, field, value }: { t: Translate; state: CardStat
   const unknown = state.unknownEffective.includes(field);
   const eff = state.effective;
   const applies = eff === undefined || (
-    ["autoInjectEveryTurn"].includes(field) ? eff.enabled && ["pages", "recall"].includes(eff.autoInject) :
-    field === "backgroundRecall" ? eff.enabled && eff.autoInject === "recall" :
-    ["syncRecallDepth", "syncRecallMaxTokens", "backgroundPromptDepth", "backgroundPromptMaxTokens", "backgroundAssistantDepth", "backgroundAssistantMaxTokens"].includes(field) ? eff.enabled && eff.autoInject !== "none" :
+    ["autoInjectEveryTurn"].includes(field) ? eff.enabled && eff.autoInject === "pages" :
     ["retainSessions", "compactionAware", "autoSeed", "codeFactEnabled"].includes(field) ? eff.enabled : true);
-  const marker = (eff?.supersededRecallKeys ?? []).includes(field) ? ` · ${t("superseded")}` : "";
+  const marker = "";
   return (
     <div style={snapshotRowStyle} data-effective-field={field}>
       <dt style={hintStyle}>{t(field)}</dt>
@@ -1829,31 +1739,6 @@ function DiagnosticsView({
               <SnapshotRow t={t} state={state} field="enabled" value={toggle(eff.enabled)} />
               <SnapshotRow t={t} state={state} field="autoInject" value={t(`autoInject.${eff.autoInject}`)} />
               <SnapshotRow t={t} state={state} field="autoInjectEveryTurn" value={toggle(eff.autoInjectEveryTurn)} />
-              <SnapshotRow
-                t={t}
-                state={state}
-                field="syncRecallDepth"
-                value={eff.syncRecallDepth ? t(`channelDepth.${eff.syncRecallDepth}`) : t("unknownValue")}
-              />
-              <SnapshotRow t={t} state={state} field="syncRecallMaxTokens" value={String(eff.syncRecallMaxTokens)} />
-              <SnapshotRow
-                t={t}
-                state={state}
-                field="backgroundPromptDepth"
-                value={eff.backgroundPromptDepth ? t(`channelDepth.${eff.backgroundPromptDepth}`) : t("unknownValue")}
-              />
-              <SnapshotRow t={t} state={state} field="backgroundPromptMaxTokens" value={String(eff.backgroundPromptMaxTokens)} />
-              <SnapshotRow
-                t={t}
-                state={state}
-                field="backgroundAssistantDepth"
-                value={eff.backgroundAssistantDepth ? t(`channelDepth.${eff.backgroundAssistantDepth}`) : t("unknownValue")}
-              />
-              <SnapshotRow t={t} state={state} field="backgroundAssistantMaxTokens" value={String(eff.backgroundAssistantMaxTokens)} />
-              <SnapshotRow t={t} state={state} field="backgroundRecall" value={toggle(eff.backgroundRecall)} />
-              <SnapshotRow t={t} state={state} field="autoRecallTypes" value={t(`recallTypes.${eff.autoRecallTypes}`)} />
-              <SnapshotRow t={t} state={state} field="autoRecallBudget" value={t(`recallBudget.${eff.autoRecallBudget}`)} />
-              <SnapshotRow t={t} state={state} field="autoRecallMaxTokens" value={String(eff.autoRecallMaxTokens)} />
               <SnapshotRow t={t} state={state} field="injectTimeoutMs" value={`${eff.injectTimeoutMs} ms`} />
               <SnapshotRow t={t} state={state} field="recallToolBudget" value={t(`recallBudget.${eff.recallToolBudget}`)} />
               <SnapshotRow t={t} state={state} field="recallToolMaxTokens" value={String(eff.recallToolMaxTokens)} />
@@ -1990,6 +1875,8 @@ export function HindsightSection(props: SectionProps) {
             onEdit={props.edit}
             onResetField={props.resetField}
           />
+        ) : view === "autorecall" ? (
+          <AutorecallView t={t} state={state} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
         ) : view === "connection" ? (
           <ConnectionView
             t={t}
@@ -2016,6 +1903,6 @@ export function HindsightSection(props: SectionProps) {
 /** Enum members, spelled here rather than imported from the host half: a client bundle must not
  *  pull the host's Schemastery schema, and the values are a wire contract either way. */
 const SERVER_MODE_OPTIONS = ["daemon", "self-hosted", "cloud"] as const;
-const AUTO_INJECT_OPTIONS = ["reflect", "pages", "recall", "none"] as const;
+const AUTO_INJECT_OPTIONS = ["reflect", "pages", "none"] as const;
 const REHYDRATE_OPTIONS = ["off", "handle", "auto"] as const;
 const LOG_LEVEL_OPTIONS = ["debug", "info", "warn", "error"] as const;

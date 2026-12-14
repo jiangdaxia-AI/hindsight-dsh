@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
 /**
  * Every field STATE as a rendered tree.
  *
@@ -104,6 +105,7 @@ function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}(${JSON.stringify(params)})` : key);
 
 const IN_FORCE: EffectiveConfigPayload = {
+  ...AUTORECALL_DEFAULTS,
   ok: true,
   source: "file",
   serverMode: "self-hosted",
@@ -111,21 +113,8 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "recall",
+  autoInject: "pages",
   autoInjectEveryTurn: true,
-  backgroundRecall: false,
-  autoRecallTypes: "observation",
-  autoRecallBudget: "low",
-  autoRecallMaxTokens: 2000,
-  recallChannelsConfigured: false,
-  syncRecallDepth: "low",
-  syncRecallMaxTokens: 2000,
-  backgroundPromptDepth: "off",
-  backgroundPromptMaxTokens: 2000,
-  backgroundAssistantDepth: "off",
-  backgroundAssistantMaxTokens: 2000,
-  supersededRecallKeys: [],
-  recallOptions: {},
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
   injectTimeoutMs: 40000,
@@ -142,6 +131,7 @@ const IN_FORCE: EffectiveConfigPayload = {
 function cardState(overrides: Partial<CardState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
+    ...AUTORECALL_DEFAULTS, contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     available: true,
     writable: true,
     dirty: false,
@@ -149,18 +139,8 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
-    autoInject: "recall",
+    autoInject: "pages",
     autoInjectEveryTurn: true,
-    backgroundRecall: false,
-    autoRecallTypes: "observation",
-    autoRecallBudget: "low",
-    autoRecallMaxTokens: field(),
-    syncRecallDepth: "low",
-    syncRecallMaxTokens: field(),
-    backgroundPromptDepth: "off",
-    backgroundPromptMaxTokens: field(),
-    backgroundAssistantDepth: "off",
-    backgroundAssistantMaxTokens: field(),
     recallToolBudget: "mid",
     recallToolMaxTokens: field(),
     injectTimeoutMs: field(),
@@ -220,7 +200,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
   };
 }
 
-function page(state: CardState, view: "overview" | "memory" | "connection" | "diagnostics" = "overview") {
+function page(state: CardState, view: "overview" | "memory" | "autorecall" | "connection" | "diagnostics" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
@@ -376,9 +356,9 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("unreadable recall knobs show the existing unknown chip without raw locale keys", () => {
-    const { html } = page(cardState({ unknownEffective: ["autoRecallTypes", "autoRecallBudget"] }), "diagnostics");
-    expect(html).toMatch(/data-effective-field="autoRecallTypes"[^>]*>.*?unknownValue/);
-    expect(html).toMatch(/data-effective-field="autoRecallBudget"[^>]*>.*?unknownValue/);
+    const { html } = page(cardState({ unknownEffective: ["recallToolBudget", "recallToolMaxTokens"] }), "diagnostics");
+    expect(html).toMatch(/data-effective-field="recallToolBudget"[^>]*>.*?unknownValue/);
+    expect(html).toMatch(/data-effective-field="recallToolMaxTokens"[^>]*>.*?unknownValue/);
     expect(html).not.toContain("recallTypes.unknown");
     expect(html).not.toContain("recallBudget.unknown");
   });
@@ -405,40 +385,6 @@ describe("a factory reset is disclosed", () => {
     const { html } = page(cardState({ serverMode: "daemon" }), "connection");
     expect(html).toContain("uvDirHint");
     expect(html).not.toContain("uvDirNotResolved");
-  });
-});
-
-describe("automatic mode applicability", () => {
-  it.each(["none", "reflect", "pages", "recall"] as const)("shows the controls that apply to %s", (autoInject) => {
-    const { seen, html, props } = page(cardState({ autoInject, autoInjectEveryTurn: true, backgroundRecall: true }), "memory");
-    const control = (name: string) => seen.find((item) => item.props["data-switch"] === name)?.props;
-    const cadence = control("autoInjectEveryTurn");
-    const background = control("backgroundRecall");
-    const readsMemory = autoInject === "pages" || autoInject === "recall";
-    expect(cadence?.disabled ?? false).toBe(!readsMemory);
-    expect(background?.disabled ?? false).toBe(autoInject !== "recall");
-    expect(cadence?.["aria-checked"]).toBe(true);
-    expect(background?.["aria-checked"]).toBe(true);
-    expect(html.includes("cadenceNotApplicable")).toBe(!readsMemory);
-    expect(html.includes("backgroundNotApplicable")).toBe(autoInject !== "recall");
-    expect(props.stage).not.toHaveBeenCalled();
-    expect(props.resetStagedField).not.toHaveBeenCalled();
-  });
-});
-
-describe("effective runtime rows", () => {
-  it("shows false, missing and inapplicable values without reading the staged form", () => {
-    const { seen, html } = page(cardState({
-      backgroundRecall: true, autoSeed: true,
-      effective: { ...IN_FORCE, autoInject: "reflect", compactionAware: true },
-      unknownEffective: ["codeFactEnabled"],
-    }), "diagnostics");
-    const row = (name: string) => seen.find((item) => item.props["data-effective-field"] === name)?.props;
-    expect(row("backgroundRecall")).toBeDefined();
-    expect(html).toMatch(/data-effective-field="backgroundRecall"[^>]*>.*?switchOff.*?effectiveNotApplicable/);
-    expect(html).toMatch(/data-effective-field="autoSeed"[^>]*>.*?switchOff/);
-    expect(html).toMatch(/data-effective-field="compactionAware"[^>]*>.*?switchOn/);
-    expect(html).toMatch(/data-effective-field="codeFactEnabled"[^>]*>.*?unknownValue/);
   });
 });
 

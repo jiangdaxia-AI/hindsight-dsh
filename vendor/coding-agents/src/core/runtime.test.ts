@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig, type RawConfig } from "./config";
-import type { HindsightClient } from "./hindsight";
+import { ReflectError, type HindsightClient } from "./hindsight";
 import { RuntimeCore } from "./runtime";
 import { readSessionCache, sessionCacheFile } from "./session-cache";
 
@@ -191,57 +191,16 @@ describe("stepContext", () => {
     expect(calls.reflect).toBe(0); // neither ran the synthesis
   });
 
-  it("injects recall on every user turn when the source is per-turn", async () => {
-    // The adapter's per-message memory: turn 2 asks its OWN question and must get its own answer,
-    // not "this session already resolved" (which is what once-per-session means).
-    const { core, calls, sessionId } = makeCore(
-      { autoInject: "recall", autoInjectEveryTurn: true },
-      { reflect: async () => "NEVER USED", recall: async (query) => [`memory for ${query}`] }
-    );
-
-    const first = await core.stepContext(sessionId, "first question");
-    const second = await core.stepContext(sessionId, "second question");
-    const continuation = await core.stepContext(sessionId);
-
-    expect(first.context).toContain("memory for first question");
-    expect(second.context).toContain("memory for second question");
-    // Not a replay of turn 1's body: each turn is retrieved for its own prompt.
-    expect(second.context).not.toContain("memory for first question");
-    expect(calls.recall).toBe(2); // a continuation asks nothing
-    expect(continuation.context).toBeUndefined();
-    expect(calls.reflect).toBe(0);
+  it.each([false, true])("preserves pages, roster and first-turn preamble with contextualEnabled=%s", async contextualEnabled => {
+    const { core, calls, sessionId } = makeCore({ autoInject: "pages", autoInjectEveryTurn: true, contextualEnabled, pageRefreshEveryTurns: 1 }, { reflect: async () => "NEVER USED", pages: [PAGE] });
+    const first = await core.stepContext(sessionId, "first"); const second = await core.stepContext(sessionId, "second");
+    expect(first.context).toContain("The architecture page"); expect(first.context).toContain("<hindsight_knowledge>");
+    expect(second.context).toContain("<hindsight_knowledge_refresh>"); expect(second.context).toContain("The architecture page");
+    expect(calls.recall).toBe(0); expect(calls.reflect).toBe(0);
   });
-
-  /**
-   * R3: the runtime used to report the WHOLE joined step context as `recall`. The DSH adapter
-   * filters duplicate facts out of `recall`, so that also took the knowledge-page preamble/roster
-   * with it. The producer's memory-only fragment is now the value, and it must never contain the
-   * roster that `context` joins around it.
-   */
-  it("reports the memory block alone, not the roster joined into the context", async () => {
-    const { core, sessionId } = makeCore(
-      { autoInject: "recall", autoInjectEveryTurn: true, pageRefreshEveryTurns: 1 },
-      { reflect: async () => "NEVER USED", recall: async () => ["same"], pages: [PAGE] }
-    );
-    const step = await core.stepContext(sessionId, "hello");
-    expect(step.context).toContain("<hindsight_knowledge_refresh>");
-    expect(step.recall).toBeDefined();
-    expect(step.recall).toContain("<hindsight_memory>");
-    expect(step.recall).toContain("- same");
-    expect(step.recall).not.toContain("<hindsight_knowledge_refresh>");
-    // The facts are rendered from the memory block, so they imply it.
-    expect(step.facts).toEqual(["same"]);
-  });
-
-  it("keeps a roster-only withoutMemory step free of recall and facts", async () => {
-    const { core, sessionId } = makeCore(
-      { autoInject: "recall", autoInjectEveryTurn: true, pageRefreshEveryTurns: 1 },
-      { reflect: async () => "NEVER USED", pages: [PAGE] }
-    );
-    const step = await core.stepContext(sessionId, "hello", { withoutMemory: true });
-    expect(step.context).toContain("<hindsight_knowledge_refresh>");
-    expect(step.recall).toBeUndefined();
-    expect(step.facts).toBeUndefined();
+  it.each([false, true])("preserves reflect and page-only failure fallback with contextualEnabled=%s", async contextualEnabled => {
+    const { core, calls, sessionId } = makeCore({ autoInject: "reflect", contextualEnabled }, { reflect: async () => { throw new ReflectError("HTTP 503", 503, false); } });
+    const step = await core.stepContext(sessionId, "hello"); expect(step.context).toContain("The architecture page"); expect(calls.recall).toBe(0); expect(calls.reflect).toBe(1);
   });
 
   it("resets the cache's turn counter with the in-memory one on dispose", async () => {

@@ -355,9 +355,9 @@ describe("the sources that are not the synthesis", () => {
 
   it("reports a failing retrieval source", async () => {
     const s = scenario(
-      { autoInject: "recall" },
+      { autoInject: "pages" },
       {
-        recall: async () => {
+        pages: async () => {
           throw new Error("daemon offline");
         },
       }
@@ -466,11 +466,11 @@ describe("per-turn retrieval", () => {
   it("re-asks the recall source on every user turn, each for its own prompt", async () => {
     const queries: string[] = [];
     const s = scenario(
-      { autoInject: "recall", autoInjectEveryTurn: true },
+      { autoInject: "pages", autoInjectEveryTurn: true },
       {
-        recall: async (query) => {
+        pages: async (query) => {
           queries.push(query);
-          return [`memory for ${query}`];
+          return [{ id: "p", name: `memory for ${query}`, snippet: "s" }];
         },
       }
     );
@@ -492,7 +492,7 @@ describe("per-turn retrieval", () => {
   });
 
   it("answers every turn even when the session cache already holds a resolved answer", async () => {
-    const s = scenario({ autoInject: "recall", autoInjectEveryTurn: true }, { recall: async () => ["FRESH"] });
+    const s = scenario({ autoInject: "pages", autoInjectEveryTurn: true }, { pages: async () => [{ id: "p", name: "FRESH", snippet: "s" }] });
     // A session that resolved under an earlier setting (a synthesis, or once-only recall): the
     // once-only gate would otherwise silence every remaining turn of that session.
     writeSessionCache(s.cacheFile, { reflectAnswer: "OLD", reflectAttempts: 1 });
@@ -507,8 +507,8 @@ describe("per-turn retrieval", () => {
 
   it("does not recall on a tool continuation", async () => {
     const s = scenario(
-      { autoInject: "recall", autoInjectEveryTurn: true },
-      { recall: async () => ["MEMORY"] }
+      { autoInject: "pages", autoInjectEveryTurn: true },
+      { pages: async () => [{ id: "p", name: "MEMORY", snippet: "s" }] }
     );
     const inject = new AutoInject({ patienceMs: 5 });
 
@@ -516,18 +516,18 @@ describe("per-turn retrieval", () => {
     const continuation = await s.continuation(inject);
 
     expect(continuation).toMatchObject({ source: "none", failed: false });
-    expect(s.calls.recall).toBe(1); // the user turn only — a continuation is not a new question
+    expect(s.calls.pages).toBe(1); // the user turn only — a continuation is not a new question
   });
 
   it("retries a failed turn on the next one instead of poisoning the session", async () => {
     let call = 0;
     const s = scenario(
-      { autoInject: "recall", autoInjectEveryTurn: true },
+      { autoInject: "pages", autoInjectEveryTurn: true },
       {
-        recall: async (query) => {
+        pages: async (query) => {
           call += 1;
           if (call === 1) throw new Error("recall timed out");
-          return [`memory for ${query}`];
+          return [{ id: "p", name: `memory for ${query}`, snippet: "s" }];
         },
       }
     );
@@ -545,12 +545,12 @@ describe("per-turn retrieval", () => {
   it("never hands a previous turn's body to a turn whose recall failed", async () => {
     let call = 0;
     const s = scenario(
-      { autoInject: "recall", autoInjectEveryTurn: true },
+      { autoInject: "pages", autoInjectEveryTurn: true },
       {
-        recall: async (query) => {
+        pages: async (query) => {
           call += 1;
           if (call === 2) throw new Error("recall timed out");
-          return [`memory for ${query}`];
+          return [{ id: "p", name: `memory for ${query}`, snippet: "s" }];
         },
       }
     );
@@ -582,7 +582,7 @@ describe("per-turn retrieval", () => {
   });
 
   it("keeps the once-only gate when the flag is off", async () => {
-    const s = scenario({ autoInject: "recall" }, { recall: async (query) => [`memory for ${query}`] });
+    const s = scenario({ autoInject: "pages" }, { pages: async (query) => [{ id: "p", name: `memory for ${query}`, snippet: "s" }] });
     const inject = new AutoInject({ patienceMs: 5 });
 
     const first = await s.step(inject, "turn one");
@@ -590,7 +590,7 @@ describe("per-turn retrieval", () => {
 
     expect(first).toMatchObject({ source: "source" });
     expect(second).toMatchObject({ source: "none", failed: false });
-    expect(s.calls.recall).toBe(1);
+    expect(s.calls.pages).toBe(1);
     expect(s.cache().reflectAnswer).toContain("turn one");
   });
 

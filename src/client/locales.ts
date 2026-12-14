@@ -7,12 +7,12 @@
 export const NS = "settings.hindsight";
 
 const en = {
-  recallMode: "Automatic recall mode", recallModeHint: "Contextual replaces legacy automatic recall. Requires durable session persistence and storage.",
-  "recallMode.legacy": "Legacy", "recallMode.contextual": "Contextual",
+  "view.autorecall": "Autorecall",
+  contextualRenewalPercent: "Window renewal threshold (%)", contextualRenewalPercentHint: "Percentage of previous participants displaced from the bounded query (1–100).",
+  contextualNewEntries: "New entries threshold", contextualNewEntriesHint: "Unsearched entries in the bounded query required for the new entries trigger (1–1000).",
+
   contextualWindow: "Context window entries", contextualWindowHint: "Last permitted entries across turns (engineering default 12).",
   contextualQueryChars: "Query character limit", contextualQueryCharsHint: "Unicode code points including source labels (default 2000).",
-  contextualBudget: "Contextual search budget", contextualBudgetHint: "One budget for all permitted sources.",
-  contextualSources: "Permitted context sources", contextualSourcesHint: "Human text, assistant prose and short tool summaries only.",
   title: "Hindsight",
   description: "Long-term project memory: what this repository did, decided, and learned.",
   views: "Hindsight views",
@@ -194,70 +194,15 @@ const en = {
   autoInjectHint: "What a session's opening prompt is given, before the model's first step.",
   "autoInject.reflect": "A reflect synthesis",
   "autoInject.pages": "Matching knowledge pages",
-  "autoInject.recall": "Recalled memories",
   "autoInject.none": "Nothing",
   autoInjectEveryTurn: "Recall on every message",
   autoInjectEveryTurnHint:
     "Ask the configured source on every message instead of only a session's first prompt. Retrieval only: no model call and nothing cached, so a slow bank costs that one turn and is retried by the next.",
   cadenceNotApplicable: "Only matching knowledge pages and recalled memories use this setting. The saved value is kept.",
-  backgroundNotApplicable: "Only recalled memories use this setting. The saved value is kept.",
-  backgroundRecall: "Background recall",
-  backgroundRecallHint:
-    "With raw recall selected, ask the bank without holding the first step and deliver the answer on a later step of the same turn. A one-step answer may get no memory, and nothing carries into the next turn; off keeps the synchronous wait.",
-  backgroundRecallCaveat:
-    "A background result can only reach the next step of the same turn. If the turn ends earlier, the result does not reach the answer.",
   injectTimeoutMs: "Memory wait budget (ms)",
   injectTimeoutMsHint:
     "Deadline for automatic retrieval. Synchronous retrieval can wait up to this limit; background recall does not hold a model step. Leave blank to inherit.",
 
-  autoRecallTypes: "Fact types to recall",
-  autoRecallTypesHint:
-    "Which memory classes automatic recall asks for: observations (consolidated beliefs), world facts (objective knowledge), experience (what was done). Applies to \"Recalled memories\" and to the fallback after a reflect timeout.",
-  "recallTypes.all": "All three",
-  "recallTypes.observation": "Observations only",
-  "recallTypes.world": "World facts only",
-  "recallTypes.experience": "Experience only",
-  "recallTypes.observation+world": "Observations + world facts",
-  "recallTypes.observation+experience": "Observations + experience",
-  "recallTypes.world+experience": "World facts + experience",
-  "recallTypes.observation+world+experience": "All three (explicit list)",
-  autoRecallBudget: "Automatic recall depth",
-  autoRecallBudgetHint:
-    "How hard automatic recall searches. Low is the hook-safe default; raise it on a large bank that returns too little.",
-  autoRecallMaxTokens: "Automatic recall cap (tokens)",
-  autoRecallMaxTokensHint:
-    "Cap on the fact text automatic recall injects (2000 by default). 0 sends no cap and lets the server decide.",
-  autoRecallBudgetSuperseded:
-    "Superseded: the synchronous channel depth above now decides this. The value is kept on the page, but no channel reads it any more.",
-  backgroundRecallSuperseded:
-    "Superseded by the two background channel depths below. The value is kept, but it no longer turns either background channel on or off.",
-  syncRecallDepth: "Synchronous recall (before the first model step)",
-  syncRecallDepthHint:
-    "Applies to recalled memories and to the retrieval fallback after a reflect timeout. Off leaves the step to the background channels — it does not turn memory off.",
-  syncRecallMaxTokens: "Synchronous recall cap (tokens)",
-  syncRecallMaxTokensHint:
-    "Fact-text cap for the synchronous channel. 0 sends no cap and lets the server decide; blank inherits the automatic cap.",
-  backgroundPromptDepth: "Background recall of the prompt",
-  backgroundPromptDepthHint:
-    "Asks the bank for the same user prompt without holding the step, and delivers the answer on a later step of that turn. Runs beside synchronous recall, not instead of it.",
-  backgroundPromptMaxTokens: "Background prompt cap (tokens)",
-  backgroundPromptMaxTokensHint:
-    "Fact-text cap for the prompt channel. 0 sends no cap; blank inherits the automatic cap.",
-  backgroundAssistantDepth: "Background recall of assistant text",
-  backgroundAssistantDepthHint:
-    "Asks the bank about the tool-call text the model has already committed in this turn. Same one-flight-per-session budget as the prompt channel, and its answer also lands on a later step.",
-  backgroundAssistantMaxTokens: "Background assistant cap (tokens)",
-  backgroundAssistantMaxTokensHint:
-    "Fact-text cap for the assistant channel. 0 sends no cap; blank inherits the automatic cap.",
-  channelsNotApplicable:
-    "Automatic memory is off for this source, so this channel will not run. The saved value is kept.",
-  channelsIntro:
-    "Three independent paths can deliver memory: before the first model step, in the background for the same prompt, and in the background for the assistant's own tool-call text. Each has its own depth and cap; setting one never changes another. All three off turns automatic memory off.",
-  superseded: "superseded",
-  "channelDepth.off": "Off",
-  "channelDepth.low": "Low",
-  "channelDepth.mid": "Medium",
-  "channelDepth.high": "High",
   explicitRecall: "Explicit recall tool",
   explicitRecallHint:
     "How a deliberate hindsight_recall_facts call searches. Independent of the automatic knobs above: a search the model is waiting on may go deeper than a hook window allows. A per-call argument still wins.",
@@ -358,12 +303,12 @@ const en = {
 };
 
 const zh: typeof en = {
-  recallMode: "自动召回模式", recallModeHint: "上下文模式替代旧版自动召回，需要持久化会话和存储。",
-  "recallMode.legacy": "旧版", "recallMode.contextual": "上下文",
+  "view.autorecall": "Autorecall",
+  contextualRenewalPercent: "窗口更新阈值（%）", contextualRenewalPercentHint: "上次参与条目从有限查询中移出的比例（1–100）。",
+  contextualNewEntries: "新条目阈值", contextualNewEntriesHint: "触发搜索所需的有限查询内未搜索条目数（1–1000）。",
+
   contextualWindow: "上下文条目数", contextualWindowHint: "跨轮次允许的最近条目（默认12）。",
   contextualQueryChars: "查询字符上限", contextualQueryCharsHint: "包含来源标签的Unicode码点（默认2000）。",
-  contextualBudget: "上下文搜索预算", contextualBudgetHint: "所有允许来源共用一个预算。",
-  contextualSources: "允许的上下文来源", contextualSourcesHint: "仅用户文本、助手正文和简短工具摘要。",
   title: "Hindsight",
   description: "长期项目记忆：这个仓库做过什么、决定过什么、学到过什么。",
   views: "Hindsight 视图",
@@ -539,64 +484,15 @@ const zh: typeof en = {
   autoInjectHint: "会话第一次提问时，在模型开始推理前提供什么。",
   "autoInject.reflect": "一次 reflect 归纳",
   "autoInject.pages": "匹配的知识页",
-  "autoInject.recall": "召回的记忆",
   "autoInject.none": "什么都不注入",
   autoInjectEveryTurn: "每条消息都召回",
   autoInjectEveryTurnHint:
     "每条消息都向已选的来源召回一次，而不只在会话第一次提问时。只做检索：不调用模型、不缓存，慢一次只影响那一轮，下一轮会用自己的问题重试。",
   cadenceNotApplicable: "只有匹配知识页和召回记忆使用此设置；已保存的值会保留。",
-  backgroundNotApplicable: "只有召回记忆使用此设置；已保存的值会保留。",
-  backgroundRecall: "后台召回",
-  backgroundRecallHint:
-    "选择原始召回时，先不阻塞第一步就向记忆库发请求，并在同一轮后续步骤中投递结果。只有一步的回答可能拿不到记忆，结果也不会带入下一轮；关闭即保持同步等待。",
-  backgroundRecallCaveat:
-    "后台结果只能进入同一回合的下一步。如果该回合提前结束，结果不会进入回答。",
   injectTimeoutMs: "等待记忆的预算（毫秒）",
   injectTimeoutMsHint:
     "自动检索的超时上限。同步检索最多等待这么久；后台召回不会阻塞模型步骤。留空则沿用配置。",
 
-  autoRecallTypes: "召回哪些事实类型",
-  autoRecallTypesHint:
-    "自动召回请求哪些记忆类型：observation（整合后的信念）、world（客观事实）、experience（做过的事）。作用于「召回的记忆」以及 reflect 超时后的兜底。",
-  "recallTypes.all": "全部三类",
-  "recallTypes.observation": "仅 observations",
-  "recallTypes.world": "仅 world 事实",
-  "recallTypes.experience": "仅 experience",
-  "recallTypes.observation+world": "observations + world 事实",
-  "recallTypes.observation+experience": "observations + experience",
-  "recallTypes.world+experience": "world 事实 + experience",
-  "recallTypes.observation+world+experience": "全部三类（显式列表）",
-  autoRecallBudget: "自动召回深度",
-  autoRecallBudgetHint: "自动召回的搜索深度。low 是适配钩子窗口的默认值；记忆库较大时可以调高。",
-  autoRecallMaxTokens: "自动召回上限（token）",
-  autoRecallMaxTokensHint: "自动召回注入的事实文本上限（默认 2000）。0 表示不设上限，交给服务端决定。",
-  autoRecallBudgetSuperseded:
-    "已被取代：上方「同步召回深度」现在决定此项。值仍保留在页面上，但已没有通道读取它。",
-  backgroundRecallSuperseded:
-    "已被下方两个后台通道深度取代。值会保留，但它不再打开或关闭任何一个后台通道。",
-  syncRecallDepth: "同步召回（模型第一步之前）",
-  syncRecallDepthHint:
-    "作用于「召回的记忆」以及 reflect 超时后的兜底检索。关闭只是把这个通道交给后台通道，并不等于关闭记忆。",
-  syncRecallMaxTokens: "同步召回上限（token）",
-  syncRecallMaxTokensHint: "同步通道的事实文本上限。0 表示不发送上限；留空则沿用自动召回上限。",
-  backgroundPromptDepth: "按提问后台召回",
-  backgroundPromptDepthHint:
-    "不阻塞当前步骤，用同一个用户提问向记忆库发起检索，并在同一轮的后续步骤投递结果。与同步召回并行，而不是替代它。",
-  backgroundPromptMaxTokens: "后台提问通道上限（token）",
-  backgroundPromptMaxTokensHint: "提问通道的事实文本上限。0 表示不发送上限；留空沿用自动召回上限。",
-  backgroundAssistantDepth: "按助手文本后台召回",
-  backgroundAssistantDepthHint:
-    "用本回合模型已经提交的工具调用文本向记忆库检索。与提问通道共用「每个会话同一时刻只有一个请求」的预算，结果同样在后续步骤投递。",
-  backgroundAssistantMaxTokens: "后台助手通道上限（token）",
-  backgroundAssistantMaxTokensHint: "助手通道的事实文本上限。0 表示不发送上限；留空沿用自动召回上限。",
-  channelsNotApplicable: "当前来源未启用自动记忆，此通道不会运行。已保存的值会保留。",
-  channelsIntro:
-    "记忆可以由三条彼此独立的路径投递：模型第一步之前、针对同一提问的后台检索、针对助手工具调用文本的后台检索。每条路径有自己的深度和上限，设置其中一条不会改变另一条。三条全部关闭即关闭自动记忆。",
-  superseded: "已被取代",
-  "channelDepth.off": "关闭",
-  "channelDepth.low": "低",
-  "channelDepth.mid": "中",
-  "channelDepth.high": "高",
   explicitRecall: "显式召回工具",
   explicitRecallHint:
     "模型主动调用 hindsight_recall_facts 时的策略。与上面的自动召回彼此独立：有人在等的搜索可以比钩子窗口允许的更深。单次调用传入的参数仍然优先。",
@@ -692,12 +588,12 @@ const zh: typeof en = {
 
 /** The Russian copy. Same keys and placeholders as `en`; typed to make a gap a compile error. */
 const ru: typeof en = {
-  recallMode: "Режим автоматического recall", recallModeHint: "Контекстный заменяет прежний recall; требуется персистентная история и storage.",
-  "recallMode.legacy": "Прежний", "recallMode.contextual": "Контекстный",
+  "view.autorecall": "Autorecall",
+  contextualRenewalPercent: "Порог обновления окна (%)", contextualRenewalPercentHint: "Доля прошлых участников, вытесненных из ограниченного запроса (1–100).",
+  contextualNewEntries: "Порог новых записей", contextualNewEntriesHint: "Число ещё не найденных записей в ограниченном запросе для триггера (1–1000).",
+
   contextualWindow: "Записей в окне", contextualWindowHint: "Последние разрешённые записи через границы ходов (по умолчанию12).",
   contextualQueryChars: "Лимит query", contextualQueryCharsHint: "Unicode code points с метками источников (по умолчанию2000).",
-  contextualBudget: "Бюджет поиска", contextualBudgetHint: "Один бюджет всех разрешённых источников.",
-  contextualSources: "Разрешённые источники", contextualSourcesHint: "Текст пользователя, проза ассистента, краткие названия вызовов.",
   title: "Hindsight",
   description: "Долговременная память проекта: что этот репозиторий делал, решал и узнал.",
   views: "Разделы Hindsight",
@@ -879,70 +775,15 @@ const ru: typeof en = {
   autoInjectHint: "Что сессия получает к первому запросу, до первого шага модели.",
   "autoInject.reflect": "Синтез reflect",
   "autoInject.pages": "Подходящие страницы знаний",
-  "autoInject.recall": "Вспомненные факты",
   "autoInject.none": "Ничего",
   autoInjectEveryTurn: "Recall на каждое сообщение",
   autoInjectEveryTurnHint:
     "Спрашивать настроенный источник на каждое сообщение, а не только на первый запрос сессии. Только поиск: без вызова модели и без кеша, поэтому медленный банк стоит одного хода, а следующий повторит запрос.",
   cadenceNotApplicable: "Только подходящие страницы знаний и вспомненные факты используют эту настройку. Сохранённое значение сохраняется.",
-  backgroundNotApplicable: "Только вспомненные факты используют эту настройку. Сохранённое значение сохраняется.",
-  backgroundRecall: "Фоновый recall",
-  backgroundRecallHint:
-    "При выборе raw recall спрашивать банк, не удерживая первый шаг, и доставлять ответ на более позднем шаге того же хода. Ответ за один шаг может не получить память, и в следующий ход ничего не переносится; выключение сохраняет синхронное ожидание.",
-  backgroundRecallCaveat:
-    "Фоновый результат может попасть только в следующий шаг того же хода. Если ход закончится раньше, результат не попадёт в ответ.",
   injectTimeoutMs: "Бюджет ожидания памяти (мс)",
   injectTimeoutMsHint:
     "Предел автоматического поиска. Синхронный поиск может ждать до этого предела; фоновый recall не удерживает шаг модели. Оставьте пустым для наследования.",
 
-  autoRecallTypes: "Какие типы фактов вспоминать",
-  autoRecallTypesHint:
-    "Какие классы памяти запрашивает автоматический recall: observations (сведённые убеждения), world (объективные знания), experience (что было сделано). Действует для «Вспомненных фактов» и запасного поиска после таймаута reflect.",
-  "recallTypes.all": "Все три",
-  "recallTypes.observation": "Только observations",
-  "recallTypes.world": "Только world",
-  "recallTypes.experience": "Только experience",
-  "recallTypes.observation+world": "Observations + world",
-  "recallTypes.observation+experience": "Observations + experience",
-  "recallTypes.world+experience": "World + experience",
-  "recallTypes.observation+world+experience": "Все три (явный список)",
-  autoRecallBudget: "Глубина автоматического recall",
-  autoRecallBudgetHint:
-    "Насколько глубоко ищет автоматический recall. Low — безопасное значение по умолчанию; поднимите его на большом банке, который отдаёт слишком мало.",
-  autoRecallMaxTokens: "Лимит автоматического recall (токены)",
-  autoRecallMaxTokensHint:
-    "Лимит текста фактов, которые вставляет автоматический recall (по умолчанию 2000). 0 не отправляет лимит и оставляет решение серверу.",
-  autoRecallBudgetSuperseded:
-    "Устарело: глубину теперь решает синхронный канал выше. Значение сохраняется на странице, но его больше не читает ни один канал.",
-  backgroundRecallSuperseded:
-    "Устарело: его заменили две глубины фоновых каналов ниже. Значение сохраняется, но больше не включает и не выключает ни один фоновый канал.",
-  syncRecallDepth: "Синхронный recall (до первого шага модели)",
-  syncRecallDepthHint:
-    "Действует для вспомненных фактов и запасного поиска после таймаута reflect. Off оставляет шаг фоновым каналам — это не выключает память.",
-  syncRecallMaxTokens: "Лимит синхронного recall (токены)",
-  syncRecallMaxTokensHint:
-    "Лимит текста фактов для синхронного канала. 0 не отправляет лимит и оставляет решение серверу; пусто наследует автоматический лимит.",
-  backgroundPromptDepth: "Фоновый recall по запросу",
-  backgroundPromptDepthHint:
-    "Спрашивает банк о том же запросе, не удерживая шаг, и доставляет ответ на более позднем шаге этого хода. Работает рядом с синхронным recall, а не вместо него.",
-  backgroundPromptMaxTokens: "Лимит фонового канала запроса (токены)",
-  backgroundPromptMaxTokensHint:
-    "Лимит текста фактов для канала запроса. 0 не отправляет лимит; пусто наследует автоматический лимит.",
-  backgroundAssistantDepth: "Фоновый recall по тексту ассистента",
-  backgroundAssistantDepthHint:
-    "Спрашивает банк о тексте инструментальных вызовов, которые модель уже зафиксировала в этом ходе. Делит с каналом запроса бюджет «один запрос на сессию»; ответ также приходит на более позднем шаге.",
-  backgroundAssistantMaxTokens: "Лимит фонового канала ассистента (токены)",
-  backgroundAssistantMaxTokensHint:
-    "Лимит текста фактов для канала ассистента. 0 не отправляет лимит; пусто наследует автоматический лимит.",
-  channelsNotApplicable:
-    "Автоматическая память выключена для этого источника, поэтому канал не запустится. Сохранённое значение сохраняется.",
-  channelsIntro:
-    "Память могут доставлять три независимых пути: до первого шага модели, в фоне для того же запроса и в фоне для текста инструментальных вызовов ассистента. У каждого свои глубина и лимит; настройка одного никогда не меняет другой. Все три выключены — автоматическая память выключена.",
-  superseded: "устарело",
-  "channelDepth.off": "Выкл",
-  "channelDepth.low": "Низкая",
-  "channelDepth.mid": "Средняя",
-  "channelDepth.high": "Высокая",
   explicitRecall: "Инструмент явного recall",
   explicitRecallHint:
     "Как ищет осознанный вызов hindsight_recall_facts. Не зависит от автоматических настроек выше: поиск, которого ждут, может быть глубже, чем позволяет окно хука. Аргумент вызова всё равно важнее.",

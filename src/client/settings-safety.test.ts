@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
 /**
  * What the settings page must NOT do — the regressions that made this file necessary.
  *
@@ -75,22 +76,10 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "recall",
+  autoInject: "pages",
   autoInjectEveryTurn: true,
-  backgroundRecall: true,
+  ...AUTORECALL_DEFAULTS,
   injectTimeoutMs: 40000,
-  autoRecallTypes: "world+experience",
-  autoRecallBudget: "mid",
-  autoRecallMaxTokens: 4000,
-  recallChannelsConfigured: false,
-  syncRecallDepth: "mid",
-  syncRecallMaxTokens: 4000,
-  backgroundPromptDepth: "low",
-  backgroundPromptMaxTokens: 4000,
-  backgroundAssistantDepth: "off",
-  backgroundAssistantMaxTokens: 4000,
-  supersededRecallKeys: [],
-  recallOptions: { types: ["world", "experience"], budget: "mid", max_tokens: 4000, include: { entities: null } },
   recallToolBudget: "high",
   recallToolMaxTokens: 9000,
   retainSessions: true,
@@ -161,9 +150,9 @@ describe("settings page safety", () => {
     await settle();
     const state = face.hooks.hindsightCard.getSnapshot();
     expect(state.serverMode).toBe("self-hosted");
-    expect(state.autoInject).toBe("recall");
+    expect(state.autoInject).toBe("pages");
     expect(state.autoInjectEveryTurn).toBe(true);
-    expect(state.backgroundRecall).toBe(true);
+    expect(state.contextualEnabled).toBe(false);
     expect(state.effective?.apiUrl).toBe("http://127.0.0.1:8888");
     expect(state.effective?.bankId).toBe("hermes-personal");
     expect(state.effective?.injectTimeoutMs).toBe(40000);

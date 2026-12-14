@@ -2,7 +2,6 @@
  * The dictionaries as one contract.
  *
  * `t` is typed `(key: string) => string`, so a missing key compiles and then renders as the key
- * itself (or an empty line). The audit found exactly that: `backgroundRecallCaveat` was rendered
  * under a switch in every locale, and five token-cap errors asked for `invalid.<field>` keys that
  * never existed. This test compares the three dictionaries with each other, with every static key
  * the page asks for, and with the dynamic key families the controls enumerate.
@@ -14,8 +13,6 @@ import { DICTIONARIES } from "./locales";
 import {
   AUTO_INJECT_MODES,
   RECALL_BUDGETS,
-  RECALL_CHANNEL_DEPTHS,
-  RECALL_TYPE_COMBOS,
   REHYDRATE_MODES,
   SERVER_MODES,
   LOG_LEVELS,
@@ -48,9 +45,7 @@ function dynamicKeys(): string[] {
   for (const mode of AUTO_INJECT_MODES) keys.push(`autoInject.${mode}`);
   for (const mode of REHYDRATE_MODES) keys.push(`rehydrateMode.${mode}`);
   for (const level of LOG_LEVELS) keys.push(`logLevel.${level}`);
-  for (const combo of RECALL_TYPE_COMBOS) keys.push(`recallTypes.${combo}`);
   for (const budget of RECALL_BUDGETS) keys.push(`recallBudget.${budget}`);
-  for (const depth of RECALL_CHANNEL_DEPTHS) keys.push(`channelDepth.${depth}`);
   for (const chip of ["factory", "inherited", "page", "page-default", "resolved", "unknown"]) {
     keys.push(`chip.${chip}`);
   }
@@ -58,7 +53,7 @@ function dynamicKeys(): string[] {
   for (const reason of ["ok", "uv-missing", "model-missing", "unhealthy", "not-daemon", "error"]) {
     keys.push(`setupReason.${reason}`);
   }
-  for (const view of ["overview", "memory", "connection", "diagnostics"]) keys.push(`view.${view}`);
+  for (const view of ["overview", "memory", "autorecall", "connection", "diagnostics"]) keys.push(`view.${view}`);
   return keys;
 }
 
@@ -94,10 +89,8 @@ describe("the three dictionaries", () => {
     expect(missing).toEqual([]);
     // Named explicitly: these two absences were user-visible findings (UI-06, UI-08), and a generic
     // "all static keys resolve" check must not be able to pass while they are gone.
-    expect(english.backgroundRecallCaveat).toBeTruthy();
     expect(english["invalid.tokens"]).toBeTruthy();
     for (const locale of LOCALES) {
-      expect({ locale, value: dictionary(locale).backgroundRecallCaveat }).not.toEqual({ locale, value: undefined });
       expect({ locale, value: dictionary(locale)["invalid.tokens"] }).not.toEqual({ locale, value: undefined });
     }
   });

@@ -57,7 +57,7 @@ export class ContextualDsh {
   /** Project only permitted prose before admitting any storage owner or staging work. */
   private project(event: ContextualEvent) {
     const kind = event.type === "user/message" ? "user_text" as const : event.type === "assistant/message" ? "assistant_text" as const : undefined;
-    if (!kind || !this.options.config.allowed.includes(kind)) return;
+    if (!this.options.config.enabled || !kind || !this.options.config.allowed.includes(kind)) return;
     const message = messageOf(event);
     if (!message || (kind === "user_text" && message.source?.kind !== "user")) return;
     const text = message.content.filter(b => b.type === "text").map(b => b.text ?? "").join("\n");
@@ -70,11 +70,11 @@ export class ContextualDsh {
     void this.owners.get(id)?.then(o => o.engine.stop()).catch(() => {});
     return error;
   }
-  private async captureProjected(session: ContextualSession, entry: NonNullable<ReturnType<ContextualDsh["project"]>>) {
+  private async captureProjected(session: ContextualSession, entry: NonNullable<ReturnType<ContextualDsh["project"]>>, trigger = true) {
     if (Buffer.byteLength(entry.text) > this.options.maxCaptureBytes) throw this.gap(session, "Contextual capture gap: byte quota");
     if (!Number.isSafeInteger(entry.seq)) throw this.gap(session, "Contextual event identity absent");
     const { engine } = await this.owner(session), id = `event-${entry.seq}`;
-    if (!engine.journal.state.entries.some(e => e.entryId === id)) await engine.add({ entryId: id, kind: entry.kind, text: entry.text });
+    if (!engine.journal.state.entries.some(e => e.entryId === id)) await engine.add({ entryId: id, kind: entry.kind, text: entry.text }, trigger);
   }
   readonly failures = new Map<string, unknown>();
   constructor(private readonly options: ContextualOptions) {
@@ -144,13 +144,18 @@ export class ContextualDsh {
     const entry = this.project(event);
     if (entry) await this.captureProjected(session, entry);
   }
+  private async replay(session: ContextualSession, event: ContextualEvent): Promise<void> {
+    const entry = this.project(event);
+    if (entry) await this.captureProjected(session, entry, false);
+  }
   async tool(session: ContextualSession, callId: string, summary: string | undefined): Promise<void> {
-    if (!this.options.config.allowed.includes("tool_title") || !summary?.trim()) return;
+    if (!this.options.config.enabled || !this.options.config.allowed.includes("tool_title") || !summary?.trim()) return;
     const { engine } = await this.owner(session), id = `tool-${callId}`;
     if (!callId || Buffer.byteLength(summary) > this.options.maxCaptureBytes) { engine.stop(); throw new Error("Contextual tool capture gap"); }
     if (!engine.journal.state.entries.some(e => e.entryId === id)) await engine.add({ entryId: id, kind: "tool_title", text: summary });
   }
   async preStep(session: ContextualSession, signal: AbortSignal, next: () => Promise<{ kind: string; messages?: ContextualMessage[] }>) {
+    if (!this.options.config.enabled || this.suspended) return next();
     const id = session.header.id;
     if (this.busy.has(id)) throw new Error("Concurrent contextual pre-step");
     this.busy.add(id);
@@ -160,7 +165,7 @@ export class ContextualDsh {
       const { engine } = await this.owner(session);
       // A new serial driver attempt closes the previous reservation. Restore starts here too.
       await this.reconcile(session, true);
-      for (const event of eventsOf(session)) await this.capture(session, event);
+      for (const event of eventsOf(session)) await this.replay(session, event);
       const decision = await next();
       if (decision.kind !== "enter" || signal.aborted) return decision;
       const state = engine.journal.state;
@@ -195,6 +200,7 @@ export class ContextualDsh {
   committed(session: ContextualSession, event: ContextualEvent): Promise<void> {
     const id = session.header.id;
     if (this.closed.has(session)) return Promise.resolve();
+    if (!this.options.config.enabled) return Promise.resolve();
     const entry = this.project(event);
     const boundary = event.type === "step/end" || event.type === "turn/end";
     if (!entry && !boundary) return Promise.resolve();
@@ -202,13 +208,14 @@ export class ContextualDsh {
     if (!entry) {
       if (!this.owners.has(id) && !this.queues.has(id)) return Promise.resolve();
       const queue = this.queues.get(id) ?? { tail: Promise.resolve(), count: 0, control: false };
-      if (!queue.control) {
-        queue.control = true;
-        queue.tail = queue.tail.then(async () => {
-          queue.control = false;
-          if (!this.failures.has(id)) await this.reconcile(session, true);
-        }).catch(error => { this.failures.set(id, error); });
-      }
+      if (queue.count >= this.options.config.maxStagedEntries) return Promise.reject(this.gap(session, "Contextual boundary staging quota"));
+      queue.count++;
+      queue.tail = queue.tail.then(async () => {
+        if (!this.failures.has(id)) {
+          await this.reconcile(session, true);
+          await (await this.owner(session)).engine.boundary(event.type === "step/end" ? "stepEnd" : "turnEnd");
+        }
+      }).catch(error => { this.failures.set(id, error); }).finally(() => { queue.count--; });
       this.queues.set(id, queue); return queue.tail;
     }
     if (Buffer.byteLength(entry.text) > this.options.maxCaptureBytes) {
