@@ -48,6 +48,9 @@ const hooks = vi.hoisted(() => {
       if (previous !== undefined) [slots, cursor] = previous;
     },
     reset() {
+      for (const componentSlots of byType.values()) {
+        for (const slot of componentSlots) (slot as { cleanup?: () => void } | undefined)?.cleanup?.();
+      }
       byType.clear();
       stack.length = 0;
       slots = [];
@@ -64,9 +67,18 @@ const hooks = vi.hoisted(() => {
         },
       ];
     },
-    useEffect(effect: () => void | (() => void)) {
-      cursor++;
-      effect();
+    useRef(initial: unknown) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = { current: initial };
+      return slots[index];
+    },
+    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
+      const index = cursor++;
+      const previous = slots[index] as { deps?: readonly unknown[]; cleanup?: () => void } | undefined;
+      if (deps && previous?.deps && deps.length === previous.deps.length && deps.every((v, i) => Object.is(v, previous.deps?.[i]))) return;
+      previous?.cleanup?.();
+      const cleanup = effect();
+      slots[index] = { deps, cleanup: typeof cleanup === "function" ? cleanup : undefined };
     },
   };
 });
@@ -76,6 +88,7 @@ vi.mock("react", async (importOriginal) => {
   return {
     ...actual,
     useState: hooks.useState,
+    useRef: hooks.useRef,
     useEffect: hooks.useEffect,
     useLayoutEffect: hooks.useEffect,
   };
@@ -249,7 +262,7 @@ function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "ov
     (nav?.props.onClick as () => void)();
     rendered = draw();
   }
-  return { props, ...rendered };
+  return { props, redraw: draw, ...rendered };
 }
 
 /** The props handed to the one `RiskConfirmation` the page mounts. */
@@ -497,18 +510,108 @@ describe("Autorecall tab and preserved manual policy", () => {
   it("keeps manual recall controls in Memory without obsolete automatic fields", () => {
     const { html } = page(cardState(), {}, "memory"); expect(html).toContain("recallToolBudget"); expect(html).toContain("recallToolMaxTokens"); expect(html).not.toContain("syncRecallDepth"); expect(html).not.toContain("autoRecallTypes");
   });
-  it("renders eight independent keyboard-native sliders with accessible levels", () => {
-    const { seen, html } = page(cardState(), {}, "autorecall");
-    const sliders = seen.filter(e => e.type === "input" && e.props.type === "range"); expect(sliders).toHaveLength(8);
-    for (const slider of sliders) { expect(slider.props.min).toBe(0); expect(slider.props.max).toBe(3); expect(slider.props["aria-label"]).toBeTruthy(); expect(slider.props["aria-valuetext"]).toBe("off"); }
-    expect(html).toContain("off"); expect(html).toContain("low"); expect(html).toContain("mid"); expect(html).toContain("high");
+  it("renders eight named radio groups with four levels and per-field provenance", () => {
+    const { seen } = page(cardState(), {}, "autorecall");
+    const groups = seen.filter(e => e.props.role === "radiogroup");
+    const radios = seen.filter(e => e.type === "input" && e.props.type === "radio");
+    expect(groups).toHaveLength(8);
+    expect(radios).toHaveLength(32);
+    for (const group of groups) {
+      expect(seen.some(e => e.props.id === group.props["aria-labelledby"])).toBe(true);
+      const options = radios.filter(e => e.props.name === group.props["aria-labelledby"]);
+      expect(options.map(e => e.props.value)).toEqual(["off", "low", "mid", "high"]);
+      expect(options.filter(e => e.props.checked).map(e => e.props.value)).toEqual(["off"]);
+      expect(seen.some(e => e.props["data-field-note"] && String(group.props["aria-describedby"]).includes(String(e.props.id)))).toBe(true);
+    }
   });
-  it("stages one trigger without coupling sources or other triggers", () => {
-    const { seen, props } = page(cardState(), {}, "autorecall"); const slider = seen.find(e => e.type === "input" && e.props.type === "range")!;
-    (slider.props.onChange as Function)({ currentTarget: { value: "3" } }); expect(props.stage).toHaveBeenCalledTimes(1); expect(props.stage).toHaveBeenCalledWith("contextualTriggerNewUser", "high");
+  it("stages and resets one trigger without coupling sources or saving", () => {
+    const { seen, props } = page(cardState(), {}, "autorecall");
+    const high = seen.find(e => e.props.name === "hindsight-contextualTriggerNewUser-label" && e.props.value === "high")!;
+    (high.props.onChange as () => void)();
+    const reset = seen.find(e => e.props["aria-label"] === "resetToFactory: contextualTriggerNewUser")!;
+    (reset.props.onClick as () => void)();
+    expect(props.stage).toHaveBeenCalledExactlyOnceWith("contextualTriggerNewUser", "high");
+    expect(props.resetStagedField).toHaveBeenCalledExactlyOnceWith("contextualTriggerNewUser");
+    expect(props.save).not.toHaveBeenCalled();
+  });
+  it("keeps demo controls out of the form transaction even with the draft master off", () => {
+    const state = cardState();
+    state.contextualQueryChars = { ...state.contextualQueryChars!, text: "18" };
+    const rendered = page(state, { t: (key, params) => key === "demo.sample.0" ? "🪐 Fictional station" : t(key, params) }, "autorecall");
+    expect(rendered.html).toContain("demo.masterOff");
+    const press = (seen: Seen[], label: string) => {
+      const control = button(seen, label)!;
+      expect(control.type).toBe("button");
+      expect(control.disabled).not.toBe(true);
+      (control.onClick as () => void)();
+    };
+    expect(button(rendered.seen, "demo.step")?.disabled).toBe(true);
+    press(rendered.seen, "demo.enableOnly");
+    press(rendered.redraw().seen, "demo.step");
+    expect(rendered.redraw().html).toContain("[user_text] 🪐");
+    press(rendered.redraw().seen, "demo.reset");
+    expect(rendered.redraw().html).not.toContain("[user_text] 🪐");
+    expect(state.contextualEnabled).toBe(false);
+    for (const fn of [rendered.props.stage, rendered.props.edit, rendered.props.resetField, rendered.props.resetStagedField, rendered.props.save, rendered.props.discard, rendered.props.checkEndpoint]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
+  });
+  it("honors the clock, visibility, motion and unmount boundaries", () => {
+    vi.useFakeTimers();
+    const browserDocument = Object.assign(new EventTarget(), { hidden: false });
+    const motion = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("document", browserDocument);
+    vi.stubGlobal("window", { matchMedia: () => motion });
+    try {
+      const state = { ...cardState(), contextualEnabled: true };
+      const rendered = page(state, {}, "autorecall");
+      const press = (label: string) => {
+        const control = button(rendered.redraw().seen, label)!;
+        expect(control.disabled).not.toBe(true);
+        (control.onClick as () => void)();
+        rendered.redraw();
+      };
+      const entries = () => rendered.redraw().seen.filter(e => e.props["data-demo-member"]);
+      press("demo.play");
+      vi.advanceTimersByTime(1599);
+      expect(entries()).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(entries()).toHaveLength(1);
+      browserDocument.hidden = true;
+      browserDocument.dispatchEvent(new Event("visibilitychange"));
+      rendered.redraw();
+      vi.advanceTimersByTime(6000);
+      expect(entries()).toHaveLength(1);
+      browserDocument.hidden = false;
+      browserDocument.dispatchEvent(new Event("visibilitychange"));
+      rendered.redraw();
+      vi.advanceTimersByTime(1600);
+      expect(entries()).toHaveLength(2);
+      press("demo.step");
+      vi.advanceTimersByTime(1600);
+      expect(entries()).toHaveLength(3);
+      press("demo.play");
+      motion.matches = true;
+      motion.dispatchEvent(new Event("change"));
+      rendered.redraw();
+      vi.advanceTimersByTime(1600);
+      expect(entries()).toHaveLength(3);
+      expect(button(rendered.redraw().seen, "demo.play")?.disabled).toBe(true);
+      press("demo.step");
+      expect(entries()).toHaveLength(4);
+      motion.matches = false;
+      motion.dispatchEvent(new Event("change"));
+      press("demo.play");
+      hooks.reset();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      hooks.reset();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
   it("warns when all sources are off without disabling independent triggers", () => {
     const state = { ...cardState(), contextualUserText: false, contextualAssistantText: false, contextualToolTitle: false };
-    const { html, seen } = page(state, {}, "autorecall"); expect(html).toContain('role="status"'); expect(seen.filter(e => e.type === "input" && e.props.type === "range")).toHaveLength(8);
+    const { html, seen } = page(state, {}, "autorecall"); expect(html).toContain('role="status"'); expect(seen.filter(e => e.type === "input" && e.props.type === "radio" && !e.props.disabled)).toHaveLength(32);
   });
 });

@@ -22,9 +22,8 @@ import { AUTORECALL_DEPTHS, AUTORECALL_TRIGGERS, AUTORECALL_SWITCHES, AUTORECALL
  * `RiskConfirmation` confirms a bank delete; an alertdialog confirms a target move with
  * Apply-first focus, keyboard containment, Escape and focus return.
  *
- * The panel is ~800px wide with a 188px navigation column and 24px side padding, so this page lives
- * in roughly 564px: one column, full-width controls, a wrapping index, and nothing that needs a
- * second column to exist.
+ * Only Autorecall opts into the Hindsight v2 palette and wide settings dialog. Every tab keeps
+ * the host form, draft, scroll and modal behavior.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
@@ -50,6 +49,9 @@ import {
 } from "../fields";
 import type { LibraryRow } from "../library-contract";
 import type { CardState, LibrariesState } from "./controller";
+import { DemoBuffer, DEMO_HEADING_ID, focusAutorecallHeading, POLICY_HEADING_ID } from "./demo-buffer";
+import { demoLimit } from "./demo-model";
+import { AUTORECALL_CSS } from "./autorecall-styles";
 
 /** The four in-slot views. Not a router, not a nested scroll area. */
 export type View = "overview" | "memory" | "autorecall" | "connection" | "diagnostics";
@@ -57,7 +59,7 @@ const VIEWS: readonly View[] = ["overview", "memory", "autorecall", "connection"
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
 type ValueFieldName =
-  | "contextualMinRerankerScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"
+  | (typeof AUTORECALL_NUMBERS)[number]
   | "apiUrl"
   | "apiPort"
   | "uvDir"
@@ -155,7 +157,6 @@ const controlRowStyle: CSSProperties = { display: "flex", flexDirection: "column
 const textRowStyle: CSSProperties = { display: "flex", flexDirection: "column", gap: 6, minWidth: 0, flex: 1 };
 /** The chip plus the one helper line under a field. */
 const noteRowStyle: CSSProperties = { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, margin: "2px 0 6px", minWidth: 0 };
-const pageStyle: CSSProperties = { maxWidth: 720, width: "100%", minWidth: 0 };
 const noticeStyle: CSSProperties = {
   background: "var(--dsw-alias-interactive-bg-hover)",
   borderLeft: "2px solid var(--dsw-alias-state-warn-primary)",
@@ -325,6 +326,7 @@ type FieldOrigin = "factory" | "inherited" | "page" | "page-default" | "resolved
 function formatFieldValue(t: Translate, name: string, value: unknown): string {
   if (value === undefined || value === null || value === "") return "";
   if (typeof value === "boolean") return value ? t("switchOn") : t("switchOff");
+  if (Object.hasOwn(AUTORECALL_TRIGGERS, name) && AUTORECALL_DEPTHS.some(level => level === value)) return t(`policy.level.${value}`);
   if (name === "injectTimeoutMs") return `${String(value)} ms`;
   return String(value);
 }
@@ -1138,9 +1140,11 @@ function ValueField({
   const inForceText = formatFieldValue(t, field, effRecord?.[field]) || t("emptyValue");
   const origin = fieldOriginOf(state, field);
   const reset = state.factoryResets.includes(field);
-  const invalid = value.invalid || state.invalidFields.includes(field);
+  const contextual = field.startsWith("contextual");
+  const invalid = value.invalid || (state.invalidFields.includes(field) && (!contextual || contextualOutOfRange(field, value.text)));
   const draftText = formatFieldValue(t, field, value.text);
-  const invalidKey = field === "apiPort" ? "invalid.apiPort" : field === "injectTimeoutMs" ? "invalid.injectTimeoutMs" : "invalid.tokens";
+  const invalidKey = field === "apiPort" ? "invalid.apiPort" : field === "injectTimeoutMs" ? "invalid.injectTimeoutMs"
+    : field.startsWith("contextual") ? `${field}Hint` : "invalid.tokens";
   return (
     <div data-value-field={field} key={field} {...describedCarrier(`hindsight-${field}-note`)}>
       <SettingsValueField
@@ -1152,7 +1156,7 @@ function ValueField({
         placeholder=""
         overriddenLabel={t("overridden")}
         resetLabel={`${t("resetToDefault")} (${factoryText})`}
-        invalidLabel={t("invalidNumber")}
+        invalidLabel={t(contextual ? invalidKey : "invalidNumber")}
         disabled={disabled}
         numeric={numeric}
         // Only the id this page renders: the host owns the hint element's id.
@@ -1169,7 +1173,9 @@ function ValueField({
           {`${t("willChange")}: ${inForceText} → ${factoryText}`}
         </p>
       ) : null}
-      {invalid ? (
+      {contextual && !value.overridden && <Button className="hd-reset-budget" type="button" size="sm" variant="ghost" onClick={onReset} disabled={disabled}
+        aria-label={`${t(field)}: ${t("resetToDefault")} (${factoryText})`}>{t("resetShort")}</Button>}
+      {invalid && !contextual ? (
         <p style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)", margin: "0 0 6px" }} role="alert">
           {t(invalidKey)}
         </p>
@@ -1192,7 +1198,7 @@ function ViewNav({ t, view, onSelect }: { t: Translate; view: View; onSelect: (n
           aria-current={candidate === view ? "page" : undefined}
           onClick={() => onSelect(candidate)}
         >
-          {candidate === "autorecall" ? "Autorecall" : t(`view.${candidate}`)}
+          {t(`view.${candidate}`)}
         </Button>
       ))}
     </nav>
@@ -1307,27 +1313,112 @@ function valueFieldOf({
   );
 }
 
-/** Independent source admission and natural-event trigger controls. */
+const AUTORECALL_GROUPS = [
+  { key: "policy.conditions", fields: ["contextualTriggerFirstNonempty", "contextualTriggerWindowRenewal", "contextualTriggerNewEntries"] },
+  { key: "policy.content", fields: ["contextualTriggerNewUser", "contextualTriggerNewAssistant", "contextualTriggerToolTitle"] },
+  { key: "policy.boundaries", fields: ["contextualTriggerStepEnd", "contextualTriggerTurnEnd"] },
+] as const satisfies readonly { key: string; fields: readonly (keyof typeof AUTORECALL_TRIGGERS)[] }[];
+const SOURCE_FIELDS = ["contextualUserText", "contextualAssistantText", "contextualToolTitle"] as const;
+const CORE_NUMBERS: readonly string[] = ["contextualWindow", "contextualQueryChars", "contextualRenewalPercent", "contextualNewEntries"];
+const CORE_SWITCHES: readonly string[] = ["contextualEnabled", ...SOURCE_FIELDS];
+
+// The controller remains the save gate. Recheck a previously reported field against its current
+// text so neither its error nor the preview stays stuck after a correction.
+function contextualOutOfRange(field: string, text: string) {
+  if (!text.trim()) return false;
+  if (field === "contextualQueryChars") return demoLimit(text, undefined, 18, 100000) === undefined;
+  if (field === "contextualWindow" || field === "contextualNewEntries") return demoLimit(text, undefined, 1, 1000) === undefined;
+  const value = Number(text);
+  return !Number.isFinite(value) || (field === "contextualRenewalPercent" ? value < 1 || value > 100 : value < 0 || value > 1);
+}
+
+/** Independent source admission and natural-event trigger controls share the existing host draft. */
 function AutorecallView({ t, state, disabled, onStage, onResetStaged, onEdit, onResetField }: {
   t: Translate; state: CardState; disabled: boolean;
   onStage: (field: string, value: unknown) => void; onResetStaged: (field: string) => void;
   onEdit: (field: string, text: string) => void; onResetField: (field: string) => void;
 }) {
-  const labels = { contextualMinRerankerScoreEnabled: t("contextualMinRerankerScoreEnabled"), contextualEnabled: "Enable automatic recall", contextualUserText: "User text", contextualAssistantText: "Assistant text", contextualToolTitle: "Tool titles" };
-  return <Card title="Autorecall">
-    <p style={hintStyle}>Sources only collect permitted text in one session buffer. Only enabled triggers search. Settings edits never search.</p>
-    {AUTORECALL_SWITCHES.map(field => <SwitchRow key={field} t={t} state={state} field={field} label={labels[field]} hint={field === "contextualMinRerankerScoreEnabled" ? t("contextualMinRerankerScoreEnabledHint") : field === "contextualEnabled" ? "Off prevents new capture, searches and delivery." : "Admit this source to the common buffer; does not itself request recall."} checked={state[field]} disabled={disabled} onChange={v => onStage(field, v)} onReset={() => onResetStaged(field)} />)}
-    {!state.contextualUserText && !state.contextualAssistantText && !state.contextualToolTitle && <p role="status">All sources are off. No context can be collected or searched.</p>}
-    {AUTORECALL_NUMBERS.map(field => { const value = state[field]; return value ? <div key={field}>{valueFieldOf({ t, state, field, value, numeric: true, disabled: disabled || (field === "contextualMinRerankerScore" && !state.contextualMinRerankerScoreEnabled), onEdit, onReset: onResetField })}</div> : null; })}
-    {Object.entries(AUTORECALL_TRIGGERS).map(([field, label]) => {
-      const value = state[field as keyof typeof AUTORECALL_TRIGGERS]; const index = Math.max(0, AUTORECALL_DEPTHS.indexOf(value));
-      return <label key={field} style={{ display: "block", margin: "16px 0" }}>
-        <span>{label}: <strong>{AUTORECALL_DEPTHS[index]}</strong></span>
-        <input style={{ display: "block", width: "100%", accentColor: "var(--accent-color)" }} type="range" min={0} max={3} step={1} aria-label={label} aria-valuetext={AUTORECALL_DEPTHS[index]} value={index} disabled={disabled} onChange={event => onStage(field, AUTORECALL_DEPTHS[Number(event.currentTarget.value)])} />
-        <span style={hintStyle}>off · low · mid · high</span>
-      </label>;
-    })}
-  </Card>;
+  const allowed = { user_text: state.contextualUserText, assistant_text: state.contextualAssistantText, tool_title: state.contextualToolTitle };
+  const sourceCount = Object.values(allowed).filter(Boolean).length;
+  const limit = (field: "contextualWindow" | "contextualQueryChars", min: number, max: number) => {
+    const value = state[field];
+    const effective = (state.effective as unknown as Record<string, unknown> | undefined)?.[field];
+    return value?.invalid ? undefined
+      : demoLimit(value?.text ?? "", effective ?? state.factoryDefaults[field], min, max);
+  };
+  const n = limit("contextualWindow", 1, 1000);
+  const cap = limit("contextualQueryChars", 18, 100000);
+  const switchRow = (field: (typeof AUTORECALL_SWITCHES)[number], hint: string) =>
+    <SwitchRow key={field} t={t} state={state} field={field} label={t(field)} hint={t(hint)} checked={state[field]} disabled={disabled}
+      onChange={value => onStage(field, value)} onReset={() => onResetStaged(field)} />;
+  const numberRow = (field: (typeof AUTORECALL_NUMBERS)[number], alsoDisabled = false) => {
+    const value = state[field];
+    return value && valueFieldOf({ t, state, field, value, numeric: true, disabled: disabled || alsoDisabled, onEdit, onReset: onResetField });
+  };
+  const extraSwitches = AUTORECALL_SWITCHES.filter(field => !CORE_SWITCHES.includes(field));
+  const extraNumbers = AUTORECALL_NUMBERS.filter(field => !CORE_NUMBERS.includes(field));
+  const enabledCount = Object.keys(AUTORECALL_TRIGGERS).filter(key => state[key as keyof typeof AUTORECALL_TRIGGERS] !== "off").length;
+  return <div className="hd-layout">
+    <section className="hd-policy" aria-labelledby={POLICY_HEADING_ID}>
+      <div className="hd-pane-bar"><span>{t("policy.heading")}</span>
+        <button type="button" className="hd-jump" onClick={() => focusAutorecallHeading(DEMO_HEADING_ID)}>{t("policy.toBuffer")}</button>
+      </div>
+      <h3 id={POLICY_HEADING_ID} tabIndex={-1}>{t("view.autorecall")}</h3>
+      <p className="hd-note hd-intro">{t("policy.intro")}</p>
+      <div className="hd-master" data-master-on={state.contextualEnabled}>
+        {switchRow("contextualEnabled", "contextualEnabledHint")}
+      </div>
+      <section className="hd-group" aria-labelledby="hindsight-sources-heading">
+        <h4 id="hindsight-sources-heading">{t("policy.sources")}</h4>
+        <div className="hd-source-settings">{SOURCE_FIELDS.map(field => switchRow(field, "policy.sourceHint"))}</div>
+        {!sourceCount && <p className="hd-warning" role="status">{t("policy.noSources")}</p>}
+      </section>
+      <section className="hd-group" aria-labelledby="hindsight-limits-heading">
+        <h4 id="hindsight-limits-heading">{t("policy.limits")}</h4>
+        {numberRow("contextualWindow")}
+        {numberRow("contextualQueryChars")}
+      </section>
+      <section className="hd-group" aria-labelledby="hindsight-triggers-heading">
+        <h4 id="hindsight-triggers-heading">{t("policy.triggers")}</h4>
+        <p className="hd-note" id="hindsight-budget-legend">{t("policy.budgets")}</p>
+        {AUTORECALL_GROUPS.map(({ key, fields }) => <section key={key} className="hd-trigger-group">
+          <h5>{t(key)}</h5>
+          {fields.map(field => {
+            const label = t(field);
+            const id = `hindsight-${field}`;
+            const value = state[field];
+            const effective = (state.effective as unknown as Record<string, unknown> | undefined)?.[field];
+            const threshold = field === "contextualTriggerWindowRenewal" ? "contextualRenewalPercent" : field === "contextualTriggerNewEntries" ? "contextualNewEntries" : undefined;
+            return <div className="hd-trigger" key={field}>
+              <div>
+                <div className="hd-trigger-label" id={`${id}-label`}>{label}</div>
+                <p className="hd-note" id={`${id}-hint`}>{t(`${field}Hint`)}</p>
+              </div>
+              <div className="hd-segments" role="radiogroup" aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint ${id}-note hindsight-budget-legend`}>
+                {AUTORECALL_DEPTHS.map(level => <label className="hd-segment" key={level}>
+                  <input type="radio" name={`${id}-label`} value={level} checked={value === level} disabled={disabled} onChange={() => onStage(field, level)} />
+                  <span>{t(`policy.level.${level}`)}</span>
+                </label>)}
+              </div>
+              <div className="hd-trigger-meta">
+                <FieldNote t={t} state={state} name={field} origin={fieldOriginOf(state, field)} draft={value !== effective && typeof effective === "string" ? formatFieldValue(t, field, value) : undefined} />
+                <Button className="hd-reset-budget" variant="ghost" size="sm" type="button" disabled={disabled}
+                  aria-label={`${t("resetToFactory")}: ${label}`} onClick={() => onResetStaged(field)}>{t("resetShort")}</Button>
+              </div>
+              {threshold && <div className="hd-threshold" data-inactive={value === "off"}>{numberRow(threshold)}</div>}
+            </div>;
+          })}
+        </section>)}
+      </section>
+      {(extraSwitches.length > 0 || extraNumbers.length > 0) && <section className="hd-group" aria-label={t("policy.extra")}>
+        <h4>{t("policy.extra")}</h4>
+        {extraSwitches.map(field => switchRow(field, `${field}Hint`))}
+        {extraNumbers.map(field => <div key={field}>{numberRow(field, extraSwitches.some(flag => flag === `${field}Enabled` && !state[flag]))}</div>)}
+      </section>}
+      <p className="hd-policy-summary">{t("policy.summary", { master: t(state.contextualEnabled ? "switchOn" : "switchOff"), sources: sourceCount, triggers: enabledCount, n: n ?? "—", cap: cap ?? "—" })}</p>
+    </section>
+    <DemoBuffer t={t} enabled={state.contextualEnabled} allowed={allowed} n={n} cap={cap} />
+  </div>;
 }
 
 function MemoryView({
@@ -1818,14 +1909,14 @@ export function HindsightSection(props: SectionProps) {
       onSave={props.save}
       onDiscard={props.discard}
     >
-      {/* One column, 720px. The slot's own width is ~564px, and DESIGN promises the same page at
-          375px; these rules size by CONTAINER (with a width fallback), not by window. */}
+      {/* Styles are removed with the section. Widening requires an active Autorecall marker. */}
+      {view === "autorecall" && <style>{AUTORECALL_CSS}</style>}
       <style>
         {"[data-hindsight-page]{max-width:720px;width:100%;min-width:0}" +
           "[data-hindsight-nav]{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px;padding:0 0 6px}" +
           "@media (max-width:640px){[data-hindsight-page] [data-switch-row],[data-hindsight-page] [data-select-row]{flex-direction:column;align-items:stretch;gap:8px}[data-hindsight-page] [data-switch-row] button,[data-hindsight-page] [data-status-action] button{min-height:44px}}"}
       </style>
-      <div style={pageStyle} data-hindsight-page="true">
+      <div data-hindsight-page="true" data-hindsight-autorecall={view === "autorecall" ? "true" : undefined}>
         <h2 style={titleStyle}>{t("title")}</h2>
         <p style={introStyle}>{t("description")}</p>
 
@@ -1894,6 +1985,7 @@ export function HindsightSection(props: SectionProps) {
           <DiagnosticsView t={t} state={state} daemon={daemon} disabled={disabled} onCheck={props.checkEndpoint} />
         )}
 
+        {view === "autorecall" && <div className="hd-actions"><Button className="hd-demo-button" type="button" variant="outline" disabled={!state.dirty || disabled} onClick={props.discard}>{t("policy.discard")}</Button></div>}
         <SaveFeedback t={t} state={state} />
       </div>
     </SettingsForm>
