@@ -1089,7 +1089,11 @@ export class HindsightCardController {
     // previous, weaker test. A page must not refuse a save on a guess either way.
     const canJudgeEndpoint = typeof this.effectiveConfig?.apiUrlExplicit === "boolean";
     const noEndpointAtAll = String(this.effectiveConfig?.apiUrl ?? "").trim() === "";
-    if (mode === "self-hosted" && !namesAnEndpoint && (canJudgeEndpoint || noEndpointAtAll)) {
+    // Validate the connection this mutation CHANGES, not a pre-existing connection on an
+    // unrelated tab. Saving recall controls cannot introduce Cloud fallback when it writes no
+    // endpoint or mode operation; refusing that save would force an unrelated connection edit.
+    const changesConnection = plan.ops.some(op => op.path[0] === "serverMode" || op.path[0] === "apiUrl");
+    if (changesConnection && mode === "self-hosted" && !namesAnEndpoint && (canJudgeEndpoint || noEndpointAtAll)) {
       this.saveBlocked = "endpoint";
       this.publish();
       return;

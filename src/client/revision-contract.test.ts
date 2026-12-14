@@ -517,12 +517,12 @@ describe("moves that are not a bank id still ask", () => {
 
 describe("values are checked before they are written", () => {
   it("refuses self-hosted without an endpoint (or says blank means Cloud)", async () => {
-    serveConfig({ ...IN_FORCE, apiUrl: "" });
+    serveConfig({ ...IN_FORCE, serverMode: "cloud", apiUrl: "", apiUrlExplicit: false });
     const scope = new RevisionScope({ adopted: true });
     const { face } = controllerFor(scope);
     await settle();
 
-    face.stage("retainSessions", false);
+    face.stage("serverMode", "self-hosted");
     await face.save();
     expect(face.hooks.hindsightCard.getSnapshot().saveBlocked).toBe("endpoint");
     expect(scope.accepted).toEqual([]);

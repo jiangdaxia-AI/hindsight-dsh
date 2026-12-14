@@ -133,6 +133,21 @@ afterEach(() => {
 });
 
 describe("settings page safety", () => {
+  it.each(["", "https://api.hindsight.vectorize.io"])("does not make unrelated Autorecall saves repair a pre-existing endpoint (%s)", async (apiUrl) => {
+    serveConfig({ ...IN_FORCE, apiUrl, apiUrlExplicit: false });
+    const scope = new SparseScope();
+    const { card, face } = controllerFor(scope);
+    await settle();
+    card.stage("contextualEnabled", true);
+    await face.save();
+    expect(scope.writes.flat().filter(op => op.path[0] !== "ownedFields")).toEqual([
+      { op: "set", path: ["contextualEnabled"], value: true },
+    ]);
+    expect(face.hooks.hindsightCard.getSnapshot().saveBlocked).toBeUndefined();
+    expect(scope.value).not.toHaveProperty("apiUrl");
+    expect(scope.value).not.toHaveProperty("serverMode");
+    card.dispose();
+  });
   it.each(["saved", "inherited"])("saves Autorecall without mounting Connection and preserves its %s target", async (layer) => {
     serveConfig({ ...IN_FORCE, apiUrlExplicit: true });
     const connection = { apiUrl: IN_FORCE.apiUrl, bankId: IN_FORCE.bankId, apiToken: "stored-secret" };
