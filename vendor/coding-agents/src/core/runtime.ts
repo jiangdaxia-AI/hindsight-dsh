@@ -423,7 +423,11 @@ export class RuntimeCore {
         bounds: { maxCodePoints: this.cfg.contextualQueryChars }, budget: this.cfg.contextualBudget,
         namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
       transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
-        { budget: request.budget }, { timeoutMs: this.cfg.injectTimeoutMs, signal: new AbortController().signal }) };
+        // Approximate four UTF-8 bytes per token to keep server output near the local envelope.
+        // This is a target, not a byte guarantee; the scheduler still selects whole facts.
+        { budget: request.budget, max_tokens: Math.max(1, Math.floor(request.maxResultBytes / 4)) },
+        // Contextual recall is session-background work, not the legacy turn injection deadline.
+        { timeoutMs: this.cfg.recallTimeoutMs, signal: new AbortController().signal }) };
   }
   async settleAutomatic(sessionId: string): Promise<void> {
     await this.synthesis.settle(sessionId);
