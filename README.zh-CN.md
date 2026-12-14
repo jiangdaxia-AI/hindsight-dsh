@@ -137,7 +137,6 @@ dsh plugin --profile <profile> add "$PWD"
 | 冷启动播种 | 开 | 仓库的第一次会话时，用 git 历史给它的记忆库播种。 |
 | 仅限已加入的仓库 | 关 | 开启后，未列入配置的目录完全不写入。 |
 | 召回事实类型 | observations | 自动召回请求哪些类型：observations、world 事实、experience——单个、组合或全部三类。 |
-| 自动召回深度 / 上限 | low / 2000 token | 即 `recallOptions.budget` 与 `recallOptions.max_tokens`。上限为 0 表示完全不发送 `max_tokens`。 |
 | 召回工具深度 / 上限 | mid / 不设 | 显式 `hindsight_recall_facts` 的策略，与自动召回彼此独立；单次调用参数仍然优先。 |
 | 共用记忆库 ID | — | 所有仓库共用一个记忆库；留空则按仓库各自建库。 |
 | 按仓库的记忆库命名 | `coding-agent::{gitProject}` | 占位符：`{gitProject} {project} {harness} {channel} {user}`。 |
@@ -145,27 +144,37 @@ dsh plugin --profile <profile> add "$PWD"
 
 **优先级。** 设置页是最高层，高于 `HINDSIGHT_*` 环境变量，也高于 `~/.hindsight/coding-agent.json`——但**从第一次保存起**才生效。第一次保存之前，页面不投影任何值：手工配置的共享文件原样生效。第一次保存之后，留空的文本字段会被*省略*而不是写成空值，所以共享文件仍然提供页面没有点名的端点、token 和记忆库 ID。
 
-**三条彼此独立的召回通道。** 记忆可以由三条路径投递，每条都有自己的深度（`off|low|mid|high`）和上限，设置其中一条不会改变另一条：
+## Autorecall: contextual automation only
 
-| 键 | 默认 | 通道 |
+The separate **Autorecall** tab controls automatic fact retrieval. The previous A/B/C channels,
+legacy modes and their settings/environment variables are removed, with **no migration**.
+Manual recall/reflect, knowledge pages, retention, compaction and bank management are unchanged.
+`autoInject` now selects only `pages`, `reflect`, or `none`; it is independent of Autorecall.
+Reflect fallback searches knowledge pages only, never raw facts.
+
+| Setting | Default | Meaning |
 |---|---|---|
-| `syncRecallDepth` / `syncRecallMaxTokens`（`HINDSIGHT_SYNC_RECALL_DEPTH`、`HINDSIGHT_SYNC_RECALL_MAX_TOKENS`） | 沿用 `recallOptions.budget` / `max_tokens` | A —— 模型第一步之前等待的检索，以及 reflect 超时后的兜底检索。 |
-| `backgroundPromptDepth` / `backgroundPromptMaxTokens` | 沿用 `backgroundRecall` | B —— 同一个用户提问，不阻塞当前步骤。 |
-| `backgroundAssistantDepth` / `backgroundAssistantMaxTokens` | 沿用 `backgroundRecall` + `backgroundRecallFromAssistant` | C —— 同一回合已提交的工具调用文本。 |
+| `contextualEnabled` | false | Master: off prevents new intake, searches and delivery. Stored state is not erased. |
+| `contextualUserText`, `contextualAssistantText`, `contextualToolTitle` | true | Independent admission to one session buffer; admission itself is not a search trigger. |
+| `contextualWindow` | 12 | Last permitted entries (1–1000), shared across turns and sources. |
+| `contextualQueryChars` | 2000 | Query code points including labels (18–100000). |
+| `contextualRenewalPercent` | 100 | Renewal threshold X (1–100%). |
+| `contextualNewEntries` | 3 | New bounded participants threshold K (1–1000). |
 
-上限为 `0` 表示完全不发送 `max_tokens`，交给服务端默认值；未设置则沿用自动召回上限。**六个键都不存在时，设置与默认拓扑与 0.3.1 保持一致**——深度和上限来自 `recallOptions`，两个后台布尔值决定 B/C，包括旧的「C 替代 B」调度。下方的共享调度规则（每个会话一个真实的进行中请求、名额已满时跳过、中止/`turn/end` 取消、A/B/C 去重）同样作用于旧模式，因此它在请求重叠时的时序与旧版并不相同。只要某个键存在，它只覆盖自己那条通道，因此新增一项设置不会悄悄关掉其余通道；第一个通道键也会让 A 与 B 并行，而不是由 B 替代 A。旧版整页设置文档不会占有这些键，`banks.<id>`/`paths` 节也可以设置它们。显式的 `off` 是一种选择，会被保留（不会当作未设置）；三条全部关闭即显式「关闭自动记忆」，而 `autoInject: "none"` 的含义保持不变。设置页会保留旧值并在有显式通道接管时标注「已被取代」。
+Each independent trigger has the accessible slider levels `off`, `low`, `mid`, `high`, all default
+`off`: `contextualTriggerNewUser`, `contextualTriggerNewAssistant`, `contextualTriggerToolTitle`,
+`contextualTriggerFirstNonempty`, `contextualTriggerWindowRenewal`, `contextualTriggerNewEntries`,
+`contextualTriggerStepEnd`, `contextualTriggerTurnEnd`. Colliding reasons make one search at the
+maximum enabled level. Sources never select a trigger budget; editing settings never searches.
+All sources off warns and cannot create an empty query.
 
-B 与 C **每个会话共用一个真实的进行中请求**（B 优先），主机范围内最多四个传输；**名额已满时到达的请求直接跳过、不排队**——即使该会话自己的请求仍在进行。名额未满时，中止请求并不等于它的连接已经结束，因此更新的请求（被改写的提问，或被中止的 C 之后的下一轮 B）会等待名额再发出，绝不会为同一会话再开第二个连接；同一持久会话 ID 关闭后重新打开也按同样规则等待。C 最多保留两个未读取结果，并合并为最新的已提交文本。结果只会在发起它的那一轮的后续自然步骤投递——不额外调用模型，也不会为了等结果而阻止结束本轮。过期的轮次/步骤/信号坐标会被拒绝，主机的步骤 signal 或 `turn/end` 事件都会取消 B。同一会话同一轮内已投递的事实会在 A/B/C 之间去重（去首尾空白、折叠空白、NFC 规范化）；整条答案都是重复时会报告 `skipped`/`duplicate`，而不是再次注入；A 会逐条过滤，因此同一轮内的改写提问会保留新事实、只去掉本轮已读过的内容，而整条都重复时也不会连同一并入的知识页前言一起丢弃。
-
-**实验性 DSH 助手文本后台召回（需显式开启）。** 在共享配置中设置
-`{"harnesses":{"dsh":{"autoInject":"recall","backgroundRecall":true,"backgroundRecallFromAssistant":true}}}`，
-或为原始后台召回同时设置 `HINDSIGHT_BACKGROUND_RECALL_FROM_ASSISTANT=true`。它替代以用户提问触发的查询，
-只使用已提交、含工具调用且以 `tool-calls` 结束的助手文本（已在 DSH `0.2.3-alpha.2` 验证事件结构），
-不使用流式片段、普通最终答案或中断消息。查询在工具运行时启动；若工具直接结束本轮，则取消未完成查询并丢弃结果。
-每个会话同时最多一个查询，只保留最新的待查文本。按顺序保留最多两个未读取的结果；满时等到有结果被取用后再查询。
-就绪结果仅在同一轮自然发生的后续步骤注入，不额外调用模型、不增加步骤、不等待最终答案，也不设每轮固定请求次数。
-沿用自动召回请求参数和超时。
-未测量质量、延迟或成本。
+Thresholds use the final bounded query participants **I**, not the whole buffer. **P** is the previous
+successful I and **S** the union of successful I in the active backend/bank namespace. Every request
+requires nonempty I and fresh participants I−S. First-nonempty requires no previous successful
+search; renewal is `100 × |P−I| / |P| >= X`; new entries requires `|I−S| >= K`. Empty successful
+results still mark participants; errors mark none. Replayed history does not itself trigger.
+Only one physical request runs per session: natural events during it coalesce and are re-evaluated
+after settlement. Results are delivered on natural host steps, without an extra inference.
 
 **两个反射预算**刻意不放在页面上——它们是对你模型线路的测量，而不是偏好。两者都在 `~/.hindsight/coding-agent.json` 里（或用 `HINDSIGHT_REFLECT_PATIENCE_MS` / `HINDSIGHT_REFLECT_TIMEOUT_MS` 覆盖）：
 

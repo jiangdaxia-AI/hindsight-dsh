@@ -165,7 +165,7 @@ describe("the first save does not move the daemon port or bank template", () => 
       serverMode: "daemon",
       apiPort: 12345,
       bankIdTemplate: "custom::{gitProject}",
-      autoInject: "recall",
+      autoInject: "pages",
     });
     const projection = toRuntimeConfig(
       documentOf({ ownedFields: JSON.stringify(["retainSessions"]), retainSessions: false })
@@ -189,7 +189,7 @@ describe("one-click setup preserves file-supplied recall settings", () => {
     const file = scratchFile("coding-agent.json", {
       serverMode: "self-hosted",
       apiUrl: "http://127.0.0.1:8888",
-      autoInject: "recall",
+      autoInject: "pages",
       autoInjectEveryTurn: true,
       injectTimeoutMs: 40000,
       retainSessions: true,
@@ -208,7 +208,7 @@ describe("one-click setup preserves file-supplied recall settings", () => {
     expect(projection).toEqual({ disabled: false, serverMode: "daemon" });
     const cfg = loadConfig({ path: file, harness: "dsh", overrides: projection });
     expect(cfg.serverMode).toBe("daemon");
-    expect(cfg.autoInject).toBe("recall");
+    expect(cfg.autoInject).toBe("pages");
     expect(cfg.autoInjectEveryTurn).toBe(true);
     expect(cfg.injectTimeoutMs).toBe(40000);
     expect(cfg.retainSessions).toBe(true);
@@ -238,7 +238,7 @@ describe("the page supplies only the settings it saved", () => {
       injectTimeoutMs: 40000,
       retainSessions: false,
       autoSeed: true,
-      autoInject: "recall",
+      autoInject: "pages",
       autoInjectEveryTurn: true,
       apiPort: 12345,
       bankIdTemplate: "custom::{gitProject}",
@@ -251,7 +251,7 @@ describe("the page supplies only the settings it saved", () => {
 
     const first = loadConfig({ path: file, harness: "dsh", overrides });
     expect(first.injectTimeoutMs).toBe(7000); // the page's reset
-    expect(first.autoInject).toBe("recall"); // the file's
+    expect(first.autoInject).toBe("pages"); // the file's
     expect(first.autoInjectEveryTurn).toBe(true);
     expect(first.retainSessions).toBe(false);
     expect(first.autoSeed).toBe(true);

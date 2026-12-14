@@ -183,7 +183,7 @@ describe("the automatic path is untouched", () => {
       },
     } as unknown as HindsightClient;
     const cfg = resolveConfig({
-      autoInject: "recall",
+      autoInject: "pages",
       recallOptions: { types: ["experience"], budget: "low", max_tokens: 2000 },
       recallToolBudget: "high",
       recallToolMaxTokens: 9000,

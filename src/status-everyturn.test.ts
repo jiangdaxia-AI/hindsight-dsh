@@ -3,7 +3,7 @@
  *
  * THE CONTRACT. README: "Repeats `pages` or raw `recall` for each user turn; `reflect` and `none`
  * ignore it". The runtime gate in vendor/coding-agents/src/core/auto-inject.ts is exactly
- * `autoInjectEveryTurn === true && (autoInject === "pages" || autoInject === "recall")`, and the
+ * `autoInjectEveryTurn === true && (autoInject === "pages" || autoInject === "pages")`, and the
  * settings page marks the row "not applicable" for a non-retrieval source.
  *
  * THE BUG. `statusPolicyOf` copied the raw flag (`everyTurn: cfg.autoInjectEveryTurn === true`), so
@@ -55,7 +55,7 @@ beforeAll(() => {
 });
 afterAll(() => server?.close());
 
-function cfgOf(autoInject: "reflect" | "pages" | "recall" | "none", flag: boolean): Config {
+function cfgOf(autoInject: "reflect" | "pages" | "pages" | "none", flag: boolean): Config {
   return resolveConfig({
     serverMode: "self-hosted",
     apiUrl: base,
@@ -87,7 +87,7 @@ describe("the every-message claim for a synthesis source", () => {
 
   // CONTROL: a retrieval source with the flag DOES run every message.
   it("keeps 'every message' for recall + flag", async () => {
-    const cfg = cfgOf("recall", true);
+    const cfg = cfgOf("pages", true);
     expect(statusPolicyOf(cfg).everyTurn).toBe(true);
     expect(formatStatus(await collectStatus(deps(cfg)))).toContain("every message");
   });

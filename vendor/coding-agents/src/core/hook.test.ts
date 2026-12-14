@@ -47,7 +47,7 @@ function step(answer: (prompt: string) => string[] | undefined) {
   seq += 1;
   const sessionId = `hook-test-${seq}`;
   const cfg = resolveConfig({
-    autoInject: "recall",
+    autoInject: "pages",
     autoInjectEveryTurn: true,
     injectTimeoutMs: 200,
     pageRefreshEveryTurns: 0, // the roster is not what this file is about
@@ -60,8 +60,10 @@ function step(answer: (prompt: string) => string[] | undefined) {
     async listPages() {
       return [];
     },
-    async searchKnowledgePages() {
-      return [];
+    async searchKnowledgePages(prompt: string) {
+      const hits = answer(prompt);
+      if (!hits) throw new Error("page retrieval failed");
+      return hits.map((name, i) => ({ id: String(i), name, snippet: "s" }));
     },
     async recallObservations(prompt: string) {
       const hits = answer(prompt);

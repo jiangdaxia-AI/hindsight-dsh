@@ -1,3 +1,4 @@
+import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
 /**
  * The settings page as a rendered tree.
  *
@@ -17,7 +18,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
 import { HindsightSection, type SectionProps } from "./HindsightSection";
-import { RECALL_TYPE_COMBOS } from "../fields";
 import type { CardState, LibrariesState } from "./controller";
 import { DEFAULT_SETTINGS } from "../fields";
 import type { EffectiveConfigPayload } from "../config-contract";
@@ -48,6 +48,9 @@ const hooks = vi.hoisted(() => {
       if (previous !== undefined) [slots, cursor] = previous;
     },
     reset() {
+      for (const componentSlots of byType.values()) {
+        for (const slot of componentSlots) (slot as { cleanup?: () => void } | undefined)?.cleanup?.();
+      }
       byType.clear();
       stack.length = 0;
       slots = [];
@@ -64,9 +67,18 @@ const hooks = vi.hoisted(() => {
         },
       ];
     },
-    useEffect(effect: () => void | (() => void)) {
-      cursor++;
-      effect();
+    useRef(initial: unknown) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = { current: initial };
+      return slots[index];
+    },
+    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
+      const index = cursor++;
+      const previous = slots[index] as { deps?: readonly unknown[]; cleanup?: () => void } | undefined;
+      if (deps && previous?.deps && deps.length === previous.deps.length && deps.every((v, i) => Object.is(v, previous.deps?.[i]))) return;
+      previous?.cleanup?.();
+      const cleanup = effect();
+      slots[index] = { deps, cleanup: typeof cleanup === "function" ? cleanup : undefined };
     },
   };
 });
@@ -76,6 +88,7 @@ vi.mock("react", async (importOriginal) => {
   return {
     ...actual,
     useState: hooks.useState,
+    useRef: hooks.useRef,
     useEffect: hooks.useEffect,
     useLayoutEffect: hooks.useEffect,
   };
@@ -147,6 +160,7 @@ const ROW = {
 function cardState(libraries: Partial<LibrariesState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
+    ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     available: true,
     writable: true,
     dirty: false,
@@ -157,17 +171,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     serverModeInForce: "daemon",
     autoInject: "reflect",
     autoInjectEveryTurn: false,
-    backgroundRecall: false,
     injectTimeoutMs: field(),
-    autoRecallTypes: "observation",
-    autoRecallBudget: "low",
-    autoRecallMaxTokens: field(),
-    syncRecallDepth: "low",
-    syncRecallMaxTokens: field(),
-    backgroundPromptDepth: "off",
-    backgroundPromptMaxTokens: field(),
-    backgroundAssistantDepth: "off",
-    backgroundAssistantMaxTokens: field(),
     recallToolBudget: "mid",
     recallToolMaxTokens: field(),
     effective: undefined,
@@ -226,7 +230,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
 }
 
 /** Render the section with one state, returning the markup, the tree and the injected spies. */
-function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "overview" | "memory" | "connection" | "diagnostics" = "overview") {
+function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "overview" | "memory" | "autorecall" | "connection" | "diagnostics" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
@@ -258,7 +262,7 @@ function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "ov
     (nav?.props.onClick as () => void)();
     rendered = draw();
   }
-  return { props, ...rendered };
+  return { props, redraw: draw, ...rendered };
 }
 
 /** The props handed to the one `RiskConfirmation` the page mounts. */
@@ -452,28 +456,16 @@ describe("the settings page, rendered", () => {
   // state, and the in-force line states where the value comes from.
   it("a reset field shows no inherited placeholder, and the in-force line carries the inherited value", () => {
     const effective: EffectiveConfigPayload = {
-      ok: true,
+      ...AUTORECALL_DEFAULTS,
+  ok: true,
       source: "file",
       serverMode: "self-hosted",
       enabled: true,
       apiUrl: "http://127.0.0.1:8888",
       bankId: "hermes-personal",
       bankIdTemplate: "coding-agent::{gitProject}",
-      autoInject: "recall",
+      autoInject: "pages",
       autoInjectEveryTurn: true,
-      backgroundRecall: false,
-      autoRecallTypes: "observation",
-      autoRecallBudget: "low",
-      autoRecallMaxTokens: 2000,
-  recallChannelsConfigured: false,
-  syncRecallDepth: "low",
-  syncRecallMaxTokens: 2000,
-  backgroundPromptDepth: "off",
-  backgroundPromptMaxTokens: 2000,
-  backgroundAssistantDepth: "off",
-  backgroundAssistantMaxTokens: 2000,
-  supersededRecallKeys: [],
-      recallOptions: {},
       recallToolBudget: "mid",
       recallToolMaxTokens: 0,
       injectTimeoutMs: 40000,
@@ -514,190 +506,112 @@ describe("the settings page, rendered", () => {
     expect(page(empty).html).toContain("libraries");
   });
 });
-/**
- * The recall controls, as the page actually builds them.
- *
- * The state machine is pinned in `controller.test.ts`; this file answers the other half of the
- * question: are the controls the user asked for (memory types, depth, cap — automatic AND explicit)
- * actually ON the page, wired to the staging verb, and fed by the values in force?
- */
-describe("recall controls, rendered", () => {
-  it("draws the automatic selection controls and the explicit tool card", () => {
-    const { html } = page(cardState(), {}, "memory");
-    expect(html).toContain("autoRecallTypes");
-    expect(html).toContain("autoRecallBudget");
-    expect(html).toContain("autoRecallMaxTokens");
-    expect(html).toContain("explicitRecall");
-    expect(html).toContain("recallToolBudget");
-    expect(html).toContain("recallToolMaxTokens");
+describe("Autorecall tab and preserved manual policy", () => {
+  it("keeps manual recall controls in Memory without obsolete automatic fields", () => {
+    const { html } = page(cardState(), {}, "memory"); expect(html).toContain("recallToolBudget"); expect(html).toContain("recallToolMaxTokens"); expect(html).not.toContain("syncRecallDepth"); expect(html).not.toContain("autoRecallTypes");
   });
-
-  it("offers every non-empty class combination, 'all' included", () => {
-    const state = cardState();
-    state.autoRecallTypes = "world+experience";
-    const { seen } = page(state, {}, "memory");
-    const select = seen.find((element) => element.props?.id === "hindsight-auto-recall-types");
-    // The control shows what is in force, not the schema default.
-    expect(select?.props.value).toBe("world+experience");
-    // Every combination is offered, and `all` is one of them: narrowing a bank that asked for every
-    // class must be a visible choice, not a silent consequence of opening the page.
-    const offered = seen
-      .filter((element) => element.type === "option")
-      .map((element) => String(element.props?.value ?? ""))
-      .filter((value) => (RECALL_TYPE_COMBOS as readonly string[]).includes(value));
-    expect(offered).toEqual([...RECALL_TYPE_COMBOS]);
-  });
-
-  it("stages a types or depth pick through the same verb as every other select", () => {
-    const { seen, props } = page(cardState(), {}, "memory");
-    // A `<select>` handler receives the DOM event, exactly what the browser delivers.
-    const choose = (id: string, value: string) => {
-      const select = seen.find((element) => element.props?.id === id);
-      (select?.props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
-    };
-    choose("hindsight-auto-recall-types", "all");
-    expect(props.stage).toHaveBeenCalledWith("autoRecallTypes", "all");
-    choose("hindsight-auto-recall-budget", "high");
-    expect(props.stage).toHaveBeenCalledWith("autoRecallBudget", "high");
-    choose("hindsight-recall-tool-budget", "low");
-    expect(props.stage).toHaveBeenCalledWith("recallToolBudget", "low");
-  });
-
-  it("shows the values the host resolved, including an 'all classes' policy", () => {
-    const state = cardState();
-    state.effective = {
-      ok: true,
-      source: "file",
-      serverMode: "self-hosted",
-      enabled: true,
-      apiUrl: "http://127.0.0.1:8888",
-      bankId: "demo",
-      bankIdTemplate: "",
-      autoInject: "recall",
-      autoInjectEveryTurn: false,
-      backgroundRecall: false,
-      injectTimeoutMs: 7000,
-      autoRecallTypes: "all",
-      autoRecallBudget: "mid",
-      autoRecallMaxTokens: 4096,
-      recallChannelsConfigured: false,
-      syncRecallDepth: "mid",
-      syncRecallMaxTokens: 4096,
-      backgroundPromptDepth: "off",
-      backgroundPromptMaxTokens: 4096,
-      backgroundAssistantDepth: "off",
-      backgroundAssistantMaxTokens: 4096,
-      supersededRecallKeys: [],
-      recallOptions: { types: null, budget: "mid", max_tokens: 4096 },
-      recallToolBudget: "high",
-      recallToolMaxTokens: 9000,
-      retainSessions: true,
-      compactionAware: true,
-      autoSeed: true,
-      optInOnly: false,
-      codeFactEnabled: false,
-      rehydrateMode: "handle",
-      logLevel: "info",
-      apiPort: 9077,
-    };
-    const { html } = page(state, {}, "memory");
-    expect(html).toContain("recallTypes.all");
-    expect(html).toContain("recallBudget.mid");
-    expect(html).toContain("recallBudget.high");
-    expect(html).toContain("4096");
-    expect(html).toContain("9000");
-  });
-});
-
-/**
- * The three channel selectors and their caps.
- *
- * The page's job here is narrower than the runtime's: offer all four depths for each channel,
- * stage exactly the field that moved, and explain when a channel will not run. The effective grid
- * also has to say when a legacy control has been superseded instead of quietly showing two values
- * that disagree.
- */
-describe("the three recall channels", () => {
-  const channels = () => {
-    const state = cardState();
-    state.autoInject = "recall";
-    state.syncRecallDepth = "high";
-    state.backgroundPromptDepth = "mid";
-    state.backgroundAssistantDepth = "off";
-    state.effective = {
-      ...(state.effective ?? ({} as never)),
-      ok: true,
-      source: "file",
-      autoInject: "recall",
-      recallChannelsConfigured: true,
-      syncRecallDepth: "high",
-      syncRecallMaxTokens: 4096,
-      backgroundPromptDepth: "mid",
-      backgroundPromptMaxTokens: 1024,
-      backgroundAssistantDepth: "off",
-      backgroundAssistantMaxTokens: 2000,
-      supersededRecallKeys: ["autoRecallBudget", "autoRecallMaxTokens", "backgroundRecall"],
-    } as CardState["effective"];
-    return state;
-  };
-
-  it("offers all four depths for each channel and shows the value in force", () => {
-    const { seen } = page(channels(), {}, "memory");
-    for (const [id, value] of [
-      ["hindsight-sync-recall-depth", "high"],
-      ["hindsight-background-prompt-depth", "mid"],
-      ["hindsight-background-assistant-depth", "off"],
-    ] as const) {
-      const select = seen.find((element) => element.props?.id === id);
-      expect(select?.props.value).toBe(value);
-      const selectIndex = seen.indexOf(select!);
-      const options = seen
-        .slice(selectIndex)
-        .filter((element) => element.type === "option")
-        .slice(0, 4)
-        .map((element) => String(element.props?.value ?? ""));
-      expect(options).toEqual(["off", "low", "mid", "high"]);
+  it("renders eight named radio groups with four levels and per-field provenance", () => {
+    const { seen } = page(cardState(), {}, "autorecall");
+    const groups = seen.filter(e => e.props.role === "radiogroup");
+    const radios = seen.filter(e => e.type === "input" && e.props.type === "radio");
+    expect(groups).toHaveLength(8);
+    expect(radios).toHaveLength(32);
+    for (const group of groups) {
+      expect(seen.some(e => e.props.id === group.props["aria-labelledby"])).toBe(true);
+      const options = radios.filter(e => e.props.name === group.props["aria-labelledby"]);
+      expect(options.map(e => e.props.value)).toEqual(["off", "low", "mid", "high"]);
+      expect(options.filter(e => e.props.checked).map(e => e.props.value)).toEqual(["off"]);
+      expect(seen.some(e => e.props["data-field-note"] && String(group.props["aria-describedby"]).includes(String(e.props.id)))).toBe(true);
     }
   });
-
-  it("stages each channel and cap through its own field", () => {
-    const { seen, props } = page(channels(), {}, "memory");
-    const choose = (id: string, value: string) => {
-      const select = seen.find((element) => element.props?.id === id);
-      (select?.props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
+  it("stages and resets one trigger without coupling sources or saving", () => {
+    const { seen, props } = page(cardState(), {}, "autorecall");
+    const high = seen.find(e => e.props.name === "hindsight-contextualTriggerNewUser-label" && e.props.value === "high")!;
+    (high.props.onChange as () => void)();
+    const reset = seen.find(e => e.props["aria-label"] === "resetToFactory: contextualTriggerNewUser")!;
+    (reset.props.onClick as () => void)();
+    expect(props.stage).toHaveBeenCalledExactlyOnceWith("contextualTriggerNewUser", "high");
+    expect(props.resetStagedField).toHaveBeenCalledExactlyOnceWith("contextualTriggerNewUser");
+    expect(props.save).not.toHaveBeenCalled();
+  });
+  it("keeps demo controls out of the form transaction even with the draft master off", () => {
+    const state = cardState();
+    state.contextualQueryChars = { ...state.contextualQueryChars!, text: "18" };
+    const rendered = page(state, { t: (key, params) => key === "demo.sample.0" ? "🪐 Fictional station" : t(key, params) }, "autorecall");
+    expect(rendered.html).toContain("demo.masterOff");
+    const press = (seen: Seen[], label: string) => {
+      const control = button(seen, label)!;
+      expect(control.type).toBe("button");
+      expect(control.disabled).not.toBe(true);
+      (control.onClick as () => void)();
     };
-    choose("hindsight-sync-recall-depth", "mid");
-    expect(props.stage).toHaveBeenCalledWith("syncRecallDepth", "mid");
-    choose("hindsight-background-prompt-depth", "high");
-    expect(props.stage).toHaveBeenCalledWith("backgroundPromptDepth", "high");
-    choose("hindsight-background-assistant-depth", "low");
-    expect(props.stage).toHaveBeenCalledWith("backgroundAssistantDepth", "low");
-    // The caps are value fields, so their hint is what the page renders for them.
-    expect(seen.some((element) => element.props?.["data-field"] === "syncRecallMaxTokens")).toBe(true);
-    expect(seen.some((element) => element.props?.["data-field"] === "backgroundPromptMaxTokens")).toBe(true);
-    expect(seen.some((element) => element.props?.["data-field"] === "backgroundAssistantMaxTokens")).toBe(true);
+    expect(button(rendered.seen, "demo.step")?.disabled).toBe(true);
+    press(rendered.seen, "demo.enableOnly");
+    press(rendered.redraw().seen, "demo.step");
+    expect(rendered.redraw().html).toContain("[user_text] 🪐");
+    press(rendered.redraw().seen, "demo.reset");
+    expect(rendered.redraw().html).not.toContain("[user_text] 🪐");
+    expect(state.contextualEnabled).toBe(false);
+    for (const fn of [rendered.props.stage, rendered.props.edit, rendered.props.resetField, rendered.props.resetStagedField, rendered.props.save, rendered.props.discard, rendered.props.checkEndpoint]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
   });
-
-  it("says a channel will not run when automatic memory has no source", () => {
-    const state = channels();
-    state.autoInject = "none";
-    const { seen } = page(state, {}, "memory");
-    const hints = seen
-      .filter((element) => element.type === "p")
-      .map((element) => element.props?.children)
-      .filter((value): value is string => typeof value === "string");
-    expect(hints.filter((hint) => hint === "channelsNotApplicable").length).toBe(3);
+  it("honors the clock, visibility, motion and unmount boundaries", () => {
+    vi.useFakeTimers();
+    const browserDocument = Object.assign(new EventTarget(), { hidden: false });
+    const motion = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("document", browserDocument);
+    vi.stubGlobal("window", { matchMedia: () => motion });
+    try {
+      const state = { ...cardState(), contextualEnabled: true };
+      const rendered = page(state, {}, "autorecall");
+      const press = (label: string) => {
+        const control = button(rendered.redraw().seen, label)!;
+        expect(control.disabled).not.toBe(true);
+        (control.onClick as () => void)();
+        rendered.redraw();
+      };
+      const entries = () => rendered.redraw().seen.filter(e => e.props["data-demo-member"]);
+      press("demo.play");
+      vi.advanceTimersByTime(1599);
+      expect(entries()).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(entries()).toHaveLength(1);
+      browserDocument.hidden = true;
+      browserDocument.dispatchEvent(new Event("visibilitychange"));
+      rendered.redraw();
+      vi.advanceTimersByTime(6000);
+      expect(entries()).toHaveLength(1);
+      browserDocument.hidden = false;
+      browserDocument.dispatchEvent(new Event("visibilitychange"));
+      rendered.redraw();
+      vi.advanceTimersByTime(1600);
+      expect(entries()).toHaveLength(2);
+      press("demo.step");
+      vi.advanceTimersByTime(1600);
+      expect(entries()).toHaveLength(3);
+      press("demo.play");
+      motion.matches = true;
+      motion.dispatchEvent(new Event("change"));
+      rendered.redraw();
+      vi.advanceTimersByTime(1600);
+      expect(entries()).toHaveLength(3);
+      expect(button(rendered.redraw().seen, "demo.play")?.disabled).toBe(true);
+      press("demo.step");
+      expect(entries()).toHaveLength(4);
+      motion.matches = false;
+      motion.dispatchEvent(new Event("change"));
+      press("demo.play");
+      hooks.reset();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      hooks.reset();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
-
-  it("marks a superseded legacy value instead of showing it as deciding", () => {
-    const { seen } = page(channels(), {}, "memory");
-    // The legacy hint explains it in place, so a user editing the old control is not misled.
-    const hints = seen
-      .filter((element) => element.type === "p")
-      .map((element) => element.props?.children)
-      .filter((value): value is string => typeof value === "string");
-    expect(hints).toContain("backgroundRecallSuperseded");
-    expect(hints).toContain("autoRecallBudgetSuperseded");
-    expect(page(channels(), {}, "diagnostics").html).toContain("superseded");
+  it("warns when all sources are off without disabling independent triggers", () => {
+    const state = { ...cardState(), contextualUserText: false, contextualAssistantText: false, contextualToolTitle: false };
+    const { html, seen } = page(state, {}, "autorecall"); expect(html).toContain('role="status"'); expect(seen.filter(e => e.type === "input" && e.props.type === "radio" && !e.props.disabled)).toHaveLength(32);
   });
 });

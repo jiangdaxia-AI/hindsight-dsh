@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextualJournal, factKey } from "./contextual-journal";
 import { log } from "./log";
 import { ContextualRecall, type ContextualConfig, type ContextualTransport } from "./contextual-recall";
-const config: ContextualConfig = { windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 };
+const config: ContextualConfig = { enabled: true, triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "low", windowRenewal: "low", newEntries: "off", stepEnd: "off", turnEnd: "off" }, renewalPercent: 100, newEntries: 3, windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 };
 async function setup(transport: ContextualTransport, c = config) {
   const records: unknown[] = [];
   const j = await ContextualJournal.open({ async load() { return records; }, async append(_i, r) { records.push(structuredClone(r)); }, async close() {} }, 100000);
@@ -34,16 +34,13 @@ describe("session contextual scheduler", () => {
     resolve([]); await engine.settle(); expect(transport).toHaveBeenCalledTimes(2);
     expect(requests[1]!.namespace.bankId).toBe("new"); expect(j.state.P).toEqual(["d"]);
   });
-  it("A09-A11: failure keeps P, extinguishes dirty, next addition only retries", async () => {
+  it("failure keeps P and re-evaluates one queued natural event without timer retries", async () => {
     let reject!: (e: Error) => void;
-    const transport = vi.fn(() => new Promise<[]>( (_r, bad) => { reject = bad; }));
+    const transport = vi.fn(() => transport.mock.calls.length === 1 ? new Promise<[]>( (_r, bad) => { reject = bad; }) : Promise.resolve([]));
     const { engine, j } = await setup(transport);
-    await engine.add(entry("a")); await tick(); await engine.add(entry("b"));
-    reject(Error("failed")); await engine.settle();
-    expect(j.state.P).toEqual([]); expect(transport).toHaveBeenCalledTimes(1);
-    await tick(); expect(transport).toHaveBeenCalledTimes(1);
-    await engine.add(entry("c")); await tick(); expect(transport).toHaveBeenCalledTimes(2);
-    reject(Error("again")); await engine.settle();
+    await engine.add(entry("a")); await tick(); await engine.add(entry("b")); reject(Error("failed")); await engine.settle();
+    expect(transport).toHaveBeenCalledTimes(2); expect(j.state.P).toEqual(["a", "b"]);
+    await tick(); await engine.settle(); expect(transport).toHaveBeenCalledTimes(2);
   });
   it("A16-A18: only allowed types consume W; no wake/timer triggers, single budget", async () => {
     const transport = vi.fn<ContextualTransport>(async () => []);

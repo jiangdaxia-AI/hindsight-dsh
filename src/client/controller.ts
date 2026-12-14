@@ -1,3 +1,4 @@
+import { AUTORECALL_KEYS, AUTORECALL_SWITCHES, AUTORECALL_NUMBERS, AUTORECALL_TRIGGERS, AUTORECALL_DEFAULTS, type AutorecallSettings } from "../autorecall-fields";
 /**
  * The settings page's state machine, with no React in it.
  *
@@ -20,7 +21,6 @@ import {
   type SnapshotStore,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
-  DEFAULT_AUTO_RECALL,
   DEFAULT_SETTINGS,
   FIELD_LIMITS,
   MAX_RECALL_TOOL_TOKENS,
@@ -31,9 +31,6 @@ import {
   isRuntimeKey,
   llmChoiceKey,
   parseLlmChoice,
-  recallOptionsBaseOf,
-  recallTypesExpressible,
-  RECALL_CHANNEL_FIELDS,
   serializeOwnedFields,
 } from "../fields";
 import {
@@ -106,31 +103,20 @@ export interface CardContext {
 }
 
 /** Everything the section component renders, in one snapshot. */
-export interface CardState extends FormShell {
+export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinRerankerScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
+  contextualMinRerankerScore: FieldState;
+  contextualRenewalPercent: FieldState; contextualNewEntries: FieldState;
   serverMode: string;
   /** Mode in force, excluding the Connection draft. */
   serverModeInForce: string;
   autoInject: string;
   autoInjectEveryTurn: boolean;
-  /** Raw recall asked without holding the first step; delivered on a later step of the same turn. */
-  backgroundRecall: boolean;
   /** How long one step may wait for retrieval; the field is empty until the page writes one. */
   injectTimeoutMs: FieldState;
-  /** Automatic recall: fact classes, depth and fact-text cap (the `recallOptions` the page renders). */
-  autoRecallTypes: string;
-  autoRecallBudget: string;
-  autoRecallMaxTokens: FieldState;
   /** Explicit `hindsight_recall_facts` policy — independent of the automatic knobs above. */
   recallToolBudget: string;
   recallToolMaxTokens: FieldState;
-  /** The three independent automatic channels: their depths and their own caps. */
-  syncRecallDepth: string;
   contextualWindow?: FieldState; contextualQueryChars?: FieldState;
-  syncRecallMaxTokens: FieldState;
-  backgroundPromptDepth: string;
-  backgroundPromptMaxTokens: FieldState;
-  backgroundAssistantDepth: string;
-  backgroundAssistantMaxTokens: FieldState;
   /**
    * The configuration memory is ACTUALLY using, read from the host's resolved config.
    *
@@ -148,7 +134,7 @@ export interface CardState extends FormShell {
   factoryDefaults: Readonly<Record<string, unknown>>;
   /** Form fields this page has explicitly reset to their factory default and not saved/discarded. */
   factoryResets: string[];
-  recallMode?: string; contextualBudget?: string; contextualSources?: string;
+
   rehydrateMode: string;
   logLevel: string;
   enabled: boolean;
@@ -263,21 +249,15 @@ export interface PendingSwitch {
 
 /** Booleans and enums, whose values are plain scalars this page stages itself. */
 const STAGED_FIELDS = [
-  "recallMode", "contextualBudget", "contextualSources",
+  ...AUTORECALL_SWITCHES, ...Object.keys(AUTORECALL_TRIGGERS) as (keyof typeof AUTORECALL_TRIGGERS)[],
   "serverMode",
   "autoInject",
-  "autoRecallTypes",
-  "autoRecallBudget",
   "recallToolBudget",
-  "syncRecallDepth",
-  "backgroundPromptDepth",
-  "backgroundAssistantDepth",
   "rehydrateMode",
   "logLevel",
   "llmChoice",
   "enabled",
   "autoInjectEveryTurn",
-  "backgroundRecall",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",
@@ -285,29 +265,16 @@ const STAGED_FIELDS = [
   "optInOnly",
 ] as const;
 
-/**
- * The three automatic-recall keys, claimed as one unit.
- *
- * `recallOptions` is a single object on the wire, so a save that supplied only one of them would
- * REPLACE the other two with nothing. They are therefore written together, each at the value
- * already in force, so the claim changes nothing until the user edits one.
- */
-const RECALL_AUTO_FIELDS = ["autoRecallTypes", "autoRecallBudget", "autoRecallMaxTokens"] as const;
-
 /** Fields the host form model owns, in the order the page shows them. */
 const FORM_FIELDS = [
-  "contextualWindow", "contextualQueryChars",
+  ...AUTORECALL_NUMBERS,
   "apiUrl",
   "apiPort",
   "uvDir",
   "bankId",
   "bankIdTemplate",
   "injectTimeoutMs",
-  "autoRecallMaxTokens",
   "recallToolMaxTokens",
-  "syncRecallMaxTokens",
-  "backgroundPromptMaxTokens",
-  "backgroundAssistantMaxTokens",
 ] as const;
 
 /**
@@ -441,17 +408,13 @@ export class HindsightCardController {
       scope,
       [
         settingsTextField("apiUrl"),
-        settingsNumberField("contextualWindow"), settingsNumberField("contextualQueryChars"),
+        ...AUTORECALL_NUMBERS.map(key => settingsNumberField(key)),
         settingsNumberField("apiPort"),
         settingsTextField("uvDir"),
         settingsTextField("bankId"),
         settingsTextField("bankIdTemplate"),
         settingsNumberField("injectTimeoutMs"),
-        settingsNumberField("autoRecallMaxTokens"),
         settingsNumberField("recallToolMaxTokens"),
-        settingsNumberField("syncRecallMaxTokens"),
-        settingsNumberField("backgroundPromptMaxTokens"),
-        settingsNumberField("backgroundAssistantMaxTokens"),
       ],
       // The token is never read back to a browser, so it is written through its own callback rather
       // than riding the section write. A blank draft plans no write at all (see the form model's
@@ -1113,24 +1076,30 @@ export class HindsightCardController {
     // test never fired. What counts is a URL the user typed now, one this page already saved, or a
     // host that says some layer names one (`apiUrlExplicit`).
     const mode = String(this.effective("serverMode") ?? "");
-    const typedUrl = this.form.field("apiUrl").text.trim();
+    const plan = this.planOps();
+    const urlOp = plan.ops.find(op => op.path[0] === "apiUrl");
+    const typedUrl = urlOp?.op === "set" ? String(urlOp.value ?? "").trim() : "";
     const pageUrl = String(this.scope.getSnapshot().value?.apiUrl ?? "").trim();
-    const clearsPageUrl = typedUrl === "" && this.pageOwns("apiUrl");
+    const clearsPageUrl = urlOp !== undefined && (urlOp.op === "unset" || typedUrl === "");
+    const fallbackUrl = clearsPageUrl ? this.effectiveConfig?.targetFallback?.apiUrl?.trim() : "";
     const namesAnEndpoint =
-      typedUrl !== "" ||
+      typedUrl !== "" || !!fallbackUrl ||
       (!clearsPageUrl && (pageUrl !== "" || this.effectiveConfig?.apiUrlExplicit === true));
     // A host that ANSWERED the question blocks the save on the answer. An older host half does not
     // carry `apiUrlExplicit`, and there the only evidence left is an empty resolved URL — the
     // previous, weaker test. A page must not refuse a save on a guess either way.
     const canJudgeEndpoint = typeof this.effectiveConfig?.apiUrlExplicit === "boolean";
     const noEndpointAtAll = String(this.effectiveConfig?.apiUrl ?? "").trim() === "";
-    if (mode === "self-hosted" && !namesAnEndpoint && (canJudgeEndpoint || noEndpointAtAll)) {
+    // Validate the connection this mutation CHANGES, not a pre-existing connection on an
+    // unrelated tab. Saving recall controls cannot introduce Cloud fallback when it writes no
+    // endpoint or mode operation; refusing that save would force an unrelated connection edit.
+    const changesConnection = plan.ops.some(op => op.path[0] === "serverMode" || op.path[0] === "apiUrl");
+    if (changesConnection && mode === "self-hosted" && !namesAnEndpoint && (canJudgeEndpoint || noEndpointAtAll)) {
       this.saveBlocked = "endpoint";
       this.publish();
       return;
     }
 
-    const plan = this.planOps();
     const move = this.moveNeedingConfirmation(plan.ops);
     if (move !== undefined) {
       this.pending = move;
@@ -1203,63 +1172,6 @@ export class HindsightCardController {
     }
   }
 
-  /**
-   * The recall keys one write has to carry, when this save touches automatic recall.
-   *
-   * WHY A GROUP. `recallOptions` is ONE object on the wire, so projecting it sends every key: a
-   * save that named only `autoRecallBudget` would drop the file's `types` and `max_tokens` rather
-   * than leave them alone. The mitigation is to claim the three rendered keys TOGETHER, each with
-   * the value already in force (`effective()`), so claiming them changes nothing by itself — only
-   * the key the user actually edited differs. `recallOptionsBase` carries the keys this page does
-   * not render (`include`, a parameter a newer server added) so the object survives a save intact.
-   *
-   * A document written before these fields existed carries their SCHEMA DEFAULTS, which is why
-   * this never runs on a save that does not touch recall: that older page's first unrelated save
-   * still leaves a hand-configured `recallOptions` entirely alone (G-10).
-   *
-   * @param ops - the value ops already planned for this save.
-   * @returns the additional ops; empty when this save does not touch automatic recall.
-   */
-  private recallClaimOps(ops: readonly SettingsOp[]): SettingsOp[] {
-    const touched = (field: string): boolean => ops.some((op) => op.path[0] === field);
-    if (!RECALL_AUTO_FIELDS.some(touched)) return [];
-    // Claiming writes the group "with the value already in force". Without a successful effective
-    // read there IS no value in force: `inForce()` would fall back to the settings document and its
-    // schema defaults (observation / low / 2000) and write them over a file this page never saw, so
-    // one edit narrowed `types` and reset the cap. The user's own edit still travels; the untouched
-    // siblings wait until the read succeeds (the page shows the unreadable state and its Retry).
-    if (this.effectiveConfig === undefined) return [];
-    // An older build already owns these through its own marker; naming them again would be
-    // redundant, and would change what a legacy document means.
-    if (this.scope.getSnapshot().value?.recallPolicyOwned === true) return [];
-    // A `types` this page's closed combo list cannot spell is NOT claimed. Claiming it wrote the
-    // list's approximation over the file — `["observation","world","procedure"]` was saved back as
-    // two classes, and `["procedure"]` as `["observation"]`, a class the file never asked for. The
-    // original array therefore rides `recallOptionsBase`, and only a user who picks a combo in this
-    // save makes the control authoritative again (that save names the field itself).
-    const rawTypes = this.effectiveConfig?.recallOptions?.types;
-    const typesOpaque = rawTypes !== undefined && !recallTypesExpressible(rawTypes);
-    const extra: SettingsOp[] = [];
-    for (const field of RECALL_AUTO_FIELDS) {
-      if (touched(field) || (field === "autoRecallMaxTokens" && this.draftEdits.get(field)?.trim() === "")) continue;
-      if (this.effectiveConfig.missing?.includes(field)) continue;
-      if (field === "autoRecallTypes" && typesOpaque) continue;
-      const inForce = this.effective(field);
-      if (inForce === undefined) continue;
-      extra.push({ op: "set", path: [field], value: inForce });
-    }
-    // Keys this page does not render, carried verbatim so the object survives the write.
-    extra.push({
-      op: "set",
-      path: ["recallOptionsBase"],
-      value: recallOptionsBaseOf(this.effectiveConfig?.recallOptions, {
-        claimTypes: touched("autoRecallTypes"),
-        claimBudget: touched("autoRecallBudget"),
-      }),
-    });
-    return extra;
-  }
-
   /** The complete op list for one Save, in the order the page reads it. */
   private planOps(): { ops: SettingsOp[]; added: string[] } {
     const user: SettingsOp[] = [];
@@ -1272,7 +1184,6 @@ export class HindsightCardController {
       user.push({ op: "set", path: [field], value });
     }
     user.push(...this.formFieldOps());
-    user.push(...this.recallClaimOps(user));
     // The token rides the same mutation as everything else, so one Save is one write. A blank secret
     // field plans nothing: blank has always meant "leave the stored token alone", and deletion is
     // its own explicit action (`removeToken`).
@@ -1320,8 +1231,7 @@ export class HindsightCardController {
       if (typeof key !== "string" || !isRuntimeKey(key)) continue;
       // A legacy whole-page document keeps deciding every key it predates; the later automatic
       // recall group and channel keys need explicit ownership. Unrelated saves leave them alone.
-      if (adopted && !(RECALL_CHANNEL_FIELDS as readonly string[]).includes(key) &&
-        !(RECALL_AUTO_FIELDS as readonly string[]).includes(key)) continue;
+      if (adopted && !(AUTORECALL_KEYS as readonly string[]).includes(key)) continue;
       if (op.op === "set") next.add(key);
       else next.delete(key);
     }
@@ -1334,15 +1244,17 @@ export class HindsightCardController {
    * The form fields as ops, computed here instead of by `form.save()`.
    *
    * The host form model stages text and would write it in a SECOND mutation; this page needs the
-   * same decision inside its one write. A field whose text is unchanged plans nothing, so the
-   * "dirty" flag and the plan can never disagree. Numbers are parsed the same way the form's own
+   * same decision inside its one write. Only explicit edits (including resets and restored drafts)
+   * are write intent: an untouched field's displayed text is not a request to clear its saved value.
+   * A field whose text is unchanged plans nothing. Numbers are parsed the same way the form's own
    * `settingsNumberField` parses them.
    */
   private formFieldOps(): SettingsOp[] {
     const ops: SettingsOp[] = [];
     const value = this.scope.getSnapshot().value ?? {};
     for (const field of FORM_FIELDS) {
-      const text = this.form.field(field).text.trim();
+      if (!this.draftEdits.has(field)) continue;
+      const text = this.draftEdits.get(field)!.trim();
       const current = value[field];
       if (isNumericField(field)) {
         if (text === "") {
@@ -1351,7 +1263,11 @@ export class HindsightCardController {
         }
         const parsed = Number(text);
         if (!Number.isFinite(parsed)) continue; // out of bounds; `save` refused before this ran
-        if (parsed !== current) ops.push({ op: "set", path: [field], value: parsed });
+        // An explicitly edited score must claim its value even when it equals the schema's
+        // default: an unowned zero can otherwise leave a nonzero shared-file floor in force.
+        if (parsed !== current || (field === "contextualMinRerankerScore" && !this.pageOwns(field))) {
+          ops.push({ op: "set", path: [field], value: parsed });
+        }
         continue;
       }
       if (text === "") {
@@ -1372,8 +1288,11 @@ export class HindsightCardController {
       if (!isNumericField(field)) continue;
       const limit = field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
         : field === "apiPort" ? FIELD_LIMITS.apiPort
-          : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
-          : field === "contextualQueryChars" ? { min: 1, max: 100000, integer: true }
+          : field === "contextualMinRerankerScore" ? { min: 0, max: 1, integer: false }
+           : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
+          : field === "contextualNewEntries" ? { min: 1, max: 1000, integer: true }
+           : field === "contextualRenewalPercent" ? { min: 1, max: 100, integer: false }
+           : field === "contextualQueryChars" ? { min: 18, max: 100000, integer: true }
           : { min: 0, max: MAX_RECALL_TOOL_TOKENS, integer: true };
       const value = Number(text);
       if (!Number.isFinite(value) || (limit.integer && !Number.isInteger(value)) ||
@@ -1608,8 +1527,8 @@ export class HindsightCardController {
    */
   private pageOwns(field: string): boolean {
     const value = this.scope.getSnapshot().value;
-    if ((RECALL_CHANNEL_FIELDS as readonly string[]).includes(field)) {
-      return parseOwnedFields(value?.ownedFields).has(field as (typeof RECALL_CHANNEL_FIELDS)[number]);
+    if ((AUTORECALL_KEYS as readonly string[]).includes(field)) {
+      return parseOwnedFields(value?.ownedFields).has(field as (typeof AUTORECALL_KEYS)[number]);
     }
     return value?.adopted === true || (isRuntimeKey(field) && parseOwnedFields(value?.ownedFields).has(field));
   }
@@ -1665,28 +1584,17 @@ export class HindsightCardController {
       serverModeInForce: String(this.inForce("serverMode") ?? DEFAULT_SETTINGS.serverMode),
       autoInject: String(this.effective("autoInject") ?? DEFAULT_SETTINGS.autoInject),
       autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
-      backgroundRecall: this.effective("backgroundRecall") === true,
       injectTimeoutMs: this.form.field("injectTimeoutMs"),
-      autoRecallTypes: String(this.effective("autoRecallTypes") ?? DEFAULT_AUTO_RECALL.types),
-      autoRecallBudget: String(this.effective("autoRecallBudget") ?? DEFAULT_AUTO_RECALL.budget),
-      autoRecallMaxTokens: this.form.field("autoRecallMaxTokens"),
       recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
       recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
-      syncRecallDepth: String(this.effective("syncRecallDepth") ?? DEFAULT_SETTINGS.syncRecallDepth),
+      contextualMinRerankerScore: this.form.field("contextualMinRerankerScore"),
       contextualWindow: this.form.field("contextualWindow"), contextualQueryChars: this.form.field("contextualQueryChars"),
-      syncRecallMaxTokens: this.form.field("syncRecallMaxTokens"),
-      backgroundPromptDepth: String(this.effective("backgroundPromptDepth") ?? DEFAULT_SETTINGS.backgroundPromptDepth),
-      backgroundPromptMaxTokens: this.form.field("backgroundPromptMaxTokens"),
-      backgroundAssistantDepth: String(
-        this.effective("backgroundAssistantDepth") ?? DEFAULT_SETTINGS.backgroundAssistantDepth
-      ),
-      backgroundAssistantMaxTokens: this.form.field("backgroundAssistantMaxTokens"),
       effective: this.effectiveConfig,
       factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,
       factoryResets: [...this.factoryResets],
-      recallMode: String(this.effective("recallMode") ?? "legacy"),
-      contextualBudget: String(this.effective("contextualBudget") ?? "low"),
-      contextualSources: String(this.effective("contextualSources") ?? "user_text+assistant_text+tool_title"),
+      ...Object.fromEntries(AUTORECALL_SWITCHES.map(key => [key, this.effective(key) ?? AUTORECALL_DEFAULTS[key]])) as Pick<AutorecallSettings, typeof AUTORECALL_SWITCHES[number]>,
+      ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, this.effective(key) ?? "off"])) as Pick<AutorecallSettings, keyof typeof AUTORECALL_TRIGGERS>,
+      contextualRenewalPercent: this.form.field("contextualRenewalPercent"), contextualNewEntries: this.form.field("contextualNewEntries"),
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
       enabled: boolean("enabled"),

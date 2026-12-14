@@ -1,3 +1,4 @@
+import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * The wire between the settings page and the values memory is ACTUALLY using.
  *
@@ -35,12 +36,7 @@ export interface TargetFallback {
   dynamicBankId?: boolean;
 }
 
-export interface EffectiveConfig {
-  recallMode?: "legacy" | "contextual";
-  contextualWindow?: number;
-  contextualQueryChars?: number;
-  contextualBudget?: "low" | "mid" | "high";
-  contextualSources?: string;
+export interface EffectiveConfig extends AutorecallSettings {
   /** Values this build cannot faithfully represent; controls must not claim these on save. */
   missing?: string[];
   source: ConfigSource;
@@ -66,45 +62,12 @@ export interface EffectiveConfig {
   autoInject: string;
   /** Repeat the configured retrieval source on every user turn. */
   autoInjectEveryTurn: boolean;
-  /** Raw recall deferred to a later step of the same turn (off: the synchronous path). */
-  backgroundRecall: boolean;
   targetFallback?: TargetFallback;
-  /** How long one step may wait for retrieval, in milliseconds. */
   injectTimeoutMs: number;
-  /** Automatic recall: the fact-class combination, as the page's Select spells it ("all" = null). */
-  autoRecallTypes: string;
-  /** Automatic recall depth — `recallOptions.budget`. */
-  autoRecallBudget: string;
-  /** Automatic recall fact-text cap in tokens; 0 = no `max_tokens` sent. */
-  autoRecallMaxTokens: number;
-  /**
-   * The resolved `recallOptions` object, so the page can carry keys it does not render through a
-   * save instead of deleting them. Never contains a credential.
-   */
-  recallOptions: Record<string, unknown>;
   /** Explicit `hindsight_recall_facts` depth — `recallToolBudget`. */
   recallToolBudget: string;
   /** Explicit fact-text cap in tokens; 0 = no `max_tokens` sent. */
   recallToolMaxTokens: number;
-  /** True when at least one of the six channel keys is present in the effective config. */
-  recallChannelsConfigured: boolean;
-  /** Synchronous channel (A) depth: off | low | mid | high. */
-  syncRecallDepth: string;
-  /** Synchronous channel cap in tokens; 0 = no `max_tokens` sent. */
-  syncRecallMaxTokens: number;
-  /** Background prompt channel (B) depth. */
-  backgroundPromptDepth: string;
-  /** Background prompt cap in tokens; 0 = no `max_tokens` sent. */
-  backgroundPromptMaxTokens: number;
-  /** Background assistant channel (C) depth. */
-  backgroundAssistantDepth: string;
-  /** Background assistant cap in tokens; 0 = no `max_tokens` sent. */
-  backgroundAssistantMaxTokens: number;
-  /**
-   * Legacy keys whose value is PRESERVED but no longer governs its channel, because an explicit
-   * channel key now does. The page shows their value with a "superseded" note instead of hiding it.
-   */
-  supersededRecallKeys?: string[];
   retainSessions: boolean;
   compactionAware: boolean;
   autoSeed: boolean;
@@ -173,19 +136,8 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     "bankIdTemplate",
     "autoInject",
     "autoInjectEveryTurn",
-    "backgroundRecall",
-    "autoRecallTypes",
-    "autoRecallBudget",
-    "autoRecallMaxTokens",
     "recallToolBudget",
     "recallToolMaxTokens",
-    "recallChannelsConfigured",
-    "syncRecallDepth",
-    "syncRecallMaxTokens",
-    "backgroundPromptDepth",
-    "backgroundPromptMaxTokens",
-    "backgroundAssistantDepth",
-    "backgroundAssistantMaxTokens",
     "injectTimeoutMs",
     "retainSessions",
     "compactionAware",
@@ -211,32 +163,10 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     bankIdTemplate: text("bankIdTemplate"),
     autoInject: text("autoInject") || "reflect",
     autoInjectEveryTurn: bool("autoInjectEveryTurn"),
-    backgroundRecall: bool("backgroundRecall"),
     injectTimeoutMs: finite(raw.injectTimeoutMs, 0),
-    autoRecallTypes: text("autoRecallTypes") || "observation",
-    autoRecallBudget: text("autoRecallBudget") || "low",
-    autoRecallMaxTokens: finite(raw.autoRecallMaxTokens, 2000),
-    recallOptions:
-      typeof raw.recallOptions === "object" && raw.recallOptions !== null && !Array.isArray(raw.recallOptions)
-        ? { ...(raw.recallOptions as Record<string, unknown>) }
-        : {},
     recallToolBudget: text("recallToolBudget") || "mid",
     recallToolMaxTokens: finite(raw.recallToolMaxTokens, 0),
-    recallMode: raw.recallMode === "contextual" ? "contextual" : "legacy",
-    contextualWindow: typeof raw.contextualWindow === "number" ? raw.contextualWindow : 12,
-    contextualQueryChars: typeof raw.contextualQueryChars === "number" ? raw.contextualQueryChars : 2000,
-    contextualBudget: raw.contextualBudget === "mid" || raw.contextualBudget === "high" ? raw.contextualBudget : "low",
-    contextualSources: typeof raw.contextualSources === "string" ? raw.contextualSources : "user_text+assistant_text+tool_title",
-    recallChannelsConfigured: raw.recallChannelsConfigured === true,
-    syncRecallDepth: channelDepth(text("syncRecallDepth")),
-    syncRecallMaxTokens: finite(raw.syncRecallMaxTokens, 0),
-    backgroundPromptDepth: channelDepth(text("backgroundPromptDepth")),
-    backgroundPromptMaxTokens: finite(raw.backgroundPromptMaxTokens, 0),
-    backgroundAssistantDepth: channelDepth(text("backgroundAssistantDepth")),
-    backgroundAssistantMaxTokens: finite(raw.backgroundAssistantMaxTokens, 0),
-    ...(Array.isArray(raw.supersededRecallKeys)
-      ? { supersededRecallKeys: raw.supersededRecallKeys.filter((key): key is string => typeof key === "string") }
-      : {}),
+    ...autorecallOf(raw),
     retainSessions: bool("retainSessions"),
     compactionAware: bool("compactionAware"),
     autoSeed: bool("autoSeed"),

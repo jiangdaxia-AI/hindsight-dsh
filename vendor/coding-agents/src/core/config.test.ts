@@ -117,16 +117,16 @@ describe("per-turn retrieval is off unless asked for", () => {
   const none = "/nonexistent-hs-config-test/coding-agent.json";
 
   it("defaults to false, so an existing config keeps once-per-session behaviour", () => {
-    expect(loadConfig({ path: none, overrides: { autoInject: "recall" } }).autoInjectEveryTurn).toBe(false);
+    expect(loadConfig({ path: none, overrides: { autoInject: "pages" } }).autoInjectEveryTurn).toBe(false);
   });
 
   it("is read from the harnesses.<name> section dsh's settings file uses", () => {
     const cfg = loadConfig({
       path: none,
       harness: "dsh",
-      overrides: { harnesses: { dsh: { autoInject: "recall", autoInjectEveryTurn: true } } },
+      overrides: { harnesses: { dsh: { autoInject: "pages", autoInjectEveryTurn: true } } },
     });
-    expect(cfg.autoInject).toBe("recall");
+    expect(cfg.autoInject).toBe("pages");
     expect(cfg.autoInjectEveryTurn).toBe(true);
   });
 
@@ -134,7 +134,7 @@ describe("per-turn retrieval is off unless asked for", () => {
     const cfg = loadConfig({
       path: none,
       harness: "dsh",
-      overrides: { harnesses: { dsh: { autoInject: "recall" } } },
+      overrides: { harnesses: { dsh: { autoInject: "pages" } } },
     });
     expect(cfg.autoInjectEveryTurn).toBe(false);
   });
