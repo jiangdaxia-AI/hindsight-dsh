@@ -1226,8 +1226,14 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   // The wrapper matters for typing as well as intent: `agent/created` is `serial`, so its listener
   // is AWAITED before creation resolves, and it must return `undefined` rather than a value.
   // `sessionStart` never awaits anything, which is the property that keeps it safe here.
-  ctx.on("agent/session-start", hooks.sessionStart);
-  ctx.on("agent/created", (payload) => void hooks.sessionStart(payload));
+  const sessionStart = (payload: Parameters<typeof hooks.sessionStart>[0]) => {
+    // Register the public owner synchronously: the first committed user event can precede
+    // pre-step. Do not initialize by replaying history or evaluate settings as an event.
+    contextualAgents.set(payload.agent.session.header.id, payload.agent);
+    hooks.sessionStart(payload);
+  };
+  ctx.on("agent/session-start", sessionStart);
+  ctx.on("agent/created", (payload) => void sessionStart(payload));
   // `prepend: true` puts this listener outermost, so the injection is appended AFTER every other
   // contributor's messages — the memory block reads last, closest to the model's turn.
   ctx.on("agent/pre-step", async (payload, next) => {
@@ -1248,10 +1254,19 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   // untagged listener receives every session in the process, which is what one-process-many-repos
   // requires; `hooks.onSessionEvent` drops the ones this plugin does not track.
   ctx.on("session/event", (session, event) => {
-    const mode = contextual && "adapter" in contextual ? contextual : contextualSessions.get(session.header.id);
     const agent = contextualAgents.get(session.header.id);
-    const active = !agent || workspaceForAgent(agent)?.core.contextualPolicy.enabled === true;
-    if (mode && active) void mode.adapter.committed(session, event);
+    if (agent && contextual) {
+      // Resolve and admit in the same queue as pre-step/config transitions, so replay cannot
+      // consume a genuine event first. Capture master-off intent now, not after a later edit.
+      const admitted = "adapter" in contextual || workspaceForAgent(agent)?.core.contextualPolicy.enabled === true;
+      if (admitted) void serialMode(session.header.id, async () => {
+        if (contextualAgents.get(session.header.id) !== agent) return; // disposed generation
+        const mode = await resolveMode(agent);
+        if (contextualAgents.get(session.header.id) === agent) await mode?.adapter.committed(session, event);
+      }).catch(error => log?.error(HARNESS, "contextual event admission failed", { error: describeError(error) }));
+    } else if (contextual && "adapter" in contextual) {
+      void contextual.adapter.committed(session, event);
+    }
     hooks.onSessionEvent(session, event);
   });
   if (contextual) {

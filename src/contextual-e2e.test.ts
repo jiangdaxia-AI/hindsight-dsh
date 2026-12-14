@@ -63,6 +63,50 @@ describe("contextual public policy integration", () => {
     callbacks.get("agent/disposed")!({ agent }); for (let i=0;i<50;i++) await Promise.resolve();
     for (const close of dispose) close();
   });
+  it.each(["newUser", "firstNonempty", "newEntries", "triggersOff", "masterOff", "sourceOff", "offToOn"])("first genuine user lifecycle: %s", async scenario => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("network prohibited"));
+    vi.spyOn(HindsightClient.prototype, "hasDocuments").mockResolvedValue(true);
+    vi.spyOn(HindsightClient.prototype, "listPages").mockResolvedValue([]);
+    const structured = vi.spyOn(HindsightClient.prototype, "recallStructured").mockResolvedValue([{ id: "f", text: "First user fact" }]);
+    const callbacks = new Map<string, Function>(), cleanup: (() => void)[] = [], rows = new Map<string, Map<string, unknown>>();
+    const durable: unknown[] = [];
+    const services = {
+      sessions: { flush: async (session: { events: unknown[] }) => { durable.splice(0, durable.length, ...session.events); return true; } },
+      sessionPersistence: { open: async () => ({ read: async () => ({ events: durable }), close: async () => {} }) },
+      storageDomain: { open: async (spec: { name: string }) => { const table = rows.get(spec.name) ?? new Map(); rows.set(spec.name, table); return { table: () => ({ entries: () => table.entries(), put: async (k: string, v: unknown) => { table.set(k, structuredClone(v)); } }), close: async () => {} }; } },
+      tools: { get() {}, register() {} }, effect(fn: () => () => void) { cleanup.push(fn()); }
+    };
+    const settings = { ...DEFAULT_SETTINGS, adopted: true, serverMode: "self-hosted" as const, apiUrl: "https://synthetic.invalid", bankId: "first-user-fixture", autoInject: "none" as const, autoSeed: false, retainSessions: false, codeFactEnabled: false,
+      contextualEnabled: !["masterOff", "offToOn"].includes(scenario), contextualUserText: scenario !== "sourceOff", contextualNewEntries: 1,
+      contextualTriggerNewUser: ["newUser", "sourceOff", "masterOff", "offToOn"].includes(scenario) ? "mid" as const : "off" as const,
+      contextualTriggerFirstNonempty: scenario === "firstNonempty" ? "mid" as const : "off" as const,
+      contextualTriggerNewEntries: scenario === "newEntries" ? "mid" as const : "off" as const,
+      ownedFields: JSON.stringify(["contextualEnabled", "contextualUserText", "contextualNewEntries", "contextualTriggerNewUser", "contextualTriggerFirstNonempty", "contextualTriggerNewEntries"]) };
+    applyHost({ on(event: string, fn: Function) { callbacks.set(event, fn); }, effect(fn: () => (() => void) | void) { const result = fn(); if (result) cleanup.push(result); }, inject(deps: string[], fn: (s: unknown) => void) { if (deps.includes("sessions")) fn(services); }, logger: { error() {} } }, settings);
+    const user = (seq: number, text: string) => ({ seq, type: "user/message", data: { id: `u${seq}`, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] } });
+    const session = { header: { id: `first-user-${scenario}`, cwd: `/synthetic/first-user-${scenario}` }, events: [user(0, "Historical only")] };
+    const agent = { session, cwd: session.header.cwd }, signal = new AbortController().signal;
+    callbacks.get("agent/created")!({ agent, source: "startup" });
+    // No pre-step yet: only this newly committed event, not history, can trigger.
+    const first = user(1, "Genuine first question"); session.events.push(first); callbacks.get("session/event")!(session, first);
+    if (scenario === "offToOn") {
+      settings.contextualEnabled = true; callbacks.get("loader/volatile-update")!();
+      await callbacks.get("agent/pre-step")!({ agent, signal }, async () => ({ kind: "enter", messages: [] }));
+      expect(structured).not.toHaveBeenCalled(); // replay/config enable never searches
+      const next = user(2, "Genuine after enable"); session.events.push(next); callbacks.get("session/event")!(session, next);
+    }
+    const decision = await callbacks.get("agent/pre-step")!({ agent, signal }, async () => ({ kind: "enter", messages: [] }));
+    for (let i=0;i<100;i++) await Promise.resolve();
+    const expected = !["triggersOff", "masterOff", "sourceOff"].includes(scenario);
+    expect(structured).toHaveBeenCalledTimes(expected ? 1 : 0);
+    const delivered = await callbacks.get("agent/pre-step")!({ agent, signal }, async () => ({ kind: "enter", messages: [] }));
+    if (expected) expect([...decision.messages, ...delivered.messages].some((m: { content: { text?: string }[] }) => m.content[0]?.text === "First user fact")).toBe(true);
+    const serialized = JSON.stringify([...rows.values()].flatMap(t => [...t.values()]));
+    if (scenario === "triggersOff") expect(serialized).toContain("Genuine first question");
+    if (["masterOff", "sourceOff"].includes(scenario)) expect(serialized).not.toContain("Genuine first question");
+    callbacks.get("agent/disposed")!({ agent }); for (let i=0;i<100;i++) await Promise.resolve();
+    for (const close of cleanup.reverse()) close();
+  });
   it("actual card shape never admits terminal command or presenter detail", () => {
     expect(contextualToolSummary("shell", {}, { card: "terminal", title: "rm secret", description: "Short task" })).toBe("Short task");
     expect(contextualToolSummary("shell", {}, { card: "terminal", title: "rm secret" })).toBeUndefined();
