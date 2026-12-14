@@ -6,10 +6,11 @@
  * never existed. This test compares the three dictionaries with each other, with every static key
  * the page asks for, and with the dynamic key families the controls enumerate.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DICTIONARIES } from "./locales";
+import { HINDSIGHT_TOOL_IDS, HINDSIGHT_TOOL_CATALOGUE, TOOL_DEFAULT_FIELDS } from "../tool-settings";
 import {
   AUTO_INJECT_MODES,
   RECALL_BUDGETS,
@@ -34,8 +35,11 @@ function placeholders(value: string): string[] {
 /** The source files whose static `t("...")` calls the dictionaries must answer. */
 function staticKeys(): string[] {
   const here = fileURLToPath(new URL(".", import.meta.url));
-  const source = readFileSync(`${here}HindsightSection.tsx`, "utf8");
-  return [...source.matchAll(/\bt\(\s*"([^"]+)"/g)].map((match) => match[1]!);
+  // Include extracted controls and localization helpers, not just the original settings component.
+  const sources = readdirSync(here)
+    .filter((name) => /\.tsx?$/.test(name) && !/\.test\./.test(name) && name !== "locales.ts")
+    .map((name) => readFileSync(`${here}${name}`, "utf8"));
+  return sources.flatMap((source) => [...source.matchAll(/\bt\(\s*"([^"]+)"/g)].map((match) => match[1]!));
 }
 
 /** The dynamic families the page spells with a template literal. */
@@ -53,7 +57,29 @@ function dynamicKeys(): string[] {
   for (const reason of ["ok", "uv-missing", "model-missing", "unhealthy", "not-daemon", "error"]) {
     keys.push(`setupReason.${reason}`);
   }
-  for (const view of ["overview", "memory", "autorecall", "connection", "diagnostics"]) keys.push(`view.${view}`);
+  for (const view of ["overview", "recall", "retain", "tools", "connection"]) keys.push(`view.${view}`);
+  for (const id of HINDSIGHT_TOOL_IDS) keys.push(`tool.${id}`, `toolName.${id}`);
+  // Required catalogue inputs and optional runtime defaults must both be human-readable.
+  for (const tool of HINDSIGHT_TOOL_CATALOGUE) {
+    const parameters = new Set([
+      ...Object.keys(tool.parameters),
+      ...Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}),
+    ]);
+    for (const name of parameters) keys.push(`toolsParam.${name}`, `toolsRun.field.${name}`);
+  }
+  for (const fields of Object.values(TOOL_DEFAULT_FIELDS)) {
+    for (const [name, field] of Object.entries(fields)) {
+      keys.push(`toolDefault.${name}`, `toolDefaultType.${field.type}`);
+      for (const value of field.values ?? []) keys.push(`toolDefaultValue.${value}`);
+    }
+  }
+  for (const value of RECALL_BUDGETS) keys.push(`toolDefaultValue.${value}`);
+  for (const type of ["string", "integer", "number", "boolean", "array", "object", "required", "optional"]) {
+    keys.push(`toolInputType.${type}`);
+  }
+  for (const special of ["recall.budget", "reflect.budget", "search.timeout_ms", "reflect.timeout_ms", "capture.page_id"]) {
+    keys.push(`toolsParam.${special}`);
+  }
   return keys;
 }
 
@@ -92,6 +118,17 @@ describe("the three dictionaries", () => {
     expect(english["invalid.tokens"]).toBeTruthy();
     for (const locale of LOCALES) {
       expect({ locale, value: dictionary(locale)["invalid.tokens"] }).not.toEqual({ locale, value: undefined });
+    }
+  });
+
+  it("preserves low/mid/high budget names in every locale as requested", () => {
+    for (const locale of LOCALES) {
+      for (const family of ["toolDefaultValue", "recallBudget", "policy.level"]) {
+        for (const budget of RECALL_BUDGETS) {
+          expect({ locale, key: `${family}.${budget}`, value: dictionary(locale)[`${family}.${budget}`] })
+            .toEqual({ locale, key: `${family}.${budget}`, value: budget });
+        }
+      }
     }
   });
 

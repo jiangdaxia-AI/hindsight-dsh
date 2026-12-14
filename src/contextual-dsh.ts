@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { buildContextualQuery } from "../vendor/coding-agents/src/core/contextual-query";
+import type { ContextWindowSnapshot } from "./contextual-inspector";
 import { ContextualStorage } from "./contextual-storage";
 import { ContextualRecall, type ContextualConfig, type ContextualTransport } from "../vendor/coding-agents/src/core/contextual-recall";
 import { factKey } from "../vendor/coding-agents/src/core/contextual-journal";
@@ -37,6 +39,9 @@ export function contextualCompositionFromServices(services: {
   };
 }
 const eventsOf = (s: ContextualSession) => s.snapshotEvents?.() ?? s.events ?? [];
+// Match the engine's immutable configure capture, including callable compatibility policy.
+const inspectionPolicy = (config: ContextualConfig): ContextualConfig => ({ ...config, allowed: [...config.allowed], triggers: { ...config.triggers }, namespace: { ...config.namespace },
+  bounds: { ...config.bounds, ...(config.bounds.compatibility ? { compatibility: { ...config.bounds.compatibility } } : {}) } });
 function messageOf(e: ContextualEvent): ContextualMessage | undefined {
   return (e.type === "user/message" ? e.data : e.type === "assistant/message" ? (e.data as { message?: unknown })?.message : undefined) as ContextualMessage | undefined;
 }
@@ -50,6 +55,38 @@ function contains(events: readonly ContextualEvent[], id: string, text?: string)
 /** Internal opt-in only. Does not install a writer, checkpoint policy, timer, inbox or model wake. */
 export class ContextualDsh {
   private owners = new Map<string, Promise<{ engine: ContextualRecall; session: ContextualSession }>>();
+  private appliedPolicies = new WeakMap<ContextualRecall, ContextualConfig>();
+  /** Observe only an already-created live engine; never initialize/replay/settle it. */
+  async inspect(sessionId: string): Promise<ContextWindowSnapshot | undefined> {
+    const pending = this.owners.get(sessionId);
+    if (!pending || this.disposing) return undefined;
+    const { engine, session } = await pending;
+    if (this.closed.has(session) || this.closingSessions.has(session)) return undefined;
+    const config = this.appliedPolicies.get(engine);
+    if (!config) return undefined;
+    const window = engine.window(), state = engine.journal.state;
+    const remaining = new Set(window.map(entry => entry.entryId));
+    const completed = new Map<string, "low" | "mid" | "high">();
+    // Searches are serialized. Newest successful source provenance wins, independent
+    // of fact delivery/ACK (including an empty successful transport response).
+    for (const search of [...state.searches.values()].reverse()) {
+      if (!state.successes.has(search.searchId) || search.namespace.backendContextIdentity !== config.namespace.backendContextIdentity || search.namespace.bankId !== config.namespace.bankId) continue;
+      for (const id of search.query.I) {
+        if (!remaining.delete(id)) continue;
+        if (search.budget) completed.set(id, search.budget);
+      }
+      if (!remaining.size) break;
+    }
+    const entries = window.map(entry => {
+      const match = /^event-(\d+)$/.exec(entry.entryId), completedRecallBudget = completed.get(entry.entryId);
+      return { ...entry, ...(match ? { seq: Number(match[1]) } : {}), ...(completedRecallBudget ? { completedRecallBudget } : {}) };
+    });
+    return {
+      entries, query: buildContextualQuery(entries, config.bounds),
+      policy: { enabled: config.enabled, windowSize: config.windowSize, allowed: [...config.allowed], maxCodePoints: config.bounds.maxCodePoints,
+        ...(config.bounds.compatibility ? { compatibilityMaxCost: config.bounds.compatibility.maxCost } : {}) },
+    };
+  }
   private closed = new WeakSet<ContextualSession>();
   private closingSessions = new WeakSet<ContextualSession>();
   private busy = new Set<string>();
@@ -92,6 +129,7 @@ export class ContextualDsh {
         const journal = await this.options.storage.open(id, this.options.sessionBytes);
         try {
           const engine = new ContextualRecall(journal, this.options.config, this.options.transport);
+          this.appliedPolicies.set(engine, inspectionPolicy(this.options.config));
           engine.suspend(this.suspended || this.closingSessions.has(session));
           if (this.closed.has(session)) { engine.stop(); throw new Error("Contextual generation disposed"); }
           return { engine, session };
@@ -128,7 +166,11 @@ export class ContextualDsh {
     // Engine captures config and namespace at physical dispatch; configuring never starts a search.
     this.options.config = config;
     if (transport) this.options.transport = transport;
-    for (const owner of this.owners.values()) (await owner).engine.configure(config, transport);
+    for (const owner of this.owners.values()) {
+      const { engine } = await owner;
+      engine.configure(config, transport);
+      this.appliedPolicies.set(engine, inspectionPolicy(config));
+    }
   }
   async closeAll(): Promise<void> {
     this.disposing = true;

@@ -1,3 +1,5 @@
+import { CONTEXT_WINDOW_ROUTE, handleContextWindowRequest } from "./contextual-inspector";
+import { MANUAL_TOOL_RUN_ROUTE, handleManualToolRunRequest, type ManualRunServices } from "./manual-tool-run";
 import { ContextualStorage, type ContextualDomainFacility } from "./contextual-storage";
 import { ContextualDsh, contextualCompositionFromServices, contextualToolSummary, type ContextualOptions } from "./contextual-dsh";
 import type { DshContextualMode } from "../vendor/coding-agents/src/dsh";
@@ -240,6 +242,7 @@ interface HostContext {
  */
 interface ConnectionScope {
   connection?: {
+    admit?(request: { headers: Headers; signal?: AbortSignal; method?: string; url?: string }): { peer: { principal: { kind: string } } } | { rejection: number };
     fetch?: {
       register(route: {
         path: string;
@@ -834,6 +837,7 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
         (resolved ??= resolveHostMemory(HARNESS, process.cwd(), toRuntimeConfig(readSettings(config))));
       return {
         adopted: () => readSettings(config).adopted === true,
+        toolPreferences: () => toRuntimeConfig(readSettings(config)).disabledTools ?? [],
         cfg: () => memory().cfg,
         scope: () => ({ bankId: memory().bankId, directory: process.cwd() }),
         targetFallback: () => {
@@ -946,6 +950,56 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
     let shuttingDown = false;
     let serviceLifecycle: Promise<void> = Promise.resolve();
     const adapters = new Map<string, { adapter: ContextualDsh; tail: Promise<void>; session: Parameters<ContextualDsh["close"]>[0] }>();
+    // A session-content route must not inherit the config route's unscoped assumption.
+    // Re-admit against the standard connection fence and allow only the owner principal;
+    // unknown/future scoped principals fail closed rather than leaking arbitrary sessions.
+    // admit reads the separately provided authentication sub-service through Cordis's caller
+    // scope: declaring only connection makes that nested read throw before credentials run.
+    ctx.inject?.(["connection", "connection.authentication"], child => {
+      const scope = (child ?? ctx) as ConnectionScope;
+      const connection = scope.connection;
+      if (!connection?.fetch?.register) return;
+      // At most one safe warning per failure stage per mounted observer, not every poll.
+      const diagnosedStages = new Set<string>();
+      scope.effect?.(() => {
+        connection.fetch!.register({
+          path: CONTEXT_WINDOW_ROUTE, methods: ["GET"], requestBody: "buffered",
+          fetch: request => handleContextWindowRequest(request, {
+            authorize: request => {
+              const admission = connection.admit?.({ headers: request.headers, signal: request.signal, method: request.method, url: request.url });
+              return !!admission && "peer" in admission && admission.peer.principal.kind === "owner";
+            },
+            available: () => !shuttingDown && !!services && !!storage,
+            snapshot: id => adapters.get(id)?.adapter.inspect(id) ?? Promise.resolve(undefined),
+            diagnose: stage => {
+              if (diagnosedStages.has(stage)) return;
+              diagnosedStages.add(stage);
+              log.warn(HARNESS, "live context observer failed", { stage });
+            },
+          }),
+        });
+      }, "hindsight: live context observer");
+    });
+    // Manual calls use the live Agent's native maintenance lane and full tool pipeline.
+    // No agent is opened/resumed here; scoped/anonymous admissions cannot run tools.
+    ctx.inject?.(["connection", "connection.authentication", "agents", "tools"], child => {
+      const scope = (child ?? ctx) as ConnectionScope & ManualRunServices;
+      const connection = scope.connection;
+      if (!connection?.fetch?.register) return;
+      scope.effect?.(() => {
+        connection.fetch!.register({
+          path: MANUAL_TOOL_RUN_ROUTE, methods: ["GET", "POST"], requestBody: "streaming",
+          fetch: request => handleManualToolRunRequest(request, {
+            agents: scope.agents, tools: scope.tools,
+            authorize: request => {
+              const admission = connection.admit?.({ headers: request.headers, signal: request.signal, method: request.method, url: request.url });
+              return !!admission && "peer" in admission && admission.peer.principal.kind === "owner";
+            },
+            disabledTools: () => toRuntimeConfig(readSettings(config)).disabledTools ?? [],
+          }),
+        });
+      }, "hindsight: manual tool run");
+    });
     const suspendContextual = async () => {
       for (const owner of adapters.values()) { owner.tail = owner.tail.then(() => owner.adapter.suspend(true)); await owner.tail; }
     };

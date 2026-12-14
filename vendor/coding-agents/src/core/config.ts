@@ -1,3 +1,4 @@
+import { normalizeToolDefaults, type ToolDefaults } from "./tool-defaults";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * ONE config file: ~/.hindsight/coding-agent.json.
@@ -65,6 +66,9 @@ export interface RawConfig extends Partial<AutorecallSettings> {
   apiUrl?: string; // Hindsight API base URL (default https://api.hindsight.vectorize.io — Cloud; set to http://localhost:8888 for a local server)
   apiToken?: string;
   apiHeaders?: Record<string, string>;
+  /** dsh host tool visibility preference; not a memory/automatic-recall switch. */
+  disabledTools?: string[];
+  toolDefaults?: ToolDefaults;
   writeTools?: boolean;
   injectQueryMaxChars?: number;
   autoInjectEveryTurns?: number;
@@ -448,6 +452,7 @@ export interface Config extends AutorecallSettings {
   apiUrl: string;
   apiToken?: string;
   apiHeaders: Record<string, string>;
+  toolDefaults: ToolDefaults;
   writeTools: boolean;
   injectQueryMaxChars?: number;
   autoInjectEveryTurns: number;
@@ -970,6 +975,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     // falling back. The settings schema's own floor is 500ms; the shared file bypasses that schema.
     injectTimeoutMs: Math.max(500, positiveMs(raw.injectTimeoutMs, DEFAULT_INJECT_TIMEOUT_MS)),
     reflectBudget: resolveReflectBudget(raw),
+    toolDefaults: normalizeToolDefaults(raw.toolDefaults),
     recallToolBudget: resolveRecallToolBudget(raw),
     recallToolMaxTokens: resolveRecallToolMaxTokens(raw),
     autoInject: resolveAutoInject(raw),

@@ -1,4 +1,4 @@
-import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
+import { AUTORECALL_KEYS, AUTORECALL_DEFAULTS } from "../autorecall-fields";
 /**
  * The settings page as a rendered tree.
  *
@@ -116,6 +116,8 @@ function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
     if (typeof node !== "object") return String(node);
     const { type, props } = node as ReactElement<Record<string, unknown>>;
     if (typeof type === "function") {
+      // Preserve the actual Switch contract: the host-element double omits onChange.
+      if ((type as { name?: string }).name === "Switch" || (type as { name?: string }).name === "SettingsValueField" || (type as { name?: string }).name === "SettingsSecretField") seen.push({ type, props });
       hooks.enter(type);
       let produced: ReactNode;
       try {
@@ -161,6 +163,8 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
     ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    disabledTools: [],
+    toolDefaults: {},
     available: true,
     writable: true,
     dirty: false,
@@ -230,7 +234,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
 }
 
 /** Render the section with one state, returning the markup, the tree and the injected spies. */
-function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "overview" | "memory" | "autorecall" | "connection" | "diagnostics" = "overview") {
+function page(state: CardState, overrides: Partial<SectionProps> = {}, view: "overview" | "recall" | "retain" | "tools" | "connection" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
@@ -298,6 +302,27 @@ function button(seen: Seen[], label: string): Record<string, unknown> | undefine
 }
 
 describe("the settings page, rendered", () => {
+  it("retains Recall at a stable keyed hidden panel after visiting without staging settings", () => {
+    const first = page(cardState());
+    const panel = (seen: Seen[]) => seen.find(item => item.props["data-recall-panel"] === "true")!;
+    expect(panel(first.seen).props.hidden).toBe(true);
+    expect(first.seen.some(item => item.props["data-switch-row"] === "contextualEnabled")).toBe(false);
+    (first.seen.find(item => item.props["data-view"] === "recall")!.props.onClick as () => void)();
+    const recall = first.redraw();
+    expect(panel(recall.seen).props.hidden).toBe(false);
+    const retainedChild = panel(recall.seen).props.children as ReactElement;
+    expect(retainedChild.props).toMatchObject({ active: true });
+    (recall.seen.find(item => item.props["data-view"] === "retain")!.props.onClick as () => void)();
+    const away = first.redraw();
+    expect(panel(away.seen).props.hidden).toBe(true);
+    const hiddenChild = panel(away.seen).props.children as ReactElement;
+    expect(hiddenChild.type).toBe(retainedChild.type);
+    expect(hiddenChild.props).toMatchObject({ active: false });
+    expect(away.seen.some(item => item.props["data-switch-row"] === "contextualEnabled")).toBe(true);
+    expect(first.props.stage).not.toHaveBeenCalled();
+    expect(first.props.edit).not.toHaveBeenCalled();
+    expect(first.props.save).not.toHaveBeenCalled();
+  });
   it("draws the whole page without a React or library failure", () => {
     const { html } = page(cardState({ rows: [ROW], endpoint: "http://127.0.0.1:9077" }));
     expect(html).toContain("title");
@@ -306,9 +331,9 @@ describe("the settings page, rendered", () => {
     // It is one form with four views over one controller, not four always-mounted copies. Each
     // view renders on its own without a failure, and only the active one is in the tree.
     expect(html).not.toContain("connectionHint");
-    expect(page(cardState(), {}, "memory").html).toContain("automatic");
+    expect(page(cardState(), {}, "recall").html).toContain("policy.heading");
     expect(page(cardState(), {}, "connection").html).toContain("connectionHint");
-    expect(page(cardState(), {}, "diagnostics").html).toContain("technicalDetails");
+    expect(page(cardState(), {}, "connection").html).toContain("technicalDetails");
   });
 
   it("shows the server, the bank's own name, and both counts", () => {
@@ -507,11 +532,162 @@ describe("the settings page, rendered", () => {
   });
 });
 describe("Autorecall tab and preserved manual policy", () => {
-  it("keeps manual recall controls in Memory without obsolete automatic fields", () => {
-    const { html } = page(cardState(), {}, "memory"); expect(html).toContain("recallToolBudget"); expect(html).toContain("recallToolMaxTokens"); expect(html).not.toContain("syncRecallDepth"); expect(html).not.toContain("autoRecallTypes");
+  it("keeps manual recall controls in Tools without obsolete automatic fields", () => {
+    const { html } = page(cardState(), {}, "tools"); expect(html).toContain("recallToolBudget"); expect(html).toContain("recallToolMaxTokens"); expect(html).not.toContain("syncRecallDepth"); expect(html).not.toContain("autoRecallTypes");
+  });
+  it("groups all fourteen independent tools with friendly titles and settings before collapsed references", () => {
+    const rendered = page(cardState(), {}, "tools");
+    const groups = rendered.seen.filter(e => e.props["data-tools-group"]);
+    expect(groups.map(e => e.props["data-tools-group"])).toEqual(["search", "write", "diagnostics"]);
+    for (const name of ["search", "write", "diagnostics"]) expect(rendered.html).toContain(`toolsGroup.${name}`);
+    const ids = rendered.seen.filter(e => e.props["data-tool-id"]).map(e => String(e.props["data-tool-id"]));
+    expect(ids).toHaveLength(14);
+    expect(new Set(ids).size).toBe(14);
+    expect(ids.slice(-4)).toEqual(["hindsight_capture_initiative", "hindsight_ingest_document", "hindsight_sync_status", "hindsight_diagnose"]);
+    for (const id of ids) {
+      expect(rendered.seen.filter(e => e.type === "h4" && e.props.children === `toolName.${id}`)).toHaveLength(1);
+      const configure = rendered.seen.find(e => e.props["data-tool-configure"] === id)!;
+      const reference = rendered.seen.find(e => e.props["data-tool-reference"] === id)!;
+      expect(configure.type).toBe("details");
+      expect(configure.props.open).not.toBe(true);
+      expect(reference.type).toBe("details");
+      expect(reference.props.open).not.toBe(true);
+      const defaults = rendered.seen.find(e => e.props["data-tool-defaults"] === id)!;
+      expect(rendered.seen.indexOf(defaults)).toBeLessThan(rendered.seen.indexOf(reference));
+      const control = rendered.seen.find(e => (e.type as { name?: string })?.name === "Switch" && String(e.props.label).includes(`(${id})`))!;
+      expect(control.props.label).toContain(`toolName.${id}`);
+    }
+    expect(rendered.seen.filter(e => e.type === "summary" && e.props.children === "toolsConfigure")).toHaveLength(14);
+    expect(rendered.seen.filter(e => e.type === "summary" && e.props.children === "toolsReference")).toHaveLength(14);
+    const idsWithControls = rendered.seen.map(e => e.props.id).filter(Boolean);
+    expect(new Set(idsWithControls).size).toBe(idsWithControls.length);
+    expect(rendered.props.stage).not.toHaveBeenCalled();
+    expect(rendered.props.save).not.toHaveBeenCalled();
+    expect(rendered.props.checkEndpoint).not.toHaveBeenCalled();
+    expect(rendered.props.refreshLibraries).not.toHaveBeenCalled();
+  });
+  it("keeps canonical recall controls only inside the recall tool's shared parameter details", () => {
+    const rendered = page(cardState(), {}, "tools");
+    expect(rendered.html).not.toContain(">explicitRecall<");
+    expect(rendered.html).not.toContain("explicitRecallCard");
+    const sections = [...rendered.html.matchAll(/<section\b[^>]*data-tool-id="([^"]+)"[^>]*>([\s\S]*?)<\/section>/g)];
+    expect(sections).toHaveLength(14);
+    for (const [, id, content] of sections) {
+      if (id !== "hindsight_recall_facts") {
+        expect(content).not.toContain('data-field-note="recallToolBudget"');
+        expect(content).not.toContain('data-field-note="recallToolMaxTokens"');
+        continue;
+      }
+      // Field provenance contains nested details; take the outer parameter disclosure in full.
+      expect(content).toMatch(/<details\b/);
+      const details = content!.slice(content!.indexOf("<details"), content!.lastIndexOf("</details>"));
+      expect(details).toContain('data-field-note="recallToolBudget"');
+      expect(details).toContain('data-field-note="recallToolMaxTokens"');
+      expect(details).toContain('data-tool-defaults="hindsight_recall_facts"');
+      expect(details).not.toContain('data-tool-default-field="budget"');
+      expect(details).not.toContain('data-tool-default-field="max_tokens"');
+    }
+    for (const field of ["recallToolBudget", "recallToolMaxTokens"]) {
+      expect(rendered.seen.filter(e => e.props["data-field-note"] === field)).toHaveLength(1);
+    }
+    const budget = rendered.seen.find(e => e.type === "select" && e.props.id === "hindsight-recall-tool-budget")!;
+    (budget.props.onChange as (event: unknown) => void)({ target: { value: "high" } });
+    expect(rendered.props.stage).toHaveBeenCalledExactlyOnceWith("recallToolBudget", "high");
+    const budgetReset = rendered.seen.find(e => e.type === "button" && e.props["aria-label"] === "resetToFactory: recallToolBudget")!;
+    (budgetReset.props.onClick as () => void)();
+    expect(rendered.props.resetStagedField).toHaveBeenCalledExactlyOnceWith("recallToolBudget");
+    expect(rendered.props.edit).not.toHaveBeenCalled();
+    expect(rendered.props.resetField).not.toHaveBeenCalled();
+    const tokens = rendered.seen.find(e => (e.type as { name?: string })?.name === "SettingsValueField" && e.props.label === "recallToolMaxTokens")!;
+    (tokens.props.onEdit as (value: string) => void)("1200");
+    expect(rendered.props.edit).toHaveBeenCalledExactlyOnceWith("recallToolMaxTokens", "1200");
+    (tokens.props.onReset as () => void)();
+    expect(rendered.props.resetField).toHaveBeenCalledExactlyOnceWith("recallToolMaxTokens");
+  });
+  it("stages one real tool gate and keeps catalogue reading non-executing", () => {
+    const rendered = page(cardState(), {}, "tools");
+    const switches = rendered.seen.filter(e => String(e.props.label ?? "").startsWith("toolsEnabled:"));
+    expect(switches).toHaveLength(14);
+    expect(switches.every(e => e.props.checked === true || e.props["aria-checked"] === true)).toBe(true);
+    const first = switches.find(e => String(e.props.label).includes("(hindsight_sync_status)"))!;
+    (first.props.onChange as (value: boolean) => void)(false);
+    expect(rendered.props.stage).toHaveBeenCalledExactlyOnceWith("disabledTools", ["hindsight_sync_status"]);
+    expect(rendered.props.save).not.toHaveBeenCalled();
+    expect(rendered.props.checkEndpoint).not.toHaveBeenCalled();
+    expect(rendered.html).toContain("toolsParameterHint");
+    expect(rendered.html).toContain("toolInputType.optional");
+    expect(rendered.html).toContain('data-tool-defaults="hindsight_sync_status"');
+    (button(rendered.seen, "toolsReset")?.onClick as () => void)();
+    expect(rendered.props.resetStagedField).toHaveBeenCalledExactlyOnceWith("disabledTools");
+  });
+  it("places every existing setting once in its intended view", () => {
+    const expected = {
+      overview: ["enabled", "optInOnly"],
+      recall: [...AUTORECALL_KEYS, "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "compactionAware", "rehydrateMode"],
+      retain: ["retainSessions", "autoSeed", "codeFactEnabled"],
+      tools: ["recallToolBudget", "recallToolMaxTokens", "disabledTools"],
+      connection: ["serverMode", "bankId", "bankIdTemplate", "uvDir", "apiPort", "logLevel", "llmChoice"],
+    };
+    for (const [view, fields] of Object.entries(expected)) {
+      const rendered = page(cardState(), {}, view as "overview" | "recall" | "retain" | "tools" | "connection");
+      const notes = rendered.seen.filter(e => e.props["data-field-note"] !== undefined).map(e => e.props["data-field-note"]);
+      expect(notes.slice().sort()).toEqual(fields.slice().sort());
+      for (const field of fields) expect(notes.filter(name => name === field)).toHaveLength(1);
+    }
+    const recall = page(cardState(), {}, "recall");
+    const compatibility = recall.seen.find(e => e.props["data-compatibility"] === "true")!;
+    expect(compatibility.type).toBe("details");
+    expect(compatibility.props.open).not.toBe(true);
+    const tools = page({ ...cardState(), writable: false }, {}, "tools");
+    expect(tools.seen.filter(e => String(e.props.label ?? "").startsWith("toolsEnabled:")).every(e => e.props.disabled === true)).toBe(true);
+  });
+  it("keeps canonical staging, edits and reset handlers on every moved control", () => {
+    const covered = new Set<string>();
+    for (const view of ["overview", "recall", "retain", "tools", "connection"] as const) {
+      const rendered = page(cardState(), {}, view);
+      for (const e of rendered.seen) {
+        const name = (e.type as { name?: string })?.name;
+        if (name === "Switch" && !String(e.props.label).startsWith("toolsEnabled:")) {
+          const field = String(e.props.label);
+          (e.props.onChange as (value: boolean) => void)(!e.props.checked);
+          expect(rendered.props.stage).toHaveBeenLastCalledWith(field, !e.props.checked);
+          covered.add(field);
+        } else if (name === "SettingsValueField") {
+          const field = String(e.props.label);
+          (e.props.onEdit as (value: string) => void)("37");
+          expect(rendered.props.edit).toHaveBeenLastCalledWith(field, "37");
+          (e.props.onReset as () => void)();
+          expect(rendered.props.resetField).toHaveBeenLastCalledWith(field);
+          covered.add(field);
+        } else if (e.type === "select" && /^hindsight-(.+)-hint /.test(String(e.props["aria-describedby"]))) {
+          const field = String(e.props["aria-describedby"]).match(/^hindsight-(.+)-hint /)![1]!;
+          (e.props.onChange as (event: unknown) => void)({ target: { value: e.props.value } });
+          expect(field === "serverMode" ? rendered.props.requestStage : rendered.props.stage).toHaveBeenLastCalledWith(field, e.props.value);
+          covered.add(field);
+        } else if (e.type === "input" && e.props.type === "radio") {
+          const field = String(e.props.name).replace(/^hindsight-/, "").replace(/-label$/, "");
+          (e.props.onChange as () => void)();
+          expect(rendered.props.stage).toHaveBeenLastCalledWith(field, e.props.value);
+          covered.add(field);
+        }
+      }
+      expect(rendered.props.save).not.toHaveBeenCalled();
+    }
+    expect([...covered].sort()).toEqual([
+      ...AUTORECALL_KEYS, "enabled", "optInOnly", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs",
+      "compactionAware", "rehydrateMode", "retainSessions", "autoSeed", "codeFactEnabled", "recallToolBudget",
+      "recallToolMaxTokens", "serverMode", "bankId", "bankIdTemplate", "uvDir", "apiPort", "logLevel", "llmChoice",
+    ].sort());
+    const external = page({ ...cardState(), serverMode: "self-hosted" }, {}, "connection");
+    const apiUrl = external.seen.find(e => (e.type as { name?: string })?.name === "SettingsValueField" && e.props.label === "apiUrl")!;
+    (apiUrl.props.onEdit as (value: string) => void)("http://localhost:8888");
+    expect(external.props.edit).toHaveBeenCalledWith("apiUrl", "http://localhost:8888");
+    const secret = external.seen.find(e => (e.type as { name?: string })?.name === "SettingsSecretField")!;
+    (secret.props.onEdit as (value: string) => void)("new-secret");
+    expect(external.props.edit).toHaveBeenCalledWith("apiToken", "new-secret");
   });
   it("renders eight named radio groups with four levels and per-field provenance", () => {
-    const { seen } = page(cardState(), {}, "autorecall");
+    const { seen } = page(cardState(), {}, "recall");
     const groups = seen.filter(e => e.props.role === "radiogroup");
     const radios = seen.filter(e => e.type === "input" && e.props.type === "radio");
     expect(groups).toHaveLength(8);
@@ -525,7 +701,7 @@ describe("Autorecall tab and preserved manual policy", () => {
     }
   });
   it("stages and resets one trigger without coupling sources or saving", () => {
-    const { seen, props } = page(cardState(), {}, "autorecall");
+    const { seen, props } = page(cardState(), {}, "recall");
     const high = seen.find(e => e.props.name === "hindsight-contextualTriggerNewUser-label" && e.props.value === "high")!;
     (high.props.onChange as () => void)();
     const reset = seen.find(e => e.props["aria-label"] === "resetToFactory: contextualTriggerNewUser")!;
@@ -534,84 +710,30 @@ describe("Autorecall tab and preserved manual policy", () => {
     expect(props.resetStagedField).toHaveBeenCalledExactlyOnceWith("contextualTriggerNewUser");
     expect(props.save).not.toHaveBeenCalled();
   });
-  it("keeps demo controls out of the form transaction even with the draft master off", () => {
-    const state = cardState();
-    state.contextualQueryChars = { ...state.contextualQueryChars!, text: "18" };
-    const rendered = page(state, { t: (key, params) => key === "demo.sample.0" ? "🪐 Fictional station" : t(key, params) }, "autorecall");
-    expect(rendered.html).toContain("demo.masterOff");
-    const press = (seen: Seen[], label: string) => {
-      const control = button(seen, label)!;
-      expect(control.type).toBe("button");
-      expect(control.disabled).not.toBe(true);
-      (control.onClick as () => void)();
-    };
-    expect(button(rendered.seen, "demo.step")?.disabled).toBe(true);
-    press(rendered.seen, "demo.enableOnly");
-    press(rendered.redraw().seen, "demo.step");
-    expect(rendered.redraw().html).toContain("[user_text] 🪐");
-    press(rendered.redraw().seen, "demo.reset");
-    expect(rendered.redraw().html).not.toContain("[user_text] 🪐");
-    expect(state.contextualEnabled).toBe(false);
+  it("replaces simulated playback with the live buffer integration without writing configuration", () => {
+    const rendered = page(cardState(), {}, "recall");
+    expect(rendered.html).not.toContain("demo.enableOnly");
+    expect(rendered.html).not.toContain("demo.play");
+    expect(rendered.html).not.toContain("demo.sample");
     for (const fn of [rendered.props.stage, rendered.props.edit, rendered.props.resetField, rendered.props.resetStagedField, rendered.props.save, rendered.props.discard, rendered.props.checkEndpoint]) {
       expect(fn).not.toHaveBeenCalled();
     }
   });
-  it("honors the clock, visibility, motion and unmount boundaries", () => {
-    vi.useFakeTimers();
-    const browserDocument = Object.assign(new EventTarget(), { hidden: false });
-    const motion = Object.assign(new EventTarget(), { matches: false });
-    vi.stubGlobal("document", browserDocument);
-    vi.stubGlobal("window", { matchMedia: () => motion });
-    try {
-      const state = { ...cardState(), contextualEnabled: true };
-      const rendered = page(state, {}, "autorecall");
-      const press = (label: string) => {
-        const control = button(rendered.redraw().seen, label)!;
-        expect(control.disabled).not.toBe(true);
-        (control.onClick as () => void)();
-        rendered.redraw();
-      };
-      const entries = () => rendered.redraw().seen.filter(e => e.props["data-demo-member"]);
-      press("demo.play");
-      vi.advanceTimersByTime(1599);
-      expect(entries()).toHaveLength(0);
-      vi.advanceTimersByTime(1);
-      expect(entries()).toHaveLength(1);
-      browserDocument.hidden = true;
-      browserDocument.dispatchEvent(new Event("visibilitychange"));
-      rendered.redraw();
-      vi.advanceTimersByTime(6000);
-      expect(entries()).toHaveLength(1);
-      browserDocument.hidden = false;
-      browserDocument.dispatchEvent(new Event("visibilitychange"));
-      rendered.redraw();
-      vi.advanceTimersByTime(1600);
-      expect(entries()).toHaveLength(2);
-      press("demo.step");
-      vi.advanceTimersByTime(1600);
-      expect(entries()).toHaveLength(3);
-      press("demo.play");
-      motion.matches = true;
-      motion.dispatchEvent(new Event("change"));
-      rendered.redraw();
-      vi.advanceTimersByTime(1600);
-      expect(entries()).toHaveLength(3);
-      expect(button(rendered.redraw().seen, "demo.play")?.disabled).toBe(true);
-      press("demo.step");
-      expect(entries()).toHaveLength(4);
-      motion.matches = false;
-      motion.dispatchEvent(new Event("change"));
-      press("demo.play");
-      hooks.reset();
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      hooks.reset();
-      vi.unstubAllGlobals();
-      vi.useRealTimers();
+  it("keeps one draft while navigating all five views without saving", () => {
+    const state = { ...cardState(), dirty: true, injectTimeoutMs: { text: "12345", overridden: true, invalid: false } };
+    const rendered = page(state, {}, "recall");
+    for (const view of ["retain", "tools", "connection", "overview", "recall"]) {
+      const nav = rendered.redraw().seen.find(e => e.props["data-view"] === view)!;
+      (nav.props.onClick as () => void)();
     }
+    expect(rendered.redraw().seen.find(e => e.props["data-field"] === "injectTimeoutMs")?.props).toBeDefined();
+    expect(state.injectTimeoutMs.text).toBe("12345");
+    expect(rendered.props.save).not.toHaveBeenCalled();
+    expect(rendered.props.stage).not.toHaveBeenCalled();
+    expect(rendered.props.discard).not.toHaveBeenCalled();
   });
   it("warns when all sources are off without disabling independent triggers", () => {
     const state = { ...cardState(), contextualUserText: false, contextualAssistantText: false, contextualToolTitle: false };
-    const { html, seen } = page(state, {}, "autorecall"); expect(html).toContain('role="status"'); expect(seen.filter(e => e.type === "input" && e.props.type === "radio" && !e.props.disabled)).toHaveLength(32);
+    const { html, seen } = page(state, {}, "recall"); expect(html).toContain('role="status"'); expect(seen.filter(e => e.type === "input" && e.props.type === "radio" && !e.props.disabled)).toHaveLength(32);
   });
 });

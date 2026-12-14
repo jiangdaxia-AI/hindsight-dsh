@@ -9,7 +9,7 @@ import { AUTORECALL_DEPTHS, AUTORECALL_TRIGGERS, AUTORECALL_SWITCHES, AUTORECALL
  * the status. Under it: where memory writes, when it can reach an answer, and the project
  * libraries the server holds.
  *
- * FOUR VIEWS, ONE FORM. Overview, Memory, Connection and Diagnostics are a local `useState` over
+ * FIVE VIEWS, ONE FORM. Overview, Recall, Retain, Tools and Connection are a local `useState` over
  * the same controller snapshot, the same staged draft and the same `SettingsForm`. Switching a
  * view does not remount the form, clear the draft, or move focus out of the page. The index is a
  * plain button row (`aria-current="page"`), not a second navigation system.
@@ -22,7 +22,7 @@ import { AUTORECALL_DEPTHS, AUTORECALL_TRIGGERS, AUTORECALL_SWITCHES, AUTORECALL
  * `RiskConfirmation` confirms a bank delete; an alertdialog confirms a target move with
  * Apply-first focus, keyboard containment, Escape and focus return.
  *
- * Every view shares the buffer preview palette; only Autorecall widens the settings dialog. Each keeps
+ * Every view uses native host tokens; only Recall widens the settings dialog. Each keeps
  * the host form, draft, scroll and modal behavior.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -48,14 +48,19 @@ import {
   llmChoiceKey,
 } from "../fields";
 import type { LibraryRow } from "../library-contract";
+import { HINDSIGHT_TOOL_CATALOGUE, normalizeDisabledTools } from "../tool-settings";
 import type { CardState, LibrariesState } from "./controller";
-import { DemoBuffer, DEMO_HEADING_ID, focusAutorecallHeading, POLICY_HEADING_ID } from "./demo-buffer";
+import { TOOL_DEFAULT_FIELDS } from "../../vendor/coding-agents/src/core/tool-defaults";
+import { LiveContextBuffer } from "./LiveContextBuffer";
+import { ManualToolRunner, savedRunDefaults } from "./newManualToolRunner";
+import { parameterReference } from "./tool-localization";
+const POLICY_HEADING_ID = "hindsight-policy-heading";
 import { demoLimit } from "./demo-model";
 import { AUTORECALL_CSS, HINDSIGHT_CHROME_CSS } from "./autorecall-styles";
 
-/** The four in-slot views. Not a router, not a nested scroll area. */
-export type View = "overview" | "memory" | "autorecall" | "connection" | "diagnostics";
-const VIEWS: readonly View[] = ["overview", "memory", "autorecall", "connection", "diagnostics"];
+/** The five in-slot views. Not a router, not a nested scroll area. */
+export type View = "overview" | "recall" | "retain" | "tools" | "connection";
+const VIEWS: readonly View[] = ["overview", "recall", "retain", "tools", "connection"];
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
 type ValueFieldName =
@@ -74,6 +79,7 @@ export type Translate = (key: string, params?: Record<string, unknown>) => strin
 /** The props the slot renderer hands this section: injected actions, the store hook, and `t`. */
 export interface SectionProps {
   t: Translate;
+  useCurrentHindsightSessionId?: () => string | null | undefined;
   useHindsightCard: <S>(selector: (state: CardState) => S) => S;
   edit: (field: string, text: string) => void;
   resetField: (field: string) => void;
@@ -132,8 +138,8 @@ const cardStyle: CSSProperties = {
 };
 const cardTitleStyle: CSSProperties = {
   color: "var(--hd-strong)",
-  fontSize: 17,
-  fontWeight: 650,
+  fontSize: 16,
+  fontWeight: 500,
   lineHeight: "24px",
   margin: 0,
   padding: "12px 0 2px",
@@ -325,8 +331,11 @@ type FieldOrigin = "factory" | "inherited" | "page" | "page-default" | "resolved
 /** One value as a control or a helper line spells it. */
 function formatFieldValue(t: Translate, name: string, value: unknown): string {
   if (value === undefined || value === null || value === "") return "";
+  if (name === "disabledTools" && Array.isArray(value)) return value.length === 0 ? t("toolsAllEnabled") : value.join(", ");
   if (typeof value === "boolean") return value ? t("switchOn") : t("switchOff");
   if (Object.hasOwn(AUTORECALL_TRIGGERS, name) && AUTORECALL_DEPTHS.some(level => level === value)) return t(`policy.level.${value}`);
+  if (["serverMode", "autoInject", "rehydrateMode", "logLevel"].includes(name)) return t(`${name}.${value}`);
+  if (name === "recallToolBudget") return t(`recallBudget.${value}`);
   if (name === "injectTimeoutMs") return `${String(value)} ms`;
   return String(value);
 }
@@ -380,10 +389,12 @@ function FieldNote({
             ? `${t("inForceNow")} ${inForceText} — ${t("lowerLayer")}`
             : `${t("inForceNow")} ${inForceText} — ${t("thisPage")}`;
   return (
-    <div style={noteRowStyle} id={`hindsight-${name}-note`} data-field-note={name} data-origin={origin}>
+    <details style={{ ...noteRowStyle, display: "block" }} open={origin === "unknown" || origin === "page-default" || (draft !== undefined && draft !== "" && draft !== inForceText)} id={`hindsight-${name}-note`} data-field-note={name} data-origin={origin}>
+      <summary style={{ cursor: "pointer" }} aria-label={t("fieldDetails", { name: t(name) })}>
       <Tag tone={origin === "unknown" ? "quiet" : origin === "page" || origin === "page-default" ? "info" : "neutral"}>
         {t(`chip.${origin}`)}
       </Tag>
+      </summary>
       <p style={hintStyle} data-field-note-line={name}>
         {helper}
       </p>
@@ -392,7 +403,7 @@ function FieldNote({
           {`${t("afterSave")} ${draft} — ${t("thisPage")}`}
         </p>
       )}
-    </div>
+    </details>
   );
 }
 
@@ -623,7 +634,7 @@ function LibrarySkeletons() {
  * The library card: what this server remembers, and the one destructive action on the page.
  *
  * It lives in Overview, directly under the status projection, because "what does it remember?" is
- * the second question the page exists to answer. Diagnostics keeps only the reachability probe.
+ * the second question the page exists to answer. Connection keeps the reachability probe.
  */
 function LibrariesCard({
   t,
@@ -922,11 +933,13 @@ function effectiveAutoInject(state: CardState): string {
   return typeof value === "string" && value !== "" ? value : state.autoInject;
 }
 
-/** Derive all-off only from three complete resolved depths; otherwise it is unknown. */
+/** Derive all-off only from all eight known effective trigger depths; otherwise unknown. */
 function recallAllOffOf(state: CardState): boolean | undefined {
   const eff = state.effective;
   if (eff === undefined) return undefined;
-  return Object.keys(AUTORECALL_TRIGGERS).every(key => eff[key as keyof typeof AUTORECALL_TRIGGERS] === "off");
+  const keys = Object.keys(AUTORECALL_TRIGGERS) as (keyof typeof AUTORECALL_TRIGGERS)[];
+  if (keys.some(key => state.unknownEffective.includes(key) || !AUTORECALL_DEPTHS.includes(eff[key]))) return undefined;
+  return keys.every(key => eff[key] === "off");
 }
 
 /**
@@ -970,7 +983,6 @@ function MemoryOverview({
   const elapsedSeconds =
     state.setupStartedAt === undefined ? 0 : Math.max(0, Math.round((now - state.setupStartedAt) / 1_000));
   const shown = (state.setup?.steps ?? []).filter((step) => step.ok);
-  const autoInject = effectiveAutoInject(state);
   // Exactly one live region, mounted before the first answer: the loading branch keeps it too.
   if (state.effectiveRead === "loading") {
     return (
@@ -1017,7 +1029,7 @@ function MemoryOverview({
     );
   }
   const view = readinessOf(t, state, daemon);
-  const showAllOff = allOff === true && autoInject !== "none" && state.enabledInForce;
+  const showAllOff = allOff === true && state.enabledInForce && state.effective?.contextualEnabled === true && !state.unknownEffective.includes("contextualEnabled");
   return (
     <Card>
       <div style={statusHeadStyle} data-status-state={view.state}>
@@ -1045,11 +1057,6 @@ function MemoryOverview({
       {showAllOff ? (
         <p style={allOffStyle} data-all-off="true">
           {t("allChannelsOff")}
-        </p>
-      ) : null}
-      {autoInject === "none" && state.enabledInForce ? (
-        <p style={allOffStyle} data-automatic-off="true">
-          {t("automaticOff")}
         </p>
       ) : null}
       {view.action ? (
@@ -1082,15 +1089,17 @@ function MemoryOverview({
 }
 
 /** A compact, non-editable snapshot: what the status line and the next view refer to. */
-function OverviewSummary({ t, state, daemon }: { t: Translate; state: CardState; daemon: boolean }) {
+function OverviewSummary({ t, state, daemon, sessionId }: { t: Translate; state: CardState; daemon: boolean; sessionId?: string | null }) {
   const eff = state.effective;
   if (eff === undefined) return null;
   const rows: Array<{ field: string; label: string; value: string }> = [
     { field: "serverMode", label: t("serverMode"), value: t(`serverMode.${eff.serverMode}`) },
     ...(!daemon ? [{ field: "apiUrl", label: t("apiUrl"), value: eff.apiUrl || t("emptyValue") }] : []),
     { field: "bankId", label: t("bank"), value: eff.bankId || t("bankPerRepo") },
-    { field: "autoInject", label: t("autoInject"), value: t(`autoInject.${eff.autoInject}`) },
-    { field: "retainSessions", label: t("retainSessions"), value: eff.retainSessions ? t("switchOn") : t("switchOff") },
+    { field: "contextualEnabled", label: t("contextualEnabled"), value: state.unknownEffective.includes("contextualEnabled") || typeof eff.contextualEnabled !== "boolean" ? t("unknownValue") : t(eff.contextualEnabled ? "switchOn" : "switchOff") },
+    { field: "autoInject", label: t("summaryCompatibility"), value: state.unknownEffective.includes("autoInject") ? t("unknownValue") : t(`autoInject.${eff.autoInject}`) },
+    { field: "currentSession", label: t("live.session"), value: sessionId || t("live.noSession") },
+    { field: "retainSessions", label: t("retainSessions"), value: state.unknownEffective.includes("retainSessions") || typeof eff.retainSessions !== "boolean" ? t("unknownValue") : t(eff.retainSessions ? "switchOn" : "switchOff") },
   ];
   return (
     <Card title={t("summaryTitle")}>
@@ -1333,8 +1342,8 @@ function contextualOutOfRange(field: string, text: string) {
 }
 
 /** Independent source admission and natural-event trigger controls share the existing host draft. */
-function AutorecallView({ t, state, disabled, onStage, onResetStaged, onEdit, onResetField }: {
-  t: Translate; state: CardState; disabled: boolean;
+function AutorecallView({ t, state, sessionId, active, disabled, onStage, onResetStaged, onEdit, onResetField }: {
+  t: Translate; state: CardState; sessionId?: string | null; active?: boolean; disabled: boolean;
   onStage: (field: string, value: unknown) => void; onResetStaged: (field: string) => void;
   onEdit: (field: string, text: string) => void; onResetField: (field: string) => void;
 }) {
@@ -1361,9 +1370,9 @@ function AutorecallView({ t, state, disabled, onStage, onResetStaged, onEdit, on
   return <div className="hd-layout">
     <section className="hd-policy" aria-labelledby={POLICY_HEADING_ID}>
       <div className="hd-pane-bar"><span>{t("policy.heading")}</span>
-        <button type="button" className="hd-jump" onClick={() => focusAutorecallHeading(DEMO_HEADING_ID)}>{t("policy.toBuffer")}</button>
+
       </div>
-      <h3 id={POLICY_HEADING_ID} tabIndex={-1}>{t("view.autorecall")}</h3>
+      <h3 id={POLICY_HEADING_ID} tabIndex={-1}>{t("policy.heading")}</h3>
       <p className="hd-note hd-intro">{t("policy.intro")}</p>
       <div className="hd-master" data-master-on={state.contextualEnabled}>
         {switchRow("contextualEnabled", "contextualEnabledHint")}
@@ -1417,50 +1426,29 @@ function AutorecallView({ t, state, disabled, onStage, onResetStaged, onEdit, on
       </section>}
       <p className="hd-policy-summary">{t("policy.summary", { master: t(state.contextualEnabled ? "switchOn" : "switchOff"), sources: sourceCount, triggers: enabledCount, n: n ?? "—", cap: cap ?? "—" })}</p>
     </section>
-    <DemoBuffer t={t} enabled={state.contextualEnabled} allowed={allowed} n={n} cap={cap} />
+    <LiveContextBuffer t={t} sessionId={sessionId} active={active} />
   </div>;
 }
 
-function MemoryView({
-  t,
-  state,
-  allOff,
-  disabled,
-  onStage,
-  onResetStaged,
-  onEdit,
-  onResetField,
-}: {
-  t: Translate;
-  state: CardState;
-  allOff: boolean | undefined;
-  disabled: boolean;
+type BehaviorProps = {
+  t: Translate; state: CardState; sessionId?: string | null; active?: boolean; disabled: boolean;
   onStage: (field: string, value: unknown) => void;
   onResetStaged: (field: string) => void;
   onEdit: (field: string, text: string) => void;
   onResetField: (field: string) => void;
-}) {
-  const eff = state.effective;
-  // The channel selectors need a source to act on; `none` is still the explicit "no automatic
-  // memory", so the controls explain that instead of pretending a depth would apply.
-  const channelsApply = state.enabled && state.autoInject !== "none";
+};
+function RecallView(props: BehaviorProps & { allOff: boolean | undefined }) {
+  const { t, state, disabled, onStage, onResetStaged, onEdit, onResetField, allOff } = props;
   const autoInject = effectiveAutoInject(state);
-  const showAllOff = allOff === true && autoInject !== "none" && state.enabledInForce;
-  const valueField = (field: ValueFieldName, value: FieldState, numeric = false, alsoDisabled = false) =>
-    valueFieldOf({ t, state, field, value, numeric, disabled: disabled || alsoDisabled, onEdit, onReset: onResetField });
-  return (
-    <>
-      {showAllOff ? (
-        <p style={allOffStyle} data-all-off="true">
-          {t("allChannelsOff")}
-        </p>
-      ) : null}
-      {autoInject === "none" ? (
-        <p style={allOffStyle} data-automatic-off="true">
-          {t("automaticOff")}
-        </p>
-      ) : null}
-      <Card title={t("automatic")}>
+  const valueField = (field: ValueFieldName, value: FieldState, numeric = false) =>
+    valueFieldOf({ t, state, field, value, numeric, disabled, onEdit, onReset: onResetField });
+  return <>
+    {allOff === true && state.enabledInForce && state.effective?.contextualEnabled === true && !state.unknownEffective.includes("contextualEnabled") ? <p style={allOffStyle} data-all-off="true">{t("allChannelsOff")}</p> : null}
+    <AutorecallView {...props} />
+    <details style={advancedStyle} data-compatibility="true">
+      <summary style={advancedSummaryStyle}>{t("compatibilitySettings")}</summary>
+      {autoInject === "none" ? <p style={allOffStyle} data-compatibility-off="true">{t("automaticOff")}</p> : null}
+      <Card>
         <SelectRow
           t={t}
           state={state}
@@ -1487,40 +1475,9 @@ function MemoryView({
           onReset={() => onResetStaged("autoInjectEveryTurn")}
         />
         {valueField("injectTimeoutMs", state.injectTimeoutMs, true)}
-        <SwitchRow
-          t={t}
-          state={state}
-          field="retainSessions"
-          label={t("retainSessions")}
-          hint={t("retainSessionsHint")}
-          checked={state.retainSessions}
-          disabled={disabled}
-          onChange={(next) => onStage("retainSessions", next)}
-          onReset={() => onResetStaged("retainSessions")}
-        />
       </Card>
-
-      <Card title={t("explicitRecall")}>
-        <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("explicitRecallHint")}</p>
-        <SelectRow
-          t={t}
-          state={state}
-          field="recallToolBudget"
-          id="hindsight-recall-tool-budget"
-          label={t("recallToolBudget")}
-          hint={t("recallToolBudgetHint")}
-          value={state.recallToolBudget}
-          options={RECALL_BUDGETS}
-          optionLabel={(option) => t(`recallBudget.${option}`)}
-          disabled={disabled}
-          onChange={(next) => onStage("recallToolBudget", next)}
-        />
-        {valueField("recallToolMaxTokens", state.recallToolMaxTokens, true)}
-      </Card>
-
-      <details style={advancedStyle}>
-        <summary style={advancedSummaryStyle}>{t("moreMemorySettings")}</summary>
-        <Card>
+    </details>
+    <Card title={t("historySettings")}>
           <SwitchRow
             t={t}
             state={state}
@@ -1546,6 +1503,23 @@ function MemoryView({
             onChange={(next) => onStage("rehydrateMode", next)}
             onReset={() => onResetStaged("rehydrateMode")}
           />
+    </Card>
+  </>;
+}
+function RetainView({ t, state, disabled, onStage, onResetStaged }: BehaviorProps) {
+  return <Card title={t("view.retain")}>
+    <p style={hintStyle}>{t("retainIntro")}</p>
+        <SwitchRow
+          t={t}
+          state={state}
+          field="retainSessions"
+          label={t("retainSessions")}
+          hint={t("retainSessionsHint")}
+          checked={state.retainSessions}
+          disabled={disabled}
+          onChange={(next) => onStage("retainSessions", next)}
+          onReset={() => onResetStaged("retainSessions")}
+        />
           <SwitchRow
             t={t}
             state={state}
@@ -1568,21 +1542,183 @@ function MemoryView({
             onChange={(next) => onStage("codeFactEnabled", next)}
             onReset={() => onResetStaged("codeFactEnabled")}
           />
-          <SwitchRow
-            t={t}
-            state={state}
-            field="optInOnly"
-            label={t("optInOnly")}
-            hint={t("optInOnlyHint")}
-            checked={state.optInOnly}
-            disabled={disabled}
-            onChange={(next) => onStage("optInOnly", next)}
-            onReset={() => onResetStaged("optInOnly")}
-          />
-        </Card>
-      </details>
-    </>
-  );
+  </Card>;
+}
+/** Descriptor-driven preferences, never required content, identifiers or executable tool calls. */
+export function ToolDefaultsEditor({ t, state, tool, disabled, onStage }: {
+  t: Translate; state: CardState; tool: string; disabled: boolean;
+  onStage: (field: string, value: unknown) => void;
+}) {
+  const fields = TOOL_DEFAULT_FIELDS[tool] ?? {};
+  const defaults = state.toolDefaults ?? {};
+  const selected = defaults[tool] ?? {};
+  const current = state.effective?.toolDefaults?.[tool] ?? {};
+  const currentKnown = state.effectiveRead === "ready" && state.effective?.toolDefaults !== undefined &&
+    !state.effective?.missing?.includes("toolDefaults");
+  const set = (name: string, value: unknown) => {
+    const next = { ...selected };
+    if (value === undefined) delete next[name]; else next[name] = value;
+    // These are alternative explicit argument groups, never simultaneous defaults.
+    if (name === "kind" && value !== undefined) delete next.types;
+    if (name === "types" && value !== undefined) delete next.kind;
+    const all = { ...defaults };
+    if (Object.keys(next).length) all[tool] = next; else delete all[tool];
+    onStage("toolDefaults", all);
+  };
+  const optionText = (value: string) => t(`toolDefaultValue.${value}`);
+  const display = (value: unknown) => value === undefined ? t("toolDefaultsUpstream")
+    : Array.isArray(value) ? (value.length ? value.map(item => optionText(String(item))).join(", ") : t("toolDefaultsNone"))
+    : typeof value === "boolean" ? t(value ? "switchOn" : "switchOff")
+    : typeof value === "string" && Object.values(fields).some(field => field.values?.includes(value)) ? optionText(value) : String(value);
+  const hasFilter = Object.hasOwn(fields, "kind") && Object.hasOwn(fields, "types");
+  const mode = Object.hasOwn(selected, "types") ? "types" : Object.hasOwn(selected, "kind") ? "kind" : "inherit";
+  return <div data-tool-defaults={tool}>
+    <p style={hintStyle}>{t("toolDefaultsHint")}</p>
+    {hasFilter ? <div style={controlRowStyle}>
+      <label style={labelStyle} htmlFor={`${tool}-filter`}>{t("toolDefaultsFilter")}</label>
+      <select id={`${tool}-filter`} style={selectStyleOf(disabled)} disabled={disabled} value={mode}
+        aria-describedby={`${tool}-filter-hint ${tool}-filter-note`}
+        onChange={event => {
+          const next = { ...selected }; delete next.kind; delete next.types;
+          if (event.target.value === "kind") next.kind = "all";
+          if (event.target.value === "types") next.types = ["world"];
+          const all = { ...defaults };
+          if (Object.keys(next).length) all[tool] = next; else delete all[tool];
+          onStage("toolDefaults", all);
+        }}>
+        <option value="inherit">{t("toolDefaultsInherit")}</option>
+        <option value="kind">{t("toolDefaultsKind")}</option>
+        <option value="types">{t("toolDefaultsTypes")}</option>
+      </select>
+      <p id={`${tool}-filter-hint`} style={hintStyle}>{t("toolDefaultsFilterHint")}</p>
+      <p id={`${tool}-filter-note`} style={hintStyle}>{t("toolDefaultsCurrent")}: {currentKnown ? display(current.types ?? current.kind) : t("unknownValue")}</p>
+    </div> : null}
+    {Object.entries(fields).filter(([name]) => !(tool === "hindsight_recall_facts" && (name === "budget" || name === "max_tokens")))
+      .filter(([name]) => !hasFilter || (name !== "kind" && name !== "types") || name === mode)
+      .map(([name, field]) => {
+        const id = `${tool}-default-${name}`;
+        const value = selected[name];
+        const label = t(`toolDefault.${name}`);
+        const number = typeof value === "number" ? value : Number(value);
+        const invalid = value !== undefined && (field.type === "integer"
+          ? typeof value !== "number" || !Number.isSafeInteger(number) || (field.min !== undefined && number < field.min) || (field.max !== undefined && number > field.max)
+          : field.type === "enum-array" && (!Array.isArray(value) || value.length < (field.min ?? 0) || value.length > (field.max ?? Infinity)));
+        const factory = field.default;
+        const hasHint = field.type === "integer" || field.type === "enum-array";
+        const describedBy = `${hasHint ? `${id}-hint ` : ""}${id}-note`;
+        const changed = JSON.stringify(value) !== JSON.stringify(current[name]);
+        return <div key={name} data-tool-default-field={name} style={controlRowStyle}>
+          <label style={labelStyle} htmlFor={id}>{label} <code style={hintStyle}>{name}</code></label>
+          {field.type === "integer" ? <>
+            <input id={id} type="number" step={1} min={field.min} max={field.max} value={value === undefined ? "" : String(value)}
+              disabled={disabled} style={{ ...selectStyleOf(disabled), backgroundImage: "none", cursor: "text" }}
+              aria-invalid={invalid || undefined} aria-describedby={`${id}-hint ${id}-note${invalid ? ` ${id}-error` : ""}`}
+              placeholder={t("toolDefaultsInherit")}
+              onChange={event => {
+                const text = event.target.value;
+                // Invalid text remains in the shared draft and blocks Save, not a stale last-valid value.
+                set(name, event.target.validity?.badInput ? "invalid" : text === "" ? undefined : /^-?\d+$/.test(text) ? Number(text) : text);
+              }} />
+            <p id={`${id}-hint`} style={hintStyle}>{t("toolDefaultsRange", { min: field.min ?? "—", max: field.max ?? "—" })}{name.includes("token") ? ` · ${t("toolDefaultsTokens")}` : ""}{name === "timeout_ms" ? ` · ${t("toolDefaultsMilliseconds")}` : ""}</p>
+            {invalid ? <p id={`${id}-error`} role="alert" style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)" }}>{t("toolDefaultsInvalid")}</p> : null}
+          </> : field.type === "enum-array" ? <fieldset id={id} disabled={disabled} style={{ border: 0, margin: 0, padding: 0 }} aria-describedby={describedBy}>
+            <legend style={srOnlyStyle}>{label}</legend>
+            {(field.values ?? []).map(option => <label key={option} style={{ ...labelStyle, display: "flex", alignItems: "center", gap: 6, minHeight: 24, fontWeight: 400 }}>
+              <input type="checkbox" aria-describedby={describedBy} checked={Array.isArray(value) && value.includes(option)} onChange={event => {
+                const previous = Array.isArray(value) ? value : [];
+                set(name, event.target.checked ? [...previous, option] : previous.filter(item => item !== option));
+              }} /> {optionText(option)}
+            </label>)}
+          </fieldset> : <select id={id} style={selectStyleOf(disabled)} disabled={disabled}
+            value={value === undefined ? "" : String(value)} aria-describedby={describedBy}
+            onChange={event => set(name, event.target.value === "" ? undefined : field.type === "boolean" ? event.target.value === "true" : event.target.value)}>
+            <option value="">{t("toolDefaultsInherit")}</option>
+            {(field.type === "boolean" ? ["true", "false"] : field.values ?? []).map(option =>
+              <option key={option} value={option}>{field.type === "boolean" ? t(option === "true" ? "switchOn" : "switchOff") : optionText(option)}</option>)}
+          </select>}
+          {field.type === "enum-array" ? <p id={`${id}-hint`} style={hintStyle}>{t("toolDefaultsFilterHint")}</p> : null}
+          {invalid && field.type === "enum-array" ? <p role="alert" style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)" }}>{t("toolDefaultsSelectOne")}</p> : null}
+          <p id={`${id}-note`} style={hintStyle} data-tool-default-origin={!currentKnown ? "unknown" : Object.hasOwn(current, name) ? "configured" : factory === undefined ? "upstream" : "factory"}>
+            {t("toolDefaultsCurrent")}: {currentKnown ? display(Object.hasOwn(current, name) ? current[name] : factory) : t("unknownValue")} — {t(!currentKnown ? "chip.unknown" : Object.hasOwn(current, name) ? "toolDefaultsConfigured" : factory === undefined ? "toolDefaultsUpstream" : "toolDefaultsFactory")}
+            {changed ? ` · ${t("afterSave")} ${value === undefined ? t("toolDefaultsInherit") : display(value)}` : ""}
+          </p>
+          <div><Button type="button" size="sm" variant="ghost" disabled={disabled || value === undefined}
+            aria-label={`${t("toolDefaultsReset")}: ${label}`} onClick={() => set(name, undefined)}>{t("toolDefaultsReset")}</Button></div>
+        </div>;
+      })}
+  </div>;
+}
+
+/** Group membership is presentation-only; aliases remain independent tools in catalogue order. */
+const TOOL_GROUPS = [
+  { id: "search", includes: (id: string) => !["hindsight_capture_initiative", "hindsight_ingest_document", "hindsight_sync_status", "hindsight_diagnose"].includes(id) },
+  { id: "write", includes: (id: string) => ["hindsight_capture_initiative", "hindsight_ingest_document"].includes(id) },
+  { id: "diagnostics", includes: (id: string) => ["hindsight_sync_status", "hindsight_diagnose"].includes(id) },
+] as const;
+
+function ToolsView({ t, state, disabled, onStage, onResetStaged, onEdit, onResetField, sessionId }: BehaviorProps & { sessionId?: string | null }) {
+  const valueField = (field: ValueFieldName, value: FieldState, numeric = false) =>
+    valueFieldOf({ t, state, field, value, numeric, disabled, onEdit, onReset: onResetField });
+  const disabledTools = normalizeDisabledTools(state.disabledTools);
+  return <Card title={t("toolsCatalogue")}>
+    <p style={hintStyle}>{t("toolsAvailabilityHint")}</p>
+    <FieldNote t={t} state={state} name="disabledTools" origin={fieldOriginOf(state, "disabledTools")} draft={state.effective?.disabledTools !== undefined && JSON.stringify(disabledTools) !== JSON.stringify(normalizeDisabledTools(state.effective.disabledTools)) ? formatFieldValue(t, "disabledTools", state.disabledTools) : undefined} />
+    <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => onResetStaged("disabledTools")}>{t("toolsReset")}</Button>
+    <div data-tools-catalogue="true">
+      {TOOL_GROUPS.map(group => <div key={group.id} data-tools-group={group.id} role="group" aria-labelledby={`hindsight-tools-group-${group.id}`}>
+        <h3 id={`hindsight-tools-group-${group.id}`} style={cardTitleStyle}>{t(`toolsGroup.${group.id}`)}</h3>
+        {HINDSIGHT_TOOL_CATALOGUE.filter(tool => group.includes(tool.id)).map(tool => {
+          const enabled = !disabledTools.includes(tool.id);
+          return <section key={tool.id} data-tool-id={tool.id} aria-labelledby={`${tool.id}-title`} style={{ borderTop: "0.5px solid var(--dsw-alias-border-l2)", padding: "12px 0", minWidth: 0 }}>
+            <div style={{ ...cardHeadStyle, flexWrap: "nowrap", minHeight: 44 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <h4 id={`${tool.id}-title`} style={{ ...labelStyle, margin: 0, overflowWrap: "anywhere" }}>{t(`toolName.${tool.id}`)}</h4>
+                <code style={{ ...effectiveValueStyle, display: "block", color: "var(--dsw-alias-label-tertiary)" }}>{tool.id}</code>
+              </div>
+              <Switch label={`${t("toolsEnabled")}: ${t(`toolName.${tool.id}`)} (${tool.id})`} checked={enabled} disabled={disabled}
+                describedBy={`${tool.id}-hint hindsight-disabledTools-note`} aria-describedby={`${tool.id}-hint hindsight-disabledTools-note`}
+                onChange={next => onStage("disabledTools", normalizeDisabledTools(next ? disabledTools.filter(id => id !== tool.id) : [...disabledTools, tool.id]))} />
+            </div>
+            <p id={`${tool.id}-hint`} style={hintStyle}>{t(`tool.${tool.id}`)}</p>
+            <ManualToolRunner t={t} tool={tool.id} sessionId={sessionId}
+              available={!disabled && state.effectiveRead === "ready" && !normalizeDisabledTools(state.effective?.disabledTools).includes(tool.id)}
+              defaults={savedRunDefaults(state.effective, tool.id)} />
+            <details style={advancedStyle} data-tool-configure={tool.id}>
+              <summary style={{ ...advancedSummaryStyle, minHeight: 44, boxSizing: "border-box" }}>{t("toolsConfigure")}</summary>
+              <ToolDefaultsEditor t={t} state={state} tool={tool.id} disabled={disabled} onStage={onStage} />
+              {tool.id === "hindsight_recall_facts" ? <>
+                <p style={hintStyle}>{t("explicitRecallHint")}</p>
+                <SelectRow
+                  t={t}
+                  state={state}
+                  field="recallToolBudget"
+                  id="hindsight-recall-tool-budget"
+                  label={t("recallToolBudget")}
+                  hint={t("recallToolBudgetHint")}
+                  value={state.recallToolBudget}
+                  options={RECALL_BUDGETS}
+                  optionLabel={(option) => t(`recallBudget.${option}`)}
+                  disabled={disabled}
+                  onChange={(next) => onStage("recallToolBudget", next)}
+                  onReset={() => onResetStaged("recallToolBudget")}
+                />
+                {valueField("recallToolMaxTokens", state.recallToolMaxTokens, true)}
+              </> : null}
+              <details style={advancedStyle} data-tool-reference={tool.id}>
+                <summary style={{ ...advancedSummaryStyle, minHeight: 24 }}>{t("toolsReference")}</summary>
+                {Object.keys(tool.parameters).length === 0 && Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).length === 0 ? <p style={hintStyle}>{t("toolsNoParameters")}</p> : <dl style={snapshotListStyle}>
+                  {Object.entries({ ...tool.parameters, ...Object.fromEntries(Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).map(name => [name, undefined])) }).map(([name]) => <div key={name} style={snapshotRowStyle}>
+                    <dt style={effectiveValueStyle}>{name}</dt><dd style={{ ...hintStyle, margin: 0 }}>{parameterReference(t, tool.id, name, (tool.parameters as Record<string, string>)[name], TOOL_DEFAULT_FIELDS[tool.id]?.[name])}</dd>
+                  </div>)}
+                </dl>}
+                <p style={hintStyle}>{t("toolsParameterHint")}</p>
+              </details>
+            </details>
+          </section>;
+        })}
+      </div>)}
+    </div>
+  </Card>;
 }
 
 /** The Connection view: mode, endpoint, bank, the local model, and the advanced host values. */
@@ -1646,7 +1782,7 @@ function ConnectionView({
           <p style={{ ...hintStyle, margin: "0 0 10px", overflowWrap: "anywhere" }}>
             {t("inForceNow")}{" "}
             <code style={effectiveValueStyle}>
-              {eff.serverMode === "daemon" ? `daemon · 127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
+              {eff.serverMode === "daemon" ? `${t("serverMode.daemon")} · 127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
             </code>
             {" · "}
             <code style={effectiveValueStyle}>{eff.bankId || t("bankPerRepo")}</code>
@@ -1771,7 +1907,7 @@ function SnapshotRow({ t, state, field, value }: { t: Translate; state: CardStat
   );
 }
 
-/** The Diagnostics view: reachability and the technical snapshot. No library list, no second status. */
+/** Connection diagnostics: reachability and the technical snapshot. No library list, no second status. */
 function DiagnosticsView({
   t,
   state,
@@ -1886,10 +2022,18 @@ function SaveFeedback({ t, state }: { t: Translate; state: CardState }) {
   );
 }
 
+const noCurrentSession = () => undefined;
+
 export function HindsightSection(props: SectionProps) {
   const { t } = props;
   const state = props.useHindsightCard((snapshot) => snapshot);
   const [view, setView] = useState<View>("overview");
+  const [recallVisited, setRecallVisited] = useState(false);
+  const selectView = (next: View) => {
+    if (next === "recall") setRecallVisited(true);
+    setView(next);
+  };
+  const sessionId = (props.useCurrentHindsightSessionId ?? noCurrentSession)();
   // The unsaved-draft guard deliberately lives in the plugin entrypoint (`index.tsx`), not here:
   // the host's Settings dialog unmounts this section on every close path, so an effect here would
   // drop the guard exactly while the controller still holds the draft. See `watchDirty`.
@@ -1909,15 +2053,15 @@ export function HindsightSection(props: SectionProps) {
       onSave={props.save}
       onDiscard={props.discard}
     >
-      {/* Styles are removed with the section. Widening requires an active Autorecall marker. */}
+      {/* Stable stylesheet nodes avoid reparsing Recall's rules on every tab switch. */}
       <style>{HINDSIGHT_CHROME_CSS}</style>
-      {view === "autorecall" && <style>{AUTORECALL_CSS}</style>}
+      <style>{AUTORECALL_CSS}</style>
       <style>
         {"[data-hindsight-page]{max-width:720px;width:100%;min-width:0}" +
           "[data-hindsight-nav]{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px;padding:0 0 6px}" +
           "@media (max-width:640px){[data-hindsight-page] [data-switch-row],[data-hindsight-page] [data-select-row]{flex-direction:column;align-items:stretch;gap:8px}[data-hindsight-page] [data-switch-row] button,[data-hindsight-page] [data-status-action] button{min-height:44px}}"}
       </style>
-      <div data-hindsight-page="true" data-hindsight-autorecall={view === "autorecall" ? "true" : undefined}>
+      <div data-hindsight-page="true" data-hindsight-autorecall={view === "recall" ? "true" : undefined}>
         <h2 style={titleStyle}>{t("title")}</h2>
         <p style={introStyle}>{t("description")}</p>
 
@@ -1927,7 +2071,17 @@ export function HindsightSection(props: SectionProps) {
           </p>
         ) : null}
 
-        <ViewNav t={t} view={view} onSelect={setView} />
+        <ViewNav t={t} view={view} onSelect={selectView} />
+
+        {/* Keep the costly native-control subtree at a stable React position after first use.
+            Hidden panels cannot paint/focus; their read-only observer is explicitly inactive. */}
+        <div key="recall-panel" data-recall-panel="true" hidden={view !== "recall"}>
+          {(recallVisited || view === "recall") && <RecallView
+            t={t} state={state} allOff={allOff} sessionId={sessionId} active={view === "recall"}
+            disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField}
+            onEdit={props.edit} onResetField={props.resetField}
+          />}
+        </div>
 
         {state.pending === undefined ? null : (
           <ConfirmTarget t={t} pending={state.pending} onConfirm={props.confirmPending} onCancel={props.cancelPending} />
@@ -1954,22 +2108,26 @@ export function HindsightSection(props: SectionProps) {
               onCancelRemove={props.cancelRemove}
               onConfirmRemove={props.confirmRemove}
             />
-            <OverviewSummary t={t} state={state} daemon={daemon} />
-          </>
-        ) : view === "memory" ? (
-          <MemoryView
+            <OverviewSummary t={t} state={state} daemon={daemon} sessionId={sessionId} />
+            <Card title={t("scopeSettings")}>
+          <SwitchRow
             t={t}
             state={state}
-            allOff={allOff}
+            field="optInOnly"
+            label={t("optInOnly")}
+            hint={t("optInOnlyHint")}
+            checked={state.optInOnly}
             disabled={disabled}
-            onStage={props.stage}
-            onResetStaged={props.resetStagedField}
-            onEdit={props.edit}
-            onResetField={props.resetField}
+            onChange={(next) => props.stage("optInOnly", next)}
+            onReset={() => props.resetStagedField("optInOnly")}
           />
-        ) : view === "autorecall" ? (
-          <AutorecallView t={t} state={state} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
+            </Card>
+          </>
+        ) : view === "retain" || view === "tools" ? (
+          view === "retain" ? <RetainView t={t} state={state} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
+            : <ToolsView t={t} state={state} sessionId={sessionId} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
         ) : view === "connection" ? (
+          <>
           <ConnectionView
             t={t}
             state={state}
@@ -1982,11 +2140,11 @@ export function HindsightSection(props: SectionProps) {
             onRequestStage={props.requestStage}
             onRemoveToken={props.removeToken}
           />
-        ) : (
           <DiagnosticsView t={t} state={state} daemon={daemon} disabled={disabled} onCheck={props.checkEndpoint} />
-        )}
+          </>
+        ) : null}
 
-        {view === "autorecall" && <div className="hd-actions"><Button className="hd-demo-button" type="button" variant="outline" disabled={!state.dirty || disabled} onClick={props.discard}>{t("policy.discard")}</Button></div>}
+        {view === "recall" && <div className="hd-actions"><Button className="hd-demo-button" type="button" variant="outline" disabled={!state.dirty || disabled} onClick={props.discard}>{t("policy.discard")}</Button></div>}
         <SaveFeedback t={t} state={state} />
       </div>
     </SettingsForm>

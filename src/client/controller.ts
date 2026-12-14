@@ -1,3 +1,5 @@
+import { sameToolDefaults, validToolDefaults, type ToolDefaults } from "../tool-settings";
+import { normalizeDisabledTools, sameDisabledTools, type HindsightToolId } from "../tool-settings";
 import { AUTORECALL_KEYS, AUTORECALL_SWITCHES, AUTORECALL_NUMBERS, AUTORECALL_TRIGGERS, AUTORECALL_DEFAULTS, type AutorecallSettings } from "../autorecall-fields";
 /**
  * The settings page's state machine, with no React in it.
@@ -137,6 +139,8 @@ export interface CardState extends FormShell, Omit<AutorecallSettings, "contextu
 
   rehydrateMode: string;
   logLevel: string;
+  disabledTools: HindsightToolId[];
+  toolDefaults?: ToolDefaults;
   enabled: boolean;
   enabledInForce: boolean;
   enabledStagedOff: boolean;
@@ -257,6 +261,8 @@ const STAGED_FIELDS = [
   "logLevel",
   "llmChoice",
   "enabled",
+  "disabledTools",
+  "toolDefaults",
   "autoInjectEveryTurn",
   "retainSessions",
   "compactionAware",
@@ -595,7 +601,7 @@ export class HindsightCardController {
    */
   stage(field: string, value: unknown): void {
     if (!(STAGED_FIELDS as readonly string[]).includes(field)) return;
-    this.staged.set(field, value);
+    this.staged.set(field, field === "disabledTools" ? normalizeDisabledTools(value) : value);
     this.factoryResets.delete(field);
     this.failed = false;
     this.savedAt = undefined;
@@ -603,6 +609,30 @@ export class HindsightCardController {
     this.saveBlocked = undefined;
     this.persistDraft();
     this.publish();
+  }
+
+  /** Stage a preference without losing sibling tools; recall selectors form one group. */
+  stageToolDefault(tool: string, key: string, value: unknown): void {
+    const current = this.effective("toolDefaults") as ToolDefaults | undefined;
+    const next = { ...current, [tool]: { ...current?.[tool], [key]: value } };
+    if (tool === "hindsight_recall_facts") {
+      if (key === "kind") delete next[tool].types;
+      if (key === "types") delete next[tool].kind;
+    }
+    this.stage("toolDefaults", next);
+  }
+
+  /** Reset means remove this override, not pin a fabricated required argument. */
+  resetToolDefault(tool: string, key?: string): void {
+    const current = this.effective("toolDefaults") as ToolDefaults | undefined;
+    const next = { ...current };
+    if (key === undefined) delete next[tool];
+    else {
+      next[tool] = { ...next[tool] };
+      delete next[tool][key];
+      if (!Object.keys(next[tool]).length) delete next[tool];
+    }
+    this.stage("toolDefaults", next);
   }
 
   /**
@@ -1061,6 +1091,7 @@ export class HindsightCardController {
     // Bounds are checked BEFORE the mutation: a port outside 1..65535 or a sub-500 ms budget is
     // refused and named, instead of being written and breaking the next profile load (G-09).
     this.invalidFields = this.outOfBoundsFields();
+    if (this.staged.has("toolDefaults") && !validToolDefaults(this.staged.get("toolDefaults"))) this.invalidFields.push("toolDefaults");
     if (this.invalidFields.length) {
       this.failed = true;
       this.saveBlocked = "invalid";
@@ -1082,8 +1113,12 @@ export class HindsightCardController {
     const pageUrl = String(this.scope.getSnapshot().value?.apiUrl ?? "").trim();
     const clearsPageUrl = urlOp !== undefined && (urlOp.op === "unset" || typedUrl === "");
     const fallbackUrl = clearsPageUrl ? this.effectiveConfig?.targetFallback?.apiUrl?.trim() : "";
+    // targetFallback is resolved too: a nonempty Cloud default is not an inherited
+    // self-hosted endpoint. Clearing a page URL must not turn a custom server into Cloud.
+    const safeFallbackOrigin = endpointLabel(fallbackUrl ?? "");
+    const safeFallbackUrl = !!fallbackUrl && safeFallbackOrigin !== "—" && safeFallbackOrigin !== "https://api.hindsight.vectorize.io";
     const namesAnEndpoint =
-      typedUrl !== "" || !!fallbackUrl ||
+      typedUrl !== "" || safeFallbackUrl ||
       (!clearsPageUrl && (pageUrl !== "" || this.effectiveConfig?.apiUrlExplicit === true));
     // A host that ANSWERED the question blocks the save on the answer. An older host half does not
     // carry `apiUrlExplicit`, and there the only evidence left is an empty resolved URL — the
@@ -1094,7 +1129,7 @@ export class HindsightCardController {
     // unrelated tab. Saving recall controls cannot introduce Cloud fallback when it writes no
     // endpoint or mode operation; refusing that save would force an unrelated connection edit.
     const changesConnection = plan.ops.some(op => op.path[0] === "serverMode" || op.path[0] === "apiUrl");
-    if (changesConnection && mode === "self-hosted" && !namesAnEndpoint && (canJudgeEndpoint || noEndpointAtAll)) {
+    if (changesConnection && mode === "self-hosted" && !namesAnEndpoint && (clearsPageUrl || canJudgeEndpoint || noEndpointAtAll)) {
       this.saveBlocked = "endpoint";
       this.publish();
       return;
@@ -1180,7 +1215,7 @@ export class HindsightCardController {
       // names are filtered defensively in case an older draft carried one.
       if (field === "bankIdConfirmed" || field === "apiUrlConfirmed") continue;
       // A control put back on the value in force plans no write (G-15).
-      if (value === this.inForce(field) && !this.effectiveConfig?.missing?.includes(field)) continue;
+      if ((field === "toolDefaults" ? sameToolDefaults(value, this.inForce(field)) : field === "disabledTools" ? sameDisabledTools(value, this.inForce(field)) : value === this.inForce(field)) && !this.effectiveConfig?.missing?.includes(field)) continue;
       user.push({ op: "set", path: [field], value });
     }
     user.push(...this.formFieldOps());
@@ -1230,8 +1265,8 @@ export class HindsightCardController {
       const key = op.path[0];
       if (typeof key !== "string" || !isRuntimeKey(key)) continue;
       // A legacy whole-page document keeps deciding every key it predates; the later automatic
-      // recall group and channel keys need explicit ownership. Unrelated saves leave them alone.
-      if (adopted && !(AUTORECALL_KEYS as readonly string[]).includes(key)) continue;
+      // recall group and tool visibility need explicit ownership. Unrelated saves leave them alone.
+      if (adopted && key !== "disabledTools" && key !== "toolDefaults" && !(AUTORECALL_KEYS as readonly string[]).includes(key)) continue;
       if (op.op === "set") next.add(key);
       else next.delete(key);
     }
@@ -1396,6 +1431,9 @@ export class HindsightCardController {
     const staged: Array<[string, DraftScalar]> = [];
     for (const [field, value] of this.staged) {
       if (!DRAFT_POLICY.stagedFields.has(field)) continue;
+      // Draft storage remains scalar-only: this one typed array uses a JSON string envelope.
+      if (field === "toolDefaults") { staged.push([field, JSON.stringify(value)]); continue; }
+      if (field === "disabledTools") { staged.push([field, JSON.stringify(normalizeDisabledTools(value))]); continue; }
       if (typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) {
         staged.push([field, value]);
       }
@@ -1449,7 +1487,13 @@ export class HindsightCardController {
       clearDraft();
       return;
     }
-    for (const [field, value] of draft.staged) this.staged.set(field, value);
+    for (const [field, value] of draft.staged) {
+      if (field === "toolDefaults") {
+        try { const parsed = JSON.parse(String(value)); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) this.staged.set(field, parsed); } catch { /* malformed envelope is not a choice */ }
+      } else if (field === "disabledTools") {
+        try { this.staged.set(field, normalizeDisabledTools(JSON.parse(String(value)))); } catch { /* malformed draft is not a choice */ }
+      } else this.staged.set(field, value);
+    }
     const actions = this.form.actions();
     for (const [field, text] of draft.edits) {
       actions.edit(field, text);
@@ -1527,6 +1571,7 @@ export class HindsightCardController {
    */
   private pageOwns(field: string): boolean {
     const value = this.scope.getSnapshot().value;
+    if (field === "disabledTools" || field === "toolDefaults") return parseOwnedFields(value?.ownedFields).has(field);
     if ((AUTORECALL_KEYS as readonly string[]).includes(field)) {
       return parseOwnedFields(value?.ownedFields).has(field as (typeof AUTORECALL_KEYS)[number]);
     }
@@ -1572,7 +1617,7 @@ export class HindsightCardController {
     const boolean = (field: string): boolean => this.effective(field) === true;
     // Compared with the value IN FORCE, not with the document: a select moved back to what memory
     // already uses is not a pending change (G-15).
-    const stagedDirty = [...this.staged].some(([field, value]) => value !== this.inForce(field));
+    const stagedDirty = [...this.staged].some(([field, value]) => field === "toolDefaults" ? !sameToolDefaults(value, this.inForce(field)) : field === "disabledTools" ? !sameDisabledTools(value, this.inForce(field)) : value !== this.inForce(field));
     return {
       available: shell.available,
       writable: shell.writable,
@@ -1597,6 +1642,8 @@ export class HindsightCardController {
       contextualRenewalPercent: this.form.field("contextualRenewalPercent"), contextualNewEntries: this.form.field("contextualNewEntries"),
       rehydrateMode: String(this.effective("rehydrateMode") ?? DEFAULT_SETTINGS.rehydrateMode),
       logLevel: String(this.effective("logLevel") ?? DEFAULT_SETTINGS.logLevel),
+      disabledTools: normalizeDisabledTools(this.effective("disabledTools")),
+      toolDefaults: (this.effective("toolDefaults") ?? {}) as ToolDefaults,
       enabled: boolean("enabled"),
       enabledInForce: this.inForce("enabled") === true,
       enabledStagedOff: this.staged.get("enabled") === false,

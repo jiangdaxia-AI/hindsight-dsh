@@ -11,7 +11,8 @@ const query = z.object({ wireQuery: z.string(), I: z.array(z.string()), provenan
 }, "Invalid final query provenance");
 export const contextualRecordSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("entry"), entry }).strict(),
-  z.object({ type: z.literal("started"), searchId: z.string(), namespace, query }).strict(),
+  // Older journals lack dispatch budgets; never infer one from today's configuration.
+  z.object({ type: z.literal("started"), searchId: z.string(), namespace, query, budget: z.enum(["low", "mid", "high"]).optional() }).strict(),
   z.object({ type: z.literal("success"), searchId: z.string(), facts: z.array(fact), control: control.optional() }).strict(),
   z.object({ type: z.literal("prepared"), deliveryId: controlId, searchId: z.string(), messageId: controlId, ids: z.array(z.string()) }).strict(),
   z.object({ type: z.literal("admitted"), deliveryId: controlId }).strict(),

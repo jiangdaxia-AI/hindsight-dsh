@@ -1,3 +1,4 @@
+import { normalizeToolDefaults, normalizeDisabledTools } from "./tool-settings";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * The settings page's read-only view of the EFFECTIVE configuration.
@@ -22,6 +23,7 @@ import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload, t
 /** The resolved values, as the page reads them. */
 export type ConfigView = AutorecallSettings & Pick<
   Config,
+  | "toolDefaults"
   | "serverMode"
   | "disabled"
   | "apiUrl"
@@ -65,6 +67,7 @@ export function effectiveConfigOf(
 ): EffectiveConfig {
   return {
     source,
+    toolDefaults: normalizeToolDefaults(cfg.toolDefaults),
     ...autorecallOf(cfg),
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
@@ -119,6 +122,8 @@ export interface ConfigViewDeps {
   scope?(): { bankId?: string; directory?: string };
   /** Whether this plugin's own saved settings are the layer in force. */
   adopted(): boolean;
+  /** Actual host registration preference, NOT the shared memory file config. */
+  toolPreferences?(): unknown;
   targetFallback?(): TargetFallback;
   pageFields?(cfg: ConfigView): string[];
 }
@@ -146,6 +151,7 @@ export function handleConfigRequest(request: Request, deps: ConfigViewDeps): Res
     return json({
       ok: true,
       ...effectiveConfigOf(cfg, adopted ? "page" : "file", deps.scope?.()),
+      ...(deps.toolPreferences === undefined ? { missing: ["disabledTools"] } : { disabledTools: normalizeDisabledTools(deps.toolPreferences()) }),
       // #14: what the target would be with the page's layer removed — the confirmation dialog's
       // "before" side. #16: which keys the page's projection actually supplies. Two independent
       // answers to two different questions, both optional so an older host half can omit them.

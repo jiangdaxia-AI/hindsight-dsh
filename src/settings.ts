@@ -1,3 +1,5 @@
+import { TOOL_DEFAULT_FIELDS, normalizeToolDefaults, type ToolDefaultField } from "./tool-settings";
+import { HINDSIGHT_TOOL_IDS, normalizeDisabledTools } from "./tool-settings";
 import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SWITCHES, AUTORECALL_TRIGGERS, AUTORECALL_DEPTHS, autorecallOf } from "./autorecall-fields";
 /**
  * The host half's configuration surface: one Schemastery schema, and the projection of its values
@@ -36,6 +38,20 @@ function enumOf<T extends string>(members: readonly T[]) {
   return z.union(members.map((member) => z.const(member)));
 }
 
+/** Native JSON-safe schema: no callback transforms survive the Settings wire. */
+function toolDefaultField(field: ToolDefaultField): any {
+  if (field.type === "boolean") return z.boolean();
+  if (field.type === "enum") return enumOf(field.values!);
+  if (field.type === "enum-array") return z.array(enumOf(field.values!)).min(field.min!).max(field.max!).default(undefined as never);
+  // Schemastery step is relative to min; all these integer floors are integers.
+  return z.number().step(1).min(field.min!).max(field.max!);
+}
+export const ToolDefaultsSchema = z.object(Object.fromEntries(
+  Object.entries(TOOL_DEFAULT_FIELDS).map(([tool, fields]) => [tool,
+    z.object(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, toolDefaultField(field)]))).default(undefined as never),
+  ]),
+));
+
 const Config = z.object({
   ...Object.fromEntries(AUTORECALL_SWITCHES.map(key => [key, z.boolean().default(AUTORECALL_DEFAULTS[key]).volatile()])),
   ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, enumOf(AUTORECALL_DEPTHS).default("off").volatile()])),
@@ -60,6 +76,10 @@ const Config = z.object({
     .description(
       "The setting keys this page has saved, as JSON. The page is authoritative for exactly these fields; every other field stays the shared config file's. Written by the page, not a user preference."
     ),
+  toolDefaults: ToolDefaultsSchema.default({}).volatile()
+    .description("Optional safe defaults per tool. Explicit call arguments win. Empty inherits runtime behavior."),
+  disabledTools: z.array(enumOf(HINDSIGHT_TOOL_IDS)).default([]).volatile()
+    .description("Individual Hindsight tool ids to hide from the agent. Empty enables every tool; this does not run tools or change automatic recall."),
   enabled: z
     .boolean()
     .default(DEFAULT_SETTINGS.enabled)
@@ -257,6 +277,9 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   for (const key of AUTORECALL_KEYS) if (owned.has(key) && value[key] !== undefined) (raw as Record<string, unknown>)[key] = contextual[key];
   // Presence, not truthiness: `false` and `0` are real choices, and `enabled: false` has to be able
   // to turn memory off.
+  // New fields are never implicitly owned by legacy whole-page adoption.
+  if (owned.has("toolDefaults") && value.toolDefaults !== undefined) raw.toolDefaults = normalizeToolDefaults(value.toolDefaults);
+  if (owned.has("disabledTools") && value.disabledTools !== undefined) raw.disabledTools = normalizeDisabledTools(value.disabledTools);
   if (supplies("enabled") && value.enabled !== undefined) raw.disabled = value.enabled === false;
   if (supplies("serverMode") && value.serverMode !== undefined) raw.serverMode = value.serverMode;
   if (supplies("apiPort") && value.apiPort !== undefined) raw.apiPort = value.apiPort;

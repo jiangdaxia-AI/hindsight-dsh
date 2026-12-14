@@ -1,9 +1,9 @@
 import { AUTORECALL_DEFAULTS } from "../autorecall-fields";
 /**
- * The four views of the memory console, rendered.
+ * The five views of the memory console, rendered.
  *
- * One page state machine (`HindsightCardController`) feeds four views over the same draft:
- * Overview, Memory, Connection, Diagnostics. This file pins what each view must SHOW — the single
+ * One page state machine (`HindsightCardController`) feeds five views over the same draft:
+ * Overview, Recall, Retain, Tools, Connection. This file pins what each view must SHOW — the single
  * truthful status projection and its action, the library list on the first screen, canonical
  * provenance for switches/selects, the host modal for a target move, the all-off fact, and the
  * revision-conflict comparison. Geometry and the real primitives belong to the browser pass.
@@ -155,6 +155,8 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
     ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    disabledTools: [],
+    toolDefaults: {},
     available: true,
     writable: true,
     dirty: false,
@@ -223,7 +225,7 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
   };
 }
 
-function page(state: CardState, view: "overview" | "memory" | "autorecall" | "connection" | "diagnostics" = "overview") {
+function page(state: CardState, view: "overview" | "recall" | "retain" | "tools" | "connection" = "overview") {
   const props = {
     t,
     useHindsightCard: <S,>(selector: (snapshot: CardState) => S) => selector(state),
@@ -275,41 +277,43 @@ function buttonIndex(seen: Seen[], label: string): number {
 }
 
 describe("shared buffer-preview chrome", () => {
-  it.each(["overview", "memory", "autorecall", "connection", "diagnostics"] as const)("shares the approved palette in %s without widening other views", (view) => {
+  it.each(["overview", "recall", "retain", "tools", "connection"] as const)("shares the native chrome in %s with stable plugin dialog geometry", (view) => {
     const { seen } = page(cardState(), view);
     const styles = seen.filter(item => item.type === "style").map(item => item.props.children);
     expect(styles).toContain(HINDSIGHT_CHROME_CSS);
-    expect(styles.includes(AUTORECALL_CSS)).toBe(view === "autorecall");
+    // Keep rules mounted across tabs; only the active Recall marker applies them.
+    expect(styles).toContain(AUTORECALL_CSS);
     const root = seen.find(item => item.props["data-hindsight-page"] === "true");
-    expect(root?.props["data-hindsight-autorecall"]).toBe(view === "autorecall" ? "true" : undefined);
+    expect(root?.props["data-hindsight-autorecall"]).toBe(view === "recall" ? "true" : undefined);
   });
 
   it("keeps theme, focus and readout rules plugin-scoped and the width exception separate", () => {
-    expect(HINDSIGHT_CHROME_CSS).toContain("--hd-bg:#0b0b0d");
-    expect(HINDSIGHT_CHROME_CSS).toContain("--dsw-alias-settings-card-fill:var(--hd-frame)");
+    expect(HINDSIGHT_CHROME_CSS).toContain("--hd-bg:var(--dsw-alias-bg-base)");
+    expect(HINDSIGHT_CHROME_CSS).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(HINDSIGHT_CHROME_CSS).not.toMatch(/--dsw-[\w-]+\s*:/);
     expect(HINDSIGHT_CHROME_CSS).toContain("button,input,select,summary,[tabindex]");
     expect(HINDSIGHT_CHROME_CSS).toContain("[data-hindsight-page] [data-effective-field] dd");
-    expect(HINDSIGHT_CHROME_CSS).not.toContain("data-shortcut-modal");
+    expect(HINDSIGHT_CHROME_CSS).toContain(':has([data-hindsight-page])');
     expect(HINDSIGHT_CHROME_CSS).not.toContain(".hd-layout");
-    expect(AUTORECALL_CSS).toContain(':has([data-hindsight-autorecall="true"])');
+    expect(AUTORECALL_CSS).not.toContain('data-shortcut-modal');
   });
 
   it("gives native cards the inspector heading rhythm and wrapping actions", () => {
-    const { seen } = page(cardState(), "diagnostics");
+    const { seen } = page(cardState(), "connection");
     const heading = seen.find(item => item.type === "h3" && item.props.children === "reachability");
-    expect(heading?.props.style).toMatchObject({ fontSize: 17, fontWeight: 650 });
+    expect(heading?.props.style).toMatchObject({ fontSize: 16, fontWeight: 500 });
     const header = seen.find(item => item.type === "div" && (item.props.style as Record<string, unknown> | undefined)?.justifyContent === "space-between");
     expect(header?.props.style).toMatchObject({ flexWrap: "wrap", minWidth: 0 });
   });
 });
 
-describe("one page, four views", () => {
-  it("opens on Overview, with a four-item index and the first item current", () => {
+describe("one page, five views", () => {
+  it("opens on Overview, with a five-item index and the first item current", () => {
     const { html, seen } = page(cardState({ libraries: { ...cardState().libraries, rows: [ROW] } }));
     const labels = seen
       .filter((element) => element.type === "button" && String(element.props["data-view"] ?? "") !== "")
       .map((element) => String(element.props["data-view"]));
-    expect(labels).toEqual(["overview", "memory", "autorecall", "connection", "diagnostics"]);
+    expect(labels).toEqual(["overview", "recall", "retain", "tools", "connection"]);
     expect(html).toContain('data-view="overview"');
     expect(html).toMatch(/data-view="overview"[^>]*aria-current="page"/);
     // The other views are not mounted: the page shows one view over one form, not four hidden forms.
@@ -325,9 +329,9 @@ describe("one page, four views", () => {
   });
 
   it("renders the other three views from the same state", () => {
-    expect(page(cardState(), "memory").html).toContain("explicitRecall");
+    expect(page(cardState(), "tools").html).toContain("toolsCatalogue");
     expect(page(cardState(), "connection").html).toContain("connectionHint");
-    expect(page(cardState(), "diagnostics").html).toContain("reachability");
+    expect(page(cardState(), "connection").html).toContain("reachability");
   });
 });
 
@@ -413,6 +417,36 @@ describe("the status projection (UI-02, UI-04)", () => {
   });
 });
 
+describe("independent effective contextual recall summary", () => {
+  it("shows the contextual master and session independently of legacy injection", () => {
+    const state = cardState({ effective: { ...IN_FORCE, contextualEnabled: true, autoInject: "none", contextualTriggerNewUser: "high" } });
+    const overview = page(state);
+    expect(overview.html).toContain('data-effective-field="contextualEnabled"');
+    expect(overview.html).toContain("summaryCompatibility");
+    expect(overview.html).toContain("live.noSession");
+    expect(overview.html).not.toContain('data-automatic-off="true"');
+    expect(overview.html).not.toContain("automaticOff");
+    const recall = page(state, "recall");
+    expect(recall.html).toContain('data-compatibility-off="true"');
+    expect(recall.html).not.toContain('data-automatic-off="true"');
+    expect(recall.html).not.toContain('data-all-off="true"');
+  });
+  it("warns on eight applied off triggers regardless of legacy injection", () => {
+    const state = cardState({ effective: { ...IN_FORCE, contextualEnabled: true, autoInject: "none" } });
+    expect(page(state).html).toContain('data-all-off="true"');
+    expect(page(state, "recall").html).toContain('data-all-off="true"');
+    expect(page(cardState({ effective: { ...IN_FORCE, contextualEnabled: false } })).html).not.toContain('data-all-off="true"');
+    expect(page({ ...state, unknownEffective: ["contextualTriggerNewUser"] }).html).not.toContain('data-all-off="true"');
+    const missing = { ...IN_FORCE, contextualEnabled: true } as Record<string, unknown>;
+    delete missing.contextualTriggerNewUser;
+    expect(page(cardState({ effective: missing as unknown as EffectiveConfigPayload })).html).not.toContain('data-all-off="true"');
+  });
+  it("does not turn a missing contextual master into off", () => {
+    const unknown = page(cardState({ unknownEffective: ["contextualEnabled"], effective: { ...IN_FORCE, contextualEnabled: false } }));
+    expect(unknown.html).toMatch(/data-effective-field="contextualEnabled"[^>]*>.*?unknownValue/);
+  });
+});
+
 describe("the library list is on the first screen (UI-03)", () => {
   it("shows the rows, their counts and the delete control in Overview", () => {
     const { html } = page(cardState({ libraries: { ...cardState().libraries, rows: [ROW], endpoint: "http://127.0.0.1:9077" } }));
@@ -425,7 +459,7 @@ describe("the library list is on the first screen (UI-03)", () => {
 
   it("keeps Diagnostics to reachability — no second library list", () => {
     const state = cardState({ libraries: { ...cardState().libraries, rows: [ROW] } });
-    const diagnostics = page(state, "diagnostics");
+    const diagnostics = page(state, "connection");
     expect(diagnostics.html).toContain("reachability");
     expect(diagnostics.html).not.toContain("coding-agent::hindsight-dsh");
     expect(diagnostics.html).not.toContain("libraryRemove: hindsight-dsh");
@@ -442,7 +476,7 @@ describe("canonical provenance on every control (UI-01)", () => {
       enabledInForce: false,
       effective: { ...IN_FORCE, enabled: false },
     });
-    const { seen } = page(state, "memory");
+    const { seen } = page(state, "retain");
     // A switch whose value is `off` is not proof that this page owns it; the manifest is.
     expect(note(seen, "retainSessions")?.["data-origin"]).toBe("page");
     // The master switch lives in the status card (Overview); the same data rule applies there.
@@ -455,21 +489,21 @@ describe("canonical provenance on every control (UI-01)", () => {
       effective: { ...IN_FORCE, pageFields: ["autoInject"] },
       ownedFields: [],
     });
-    expect(note(page(projected, "memory").seen, "autoInject")?.["data-origin"]).toBe("page");
+    expect(note(page(projected, "recall").seen, "autoInject")?.["data-origin"]).toBe("page");
 
     const known = cardState({ effective: { ...IN_FORCE, pageFields: [] } });
-    expect(note(page(known, "memory").seen, "autoInject")?.["data-origin"]).toBe("inherited");
+    expect(note(page(known, "recall").seen, "autoInject")?.["data-origin"]).toBe("inherited");
 
     const unresolved = cardState({ effective: { ...IN_FORCE } });
-    expect(note(page(unresolved, "memory").seen, "autoInject")?.["data-origin"]).toBe("resolved");
+    expect(note(page(unresolved, "recall").seen, "autoInject")?.["data-origin"]).toBe("resolved");
 
     const unknown = cardState({ unknownEffective: ["autoInject"] });
-    expect(note(page(unknown, "memory").seen, "autoInject")?.["data-origin"]).toBe("unknown");
+    expect(note(page(unknown, "recall").seen, "autoInject")?.["data-origin"]).toBe("unknown");
 
     const factoryEffective = { ...IN_FORCE, pageFields: [] } as Record<string, unknown>;
     delete factoryEffective.autoInject;
     const factory = cardState({ effective: factoryEffective as unknown as EffectiveConfigPayload });
-    expect(note(page(factory, "memory").seen, "autoInject")?.["data-origin"]).toBe("factory");
+    expect(note(page(factory, "recall").seen, "autoInject")?.["data-origin"]).toBe("factory");
   });
 
 
@@ -527,7 +561,9 @@ describe("layout promises the page can test structurally", () => {
   it("ships the container rule, the narrow fallback and the 44px touch target", () => {
     const { html } = page(cardState());
     expect(html).not.toContain("container-type:inline-size");
-    expect(html).not.toContain("@container");
+    expect(html).toContain("@container hindsight-v2");
+    // Rules are stable across navigation; Overview does not opt into their container.
+    expect(page(cardState()).seen.find(item => item.props["data-hindsight-page"] === "true")?.props["data-hindsight-autorecall"]).toBeUndefined();
     expect(html).toContain("@media (max-width:640px)");
     expect(html).toContain("min-height:44px");
     // All plugin views now use the approved preview's visible keyboard focus treatment.
@@ -605,7 +641,7 @@ describe("controller-to-view mode transitions", () => {
       expect(page(state()).html).toContain("checkNow");
       expect(page(state()).html).not.toContain("setupStart");
       expect(page(state(), "connection").html).toContain("daemonLlm");
-      expect(page(state(), "diagnostics").html).toContain('data-effective-field="apiUrl"');
+      expect(page(state(), "connection").html).toContain('data-effective-field="apiUrl"');
       await face.runSetup();
       expect(writes).toHaveLength(0);
       expect(state().serverMode).toBe("daemon");

@@ -15,6 +15,7 @@
  * (core/survey.ts).
  */
 import { z } from "zod";
+import { mergeToolDefaults, TOOL_DEFAULT_FIELDS, type ToolDefaults } from "./tool-defaults";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -194,6 +195,7 @@ export function buildKnowledgeTools(
   client: HindsightClient,
   bankId: string,
   opts: {
+    toolDefaults?: ToolDefaults;
     repoDir?: string;
     harness?: string;
     stampFor?: () => RetainStamp;
@@ -230,9 +232,10 @@ export function buildKnowledgeTools(
         "nothing to run.",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
-      handler: async () => {
+      handler: async (args) => {
         try {
-          return ok(await syncStatus(client, bankId, opts.repoDir ?? process.cwd()));
+          const status = await syncStatus(client, bankId, opts.repoDir ?? process.cwd());
+          return ok(args.include_details === false ? { synced: status.synced } : status);
         } catch (e) {
           return err(e);
         }
@@ -247,7 +250,7 @@ export function buildKnowledgeTools(
         "other secret values are never returned.",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
-      handler: async (_args: Record<string, never>) => {
+      handler: async (args: Record<string, unknown>) => {
         const configPath =
           process.env.HINDSIGHT_CONFIG || join(homedir(), ".hindsight", "coding-agent.json");
         const harness = opts.harness ?? "unknown";
@@ -278,14 +281,14 @@ export function buildKnowledgeTools(
             api_token_in_use: Boolean(client.apiToken),
             api_token_matches_config: client.apiToken === cfg.apiToken,
           },
-          environment: {
+          ...(args.include_environment === false ? {} : { environment: {
             config_override: Boolean(process.env.HINDSIGHT_CONFIG),
             hooks_disabled: Boolean(process.env.HINDSIGHT_DISABLE_HOOKS),
             log_level: process.env.HINDSIGHT_LOG_LEVEL ?? null,
             diagnostics_file: diagFilePath(),
             channel_id_configured: Boolean(process.env.HINDSIGHT_CHANNEL_ID),
             user_id_configured: Boolean(process.env.HINDSIGHT_USER_ID),
-          },
+          } }),
         });
       },
     },
@@ -302,11 +305,11 @@ export function buildKnowledgeTools(
         crediting,
       inputSchema: { query: z.string().describe("what to look for") },
       annotations: READ_ONLY_ANNOTATIONS,
-      handler: async (args: { query: string }) => {
+      handler: async (args: { query: string; limit?: number; timeout_ms?: number }) => {
         try {
           // Limit comes from the client (`pageSearchLimit`), so the tool and the hook's injection
           // can never drift apart — this used to pass its own literal 3.
-          const hits = await client.searchKnowledgePages(args.query);
+          const hits = await client.searchKnowledgePages(args.query, { limit: args.limit, timeoutMs: args.timeout_ms });
           // No `score`. The server fuses BM25 and vector search with reciprocal rank fusion, so the
           // number is ~1/(60+rank) summed over two retrievers: a perfect top hit scores about 0.03
           // and nothing ever approaches 1. Handed that, a model reads a strong match as 3% relevant
@@ -345,7 +348,17 @@ export function buildKnowledgeTools(
         "or ask the user. The list changes as work is captured, so re-check it occasionally.",
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
-      handler: guarded(async () => client.listPages()),
+      handler: guarded(async (args) => {
+        const result = await client.listPages();
+        if (args.limit === undefined && args.include_descriptions !== false) return result;
+        const source = Array.isArray(result) ? result : (result as { items: Record<string, unknown>[] }).items;
+        if (!Array.isArray(source)) throw new Error("Invalid knowledge page list");
+        const items = source.slice(0, args.limit).map(item => {
+          if (args.include_descriptions !== false) return item;
+          const { description, ...rest } = item; return rest;
+        });
+        return Array.isArray(result) ? items : { ...result as object, items };
+      }),
     },
     {
       name: "hindsight_read_knowledge_page",
@@ -358,7 +371,10 @@ export function buildKnowledgeTools(
         "that id. Prefer reading a page over re-deriving the same understanding from source.",
       inputSchema: { page_id: z.string() },
       annotations: READ_ONLY_ANNOTATIONS,
-      handler: guarded(async ({ page_id }) => client.getPage(page_id)),
+      handler: guarded(async ({ page_id, include_metadata }) => {
+        const page = await client.getPage(page_id) as Record<string, unknown>;
+        return include_metadata === false ? { id: page.id, name: page.name, body: page.body } : page;
+      }),
     },
     {
       name: "hindsight_recall_facts",
@@ -420,10 +436,10 @@ export function buildKnowledgeTools(
         'your reply, credit it visibly with a blockquote header: "> 🧠 **From Hindsight memory** — <summary>".',
       inputSchema: { query: z.string().describe("the question to reason over memory about") },
       annotations: READ_ONLY_ANNOTATIONS,
-      handler: guarded(async ({ query }: { query: string }) =>
+      handler: guarded(async ({ query, budget, timeout_ms }) =>
         client.reflect(query, {
-          budget: opts.reflectBudget ?? "high",
-          timeoutMs: opts.reflectTimeoutMs ?? DEFAULT_REFLECT_TOOL_TIMEOUT_MS,
+          budget: budget ?? opts.reflectBudget ?? "high",
+          timeoutMs: timeout_ms ?? opts.reflectTimeoutMs ?? DEFAULT_REFLECT_TOOL_TIMEOUT_MS,
         })
       ),
     },
@@ -522,6 +538,13 @@ export function buildKnowledgeTools(
       let field = z.string().refine(value => value.trim().length > 0, "must not be blank");
       shape[key] = required ? field : field.optional();
     }
+    for (const [key, field] of Object.entries(TOOL_DEFAULT_FIELDS[spec.name] ?? {})) {
+      if (key in shape) continue;
+      const schema = field.type === "boolean" ? z.boolean()
+        : field.type === "integer" ? z.number().int().min(field.min!).max(field.max!)
+        : z.enum(field.values as [string, ...string[]]);
+      shape[key] = schema.optional();
+    }
     spec.inputSchema = shape;
     const schema = z.object(shape);
     const handler = spec.handler;
@@ -531,7 +554,13 @@ export function buildKnowledgeTools(
         if (args.page_id && args.relates_to_page_id && args.page_id !== args.relates_to_page_id)
           throw new Error("page_id and relates_to_page_id conflict");
         if (typeof args.query === "string") args.query = args.query.trim();
-        return await handler(args);
+        const result = await handler(args);
+        if (args.response_format === "compact") {
+          return { ...result, content: result.content.map(block => {
+            try { return { ...block, text: JSON.stringify(JSON.parse(block.text)) }; } catch { return block; }
+          }) };
+        }
+        return result;
       } catch (e) { return err(e); }
     };
   }
@@ -540,8 +569,15 @@ export function buildKnowledgeTools(
     hindsight_list_knowledge_pages: "hindsight_list_pages",
     hindsight_read_knowledge_page: "hindsight_read_page",
   };
-  return specs.flatMap(spec => aliases[spec.name] ? [
+  const expanded = specs.flatMap(spec => aliases[spec.name] ? [
     { ...spec, name: aliases[spec.name], description: spec.description.replaceAll("hindsight_search_knowledge_pages", "hindsight_search_pages").replaceAll("hindsight_list_knowledge_pages", "hindsight_list_pages").replaceAll("hindsight_read_knowledge_page", "hindsight_read_page") },
     spec,
   ] : [spec]);
+  return expanded.map(spec => {
+    const handler = spec.handler;
+    return { ...spec, handler: async (raw: Record<string, unknown>) => {
+      try { return await handler(mergeToolDefaults(spec.name, raw ?? {}, opts.toolDefaults)); }
+      catch (e) { return err(e); }
+    } };
+  });
 }

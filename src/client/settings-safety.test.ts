@@ -202,6 +202,22 @@ describe("settings page safety", () => {
     expect(scope.value.apiUrl).toBe(IN_FORCE.apiUrl);
     card.dispose();
   });
+  it.each([undefined, "https://api.hindsight.vectorize.io", "not-a-url"])("does not clear a self-hosted URL into an unknown, Cloud or malformed fallback (%s)", async fallbackUrl => {
+    serveConfig({ ...IN_FORCE, apiUrlExplicit: true, pageFields: ["apiUrl"],
+      ...(fallbackUrl === undefined ? {} : { targetFallback: { apiUrl: fallbackUrl, bankId: IN_FORCE.bankId, bankIdTemplate: IN_FORCE.bankIdTemplate } }),
+    });
+    const scope = new SparseScope({ ownedFields: '["apiUrl"]', apiUrl: IN_FORCE.apiUrl });
+    const { card, face } = controllerFor(scope);
+    await settle();
+    face.edit("apiUrl", "");
+    await face.save();
+    face.confirmPending();
+    await face.save();
+    expect(scope.writes).toEqual([]);
+    expect(face.hooks.hindsightCard.getSnapshot().saveBlocked).toBe("endpoint");
+    expect(scope.value.apiUrl).toBe(IN_FORCE.apiUrl);
+    card.dispose();
+  });
   it("reads the config in force with a GET, and writes nothing while doing it", async () => {
     const calls = serveConfig();
     const scope = new SparseScope();
@@ -347,8 +363,10 @@ describe("settings page safety", () => {
     expect(face.hooks.hindsightCard.getSnapshot().factoryResets).toEqual([]);
   });
 
-  it("resets an endpoint to the factory blank, and still asks before memory moves", async () => {
-    serveConfig();
+  it("resets an endpoint to the factory blank, and still asks before moving to a known inherited server", async () => {
+    serveConfig({ ...IN_FORCE, apiUrlExplicit: true, targetFallback: {
+      apiUrl: "http://127.0.0.1:9999", bankId: IN_FORCE.bankId, bankIdTemplate: IN_FORCE.bankIdTemplate,
+    } });
     const scope = new SparseScope({
       adopted: true,
       bankId: "hermes-personal",
@@ -364,7 +382,7 @@ describe("settings page safety", () => {
     expect(face.hooks.hindsightCard.getSnapshot().pending).toMatchObject({
       field: "apiUrl",
       from: "http://127.0.0.1:8888",
-      to: "",
+      to: "http://127.0.0.1:9999",
     });
 
     face.confirmPending();

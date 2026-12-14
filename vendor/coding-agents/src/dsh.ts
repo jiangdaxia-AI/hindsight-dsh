@@ -38,6 +38,7 @@ import {
 } from "./core/compaction-watcher";
 import { diag } from "./core/diag";
 import { buildKnowledgeTools, type ToolSpec } from "./core/knowledge-tools";
+import { mergeToolDefaults } from "./core/tool-defaults";
 import { HindsightClient } from "./core/hindsight";
 import { describeError, log } from "./core/log";
 import {
@@ -189,8 +190,9 @@ interface DshContext {
 }
 
 interface DshToolContext {
+  effect?(callback: () => (() => void) | void): (() => void) | void;
   tools: {
-    register(definition: unknown): void;
+    register(definition: unknown): (() => void) | void;
     /** Registry introspection; used only to log what the host ended up exposing. */
     schemas?(): { name: string }[];
   };
@@ -289,6 +291,7 @@ let configGeneration = 0;
  * in place, so a snapshot captured once at load would answer with the value from before the edit.
  */
 let runtimeOverrides: (() => RawConfig | undefined) | undefined;
+const toolConfigListeners = new Set<() => void>();
 
 /**
  * Install (or clear) the host-owned configuration layer, dropping every cached workspace so the next
@@ -319,6 +322,7 @@ export function ownRuntimeConfigSource(source: (() => RawConfig | undefined) | u
 }
 export function setRuntimeConfigSource(source: (() => RawConfig | undefined) | undefined): void {
   runtimeOverrides = source;
+  for (const refresh of toolConfigListeners) refresh();
   configGeneration += 1;
   for (const workspace of workspaces.values()) { workspace?.core.stopReplay(); void workspace?.core.flush(); }
   workspaces.clear();
@@ -931,6 +935,7 @@ function projectType(
       `hindsight tool ${tool}: dsh projection does not support parameter "${key}" (${def?.type ?? "unknown"})`
     );
   };
+  if (def?.type === "boolean") return { type: "boolean" };
   if (def?.type === "string") return { type: "string" };
   if (def?.type === "enum") {
     const members = Object.keys(def.entries ?? {});
@@ -988,7 +993,14 @@ interface DshLocalTool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  run(args: Record<string, string>, workspace: Workspace, sessionId: string): Promise<string>;
+  run(args: Record<string, unknown>, workspace: Workspace, sessionId: string): Promise<string>;
+}
+
+function validateLocalToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  if (args.limit !== undefined && (typeof args.limit !== "number" || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 1000)) throw new Error("limit must be an integer from 1 to 1000");
+  if (args.include_paths !== undefined && typeof args.include_paths !== "boolean") throw new Error("include_paths must be boolean");
+  if (args.response_format !== undefined && (typeof args.response_format !== "string" || !["text", "json"].includes(args.response_format))) throw new Error("response_format must be text or json");
+  return args;
 }
 
 export function compactionToolDefinitions(): DshLocalTool[] {
@@ -1001,8 +1013,9 @@ export function compactionToolDefinitions(): DshLocalTool[] {
         "Call it when you need to know whether something was dropped before you tell the user a " +
         "detail is unavailable or re-decide something an earlier turn may have settled. Reading is " +
         "a separate, more expensive call: hindsight_read_compacted.",
-      parameters: { type: "object", properties: {} },
-      async run(_args, workspace, sessionId) {
+      parameters: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 1000 }, include_paths: { type: "boolean" } } },
+      async run(args, workspace, sessionId) {
+        args = validateLocalToolArgs(args);
         // "Nothing was compacted" and "nothing was TRACKED" are different claims, and only the first
         // is knowable. Reporting the second as the first told the model its history was complete
         // when tracking was simply off (or the process had restarted).
@@ -1020,12 +1033,12 @@ export function compactionToolDefinitions(): DshLocalTool[] {
             "tracked here."
           );
         }
-        return ledger.spans
+        return ledger.spans.slice(0, args.limit as number | undefined)
           .map((span) => {
             const readable = ledger.captures.has(span.key)
               ? "readable now"
               : "text not held in this process; may still be readable from the bank";
-            const paths = span.paths?.length
+            const paths = args.include_paths !== false && span.paths?.length
               ? ` — touches ${span.paths.slice(0, 6).join(", ")}`
               : "";
             return `${span.key}: ${span.kind}, surface seqs ${span.start}..${span.end}, ${span.tokens} tokens, ${readable}${paths}`;
@@ -1043,6 +1056,7 @@ export function compactionToolDefinitions(): DshLocalTool[] {
       parameters: {
         type: "object",
         properties: {
+          response_format: { type: "string", enum: ["text", "json"] },
           span_id: {
             type: "string",
             description:
@@ -1052,19 +1066,22 @@ export function compactionToolDefinitions(): DshLocalTool[] {
         required: ["span_id"],
       },
       async run(args, workspace, sessionId) {
-        const spanId = (args.span_id ?? "").trim();
+        args = validateLocalToolArgs(args);
+        if (args.span_id !== undefined && typeof args.span_id !== "string") throw new Error("span_id must be a string");
+        const spanId = String(args.span_id ?? "").trim();
+        const format = (text: string) => args.response_format === "json" ? JSON.stringify({ span_id: spanId, text }, null, 2) : text;
         if (!spanId) return "span_id is required — call hindsight_list_compacted for the ids.";
         const ledger = workspace.watcher?.ledgerFor(sessionId);
         const span = ledger?.spans.find((candidate) => candidate.key === spanId);
         // Local first: exact, instant, and it still answers when the bank is unreachable.
         const captured = ledger?.captures.get(spanId);
-        if (span && captured) return renderSpanText(span, captured);
+        if (span && captured) return format(renderSpanText(span, captured));
         // Durable second. A restart empties the in-memory log, and a span retained earlier in the
         // session is still addressable by the same deterministic document id. Rendered through the
         // shared `role: content` shape so the same span read two ways does not answer differently —
         // only the header differs, because the surface bounds are no longer known here.
         const text = await workspace.core.readDocument(spanDocumentId(sessionId, { key: spanId }));
-        if (text) return renderStoredSpanText(spanId, text);
+        if (text) return format(renderStoredSpanText(spanId, text));
         return (
           `No compacted span ${spanId} in this session, and no retained copy in the bank. ` +
           "Call hindsight_list_compacted to see which ids exist."
@@ -1088,14 +1105,15 @@ export function compactionToolDefinitions(): DshLocalTool[] {
  * every agent — including the Web surface's per-session agent presets. Each call resolves the bank
  * from the CALLING agent's workspace, because one process serves many repositories.
  */
-function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
+export function registerTools(toolCtx: DshToolContext, fallbackRoot: string): () => void {
   // No workspace resolution at registration: launch cwd must not select/create/seed a bank.
   void fallbackRoot;
   // Registration is descriptive only: a disabled launch cwd must not hide tools from enabled
   // workspaces served later. The inert client is never sent a request; execute binds the caller.
   const registrationSpecs = buildKnowledgeTools(new HindsightClient({ apiUrl: "http://127.0.0.1:9077", bank: "registration-only" }), "registration-only");
+  const definitions: { name: string; [key: string]: unknown }[] = [];
   for (const definition of compactionToolDefinitions()) {
-    toolCtx.tools.register({
+    definitions.push({
       name: definition.name,
       description: definition.description,
       parameters: definition.parameters,
@@ -1110,9 +1128,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
           return "Compaction recovery is unavailable for this session.";
         }
         return definition.run(
-          Object.fromEntries(
-            Object.entries(args ?? {}).map(([key, value]) => [key, String(value ?? "")])
-          ),
+          validateLocalToolArgs(mergeToolDefaults(definition.name, args ?? {}, workspace.core.toolDefaults)),
           workspace,
           sessionId
         );
@@ -1120,7 +1136,7 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
     });
   }
   for (const spec of registrationSpecs) {
-    toolCtx.tools.register({
+    definitions.push({
       name: spec.name,
       description: spec.description,
       parameters: toDshParameters(spec),
@@ -1134,10 +1150,24 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
         if (!workspace) return "Hindsight memory is disabled for this workspace.";
         const bound = specsOf(workspace).find((candidate) => candidate.name === spec.name);
         if (!bound) return `Hindsight tool ${spec.name} is unavailable.`;
-        return runSpec(bound, args);
+        return runSpec(bound, mergeToolDefaults(spec.name, args ?? {}, workspace.core.toolDefaults));
       },
     });
   }
+  // Exact registry disposers remove schemas as well as executors. No per-call throw-only gate.
+  const active = new Map<string, (() => void) | void>();
+  const refresh = () => {
+    const disabled = new Set(runtimeOverrides?.()?.disabledTools ?? []);
+    for (const definition of definitions) {
+      if (disabled.has(definition.name)) {
+        if (active.has(definition.name)) { active.get(definition.name)?.(); active.delete(definition.name); }
+      } else if (!active.has(definition.name)) {
+        active.set(definition.name, toolCtx.tools.register(definition));
+      }
+    }
+  };
+  refresh();
+  toolConfigListeners.add(refresh);
   // Log what the HOST sees, not just what we handed it: a tool that registers cleanly but never
   // reaches a model is the failure mode worth catching, and this is the one line that shows it.
   const exposed = toolCtx.tools.schemas?.() ?? [];
@@ -1146,6 +1176,11 @@ function registerTools(toolCtx: DshToolContext, fallbackRoot: string): void {
     hostCatalog: exposed.length,
     hindsight: exposed.filter((schema) => schema.name?.startsWith("hindsight_")).length,
   });
+  return () => {
+    toolConfigListeners.delete(refresh);
+    for (const dispose of active.values()) dispose?.();
+    active.clear();
+  };
 }
 
 /** The tool specs for one workspace, built once (each closes over that bank's client and root). */
@@ -1301,7 +1336,9 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   // The tools registry is optional: a composition without it (a bare headless assembly) still gets
   // recall, injection and write-back.
   ctx.inject(["tools"], (toolCtx) => {
-    registerTools(toolCtx, process.cwd());
+    // The injected child owns registrations; tie refresh subscriptions to that same lifetime.
+    if (toolCtx.effect) toolCtx.effect(() => registerTools(toolCtx, process.cwd()));
+    else ctx.effect(() => registerTools(toolCtx, process.cwd()));
   });
   ctx.inject(["sessionPersistence"], (child) => {
     const scoped = child as unknown as { sessionPersistence?: DshSessionPersistence; on?(event: string, callback: () => void): void };

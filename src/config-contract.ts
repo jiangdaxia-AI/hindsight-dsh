@@ -1,3 +1,5 @@
+import { normalizeToolDefaults, validToolDefaults, type ToolDefaults } from "./tool-settings";
+import { normalizeDisabledTools, HINDSIGHT_TOOL_IDS, type HindsightToolId } from "./tool-settings";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
  * The wire between the settings page and the values memory is ACTUALLY using.
@@ -22,8 +24,8 @@ import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /** The path the host registers on the connection service. */
 export const CONFIG_ROUTE = "/api/hindsight/config";
 
-/** The same route as the browser spells it: document-relative, no leading slash. */
-export const CONFIG_CLIENT_ROUTE = CONFIG_ROUTE.slice(1);
+/** Root-relative like the host route: nested Web navigation must not prefix the API path. */
+export const CONFIG_CLIENT_ROUTE = CONFIG_ROUTE;
 
 /** Which layer the values came from. */
 export type ConfigSource = "file" | "page";
@@ -45,6 +47,9 @@ export interface EffectiveConfig extends AutorecallSettings {
   serverMode: string;
   /** Master switch: false means memory is off for this process (`disabled` in the runtime config). */
   enabled: boolean;
+  /** dsh profile-owned advertised-tool preference; absent on older hosts (unknown). */
+  disabledTools?: HindsightToolId[];
+  toolDefaults?: ToolDefaults;
   /** Non-empty in self-hosted/cloud mode: the server a session would talk to. */
   apiUrl: string;
   /**
@@ -128,6 +133,8 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
       : undefined;
   const bool = (key: string): boolean => raw[key] === true;
   const known = (key: string): boolean => raw[key] !== undefined && raw[key] !== null;
+  const toolsKnown = Array.isArray(raw.disabledTools) && raw.disabledTools.every(id => typeof id === "string" && (HINDSIGHT_TOOL_IDS as readonly string[]).includes(id));
+  const defaultsKnown = raw.toolDefaults !== undefined && validToolDefaults(raw.toolDefaults);
   const missing = [
     "serverMode",
     "enabled",
@@ -151,7 +158,9 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
   return {
     ok: true,
     ...(targetFallback && { targetFallback }),
-    missing: [...new Set([...missing, ...(Array.isArray(raw.missing)
+    ...(defaultsKnown ? { toolDefaults: normalizeToolDefaults(raw.toolDefaults) } : {}),
+    ...(toolsKnown ? { disabledTools: normalizeDisabledTools(raw.disabledTools) } : {}),
+    missing: [...new Set([...missing, ...(!toolsKnown ? ["disabledTools"] : []), ...(!defaultsKnown ? ["toolDefaults"] : []), ...(Array.isArray(raw.missing)
       ? raw.missing.filter((key): key is string => typeof key === "string") : [])])],
     ...(typeof raw.apiUrlExplicit === "boolean" ? { apiUrlExplicit: raw.apiUrlExplicit } : {}),
     ...(Array.isArray(raw.pageFields) && { pageFields: raw.pageFields.filter((key): key is string => typeof key === "string") }),
