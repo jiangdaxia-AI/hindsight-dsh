@@ -83,11 +83,11 @@ export function LiveContextBuffer({ sessionId, t = key => key, selectedEntryId, 
       const selected = entry.entryId === selectedEntryId;
       const budget = entry.completedRecallBudget;
       const completedBudget = budget === "low" || budget === "mid" || budget === "high" ? budget : undefined;
-      const completedLabel = completedBudget ? `${label("completedRecall")}: ${completedBudget}` : undefined;
+      const completedLabel = completedBudget ? `${label("completedRecall")}: ${t(`recallBudget.${completedBudget}`)}` : undefined;
       const { long, preview } = liveTextPreview(entry.text);
       const expanded = disclosures.sessionId === sessionId && disclosures.ids.has(entry.entryId);
       return <li className="hd-live-entry" key={entry.entryId} data-entry-id={entry.entryId} data-selected={selected || undefined}>
-        <div className="hd-live-entry-head"><strong className="hd-live-kind" data-live-kind={entry.kind}>{label(`kind.${entry.kind}`)}</strong>{completedBudget && <span className="hd-live-completed" data-completed-recall-budget={completedBudget} role="img" title={completedLabel} aria-label={completedLabel}>✓ {completedBudget}</span>}</div>
+        <div className="hd-live-entry-head"><strong className="hd-live-kind" data-live-kind={entry.kind}>{label(`kind.${entry.kind}`)}</strong>{completedBudget && <span className="hd-live-completed" data-completed-recall-budget={completedBudget} role="img" title={completedLabel} aria-label={completedLabel}>✓ {t(`recallBudget.${completedBudget}`)}</span>}</div>
         {long ? <details key={`${sessionId}:${entry.entryId}`} open={expanded} className="hd-live-content"><summary aria-expanded={expanded} aria-label={`${label(expanded ? "collapseText" : "fullText")}: ${label(`kind.${entry.kind}`)}`} onClick={event => {
           // Native toggle fires after layout has already changed. Own the click
           // (including keyboard activation) so capture precedes both mutations.

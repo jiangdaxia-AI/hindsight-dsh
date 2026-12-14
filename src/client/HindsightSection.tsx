@@ -53,6 +53,7 @@ import type { CardState, LibrariesState } from "./controller";
 import { TOOL_DEFAULT_FIELDS } from "../../vendor/coding-agents/src/core/tool-defaults";
 import { LiveContextBuffer } from "./LiveContextBuffer";
 import { ManualToolRunner, savedRunDefaults } from "./newManualToolRunner";
+import { parameterReference } from "./tool-localization";
 const POLICY_HEADING_ID = "hindsight-policy-heading";
 import { demoLimit } from "./demo-model";
 import { AUTORECALL_CSS, HINDSIGHT_CHROME_CSS } from "./autorecall-styles";
@@ -333,6 +334,8 @@ function formatFieldValue(t: Translate, name: string, value: unknown): string {
   if (name === "disabledTools" && Array.isArray(value)) return value.length === 0 ? t("toolsAllEnabled") : value.join(", ");
   if (typeof value === "boolean") return value ? t("switchOn") : t("switchOff");
   if (Object.hasOwn(AUTORECALL_TRIGGERS, name) && AUTORECALL_DEPTHS.some(level => level === value)) return t(`policy.level.${value}`);
+  if (["serverMode", "autoInject", "rehydrateMode", "logLevel"].includes(name)) return t(`${name}.${value}`);
+  if (name === "recallToolBudget") return t(`recallBudget.${value}`);
   if (name === "injectTimeoutMs") return `${String(value)} ms`;
   return String(value);
 }
@@ -1704,8 +1707,8 @@ function ToolsView({ t, state, disabled, onStage, onResetStaged, onEdit, onReset
               <details style={advancedStyle} data-tool-reference={tool.id}>
                 <summary style={{ ...advancedSummaryStyle, minHeight: 24 }}>{t("toolsReference")}</summary>
                 {Object.keys(tool.parameters).length === 0 && Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).length === 0 ? <p style={hintStyle}>{t("toolsNoParameters")}</p> : <dl style={snapshotListStyle}>
-                  {Object.entries({ ...tool.parameters, ...Object.fromEntries(Object.entries(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).map(([name, field]) => [name, `${t("toolDefaultsOptional")} · ${t(`toolDefaultType.${field.type}`)}`])) }).map(([name, description]) => <div key={name} style={snapshotRowStyle}>
-                    <dt style={effectiveValueStyle}>{name}</dt><dd style={{ ...hintStyle, margin: 0 }}>{description}</dd>
+                  {Object.entries({ ...tool.parameters, ...Object.fromEntries(Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).map(name => [name, undefined])) }).map(([name]) => <div key={name} style={snapshotRowStyle}>
+                    <dt style={effectiveValueStyle}>{name}</dt><dd style={{ ...hintStyle, margin: 0 }}>{parameterReference(t, tool.id, name, (tool.parameters as Record<string, string>)[name], TOOL_DEFAULT_FIELDS[tool.id]?.[name])}</dd>
                   </div>)}
                 </dl>}
                 <p style={hintStyle}>{t("toolsParameterHint")}</p>
@@ -1779,7 +1782,7 @@ function ConnectionView({
           <p style={{ ...hintStyle, margin: "0 0 10px", overflowWrap: "anywhere" }}>
             {t("inForceNow")}{" "}
             <code style={effectiveValueStyle}>
-              {eff.serverMode === "daemon" ? `daemon · 127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
+              {eff.serverMode === "daemon" ? `${t("serverMode.daemon")} · 127.0.0.1:${eff.apiPort}` : eff.apiUrl || "—"}
             </code>
             {" · "}
             <code style={effectiveValueStyle}>{eff.bankId || t("bankPerRepo")}</code>

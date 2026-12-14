@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Button } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { Translate } from "./HindsightSection";
+import { enumLabel, enumReferenceLabel, inputTypeLabel, parameterDescription, parameterLabel, toolRunError } from "./tool-localization";
 
 export interface ToolInputSchema {
   type?: string | string[];
@@ -80,7 +81,7 @@ export function SessionToolRunner({ t, tool, sessionId, available, defaults }: {
       const response = await fetch(`/api/hindsight/tools/run?sessionId=${encodeURIComponent(sessionId)}`, { signal: controller.signal });
       const body = await response.json();
       if (current !== generation.current) return;
-      if (!response.ok || !body.ok) { setMessage(t(`toolsRun.error.${body.error ?? "unavailable"}`)); return; }
+      if (!response.ok || !body.ok) { setMessage(toolRunError(t, body.error, "unavailable")); return; }
       const found = body.tools?.find((entry: { name: string }) => entry.name === tool);
       if (!found || body.disabledTools?.includes(tool)) { setMessage(t("toolsRun.error.unavailable")); return; }
       const descriptor = found.parameters as ToolInputSchema;
@@ -105,7 +106,7 @@ export function SessionToolRunner({ t, tool, sessionId, available, defaults }: {
       const response = await fetch("/api/hindsight/tools/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId, tool, args }), signal: controller.signal });
       const body = await response.json();
       if (current !== generation.current) return;
-      if (!response.ok || !body.ok) { setMessage(t(`toolsRun.error.${body.error ?? "execution_failed"}`)); return; }
+      if (!response.ok || !body.ok) { setMessage(toolRunError(t, body.error, "execution_failed")); return; }
       setOutput(typeof body.output === "string" ? body.output : JSON.stringify(body.output));
       setMessage(t(body.truncated ? "toolsRun.truncated" : "toolsRun.done"));
     } catch (error) {
@@ -122,22 +123,21 @@ export function SessionToolRunner({ t, tool, sessionId, available, defaults }: {
         {(schema.required ?? []).map(name => {
           const descriptor = schema.properties?.[name] ?? {};
           const id = `hindsight-run-${tool}-${name}`;
-          const labelKey = `toolsRun.field.${name}`;
-          const translated = t(labelKey);
-          const label = translated === labelKey ? name : translated;
+          const label = parameterLabel(t, name);
+          const description = parameterDescription(t, tool, name);
           return <label key={name} htmlFor={id} style={{ display: "grid", gap: 4 }}>
             <span>{label} <code>({name})</code> *</span>
-            {descriptor.description ? <span id={`${id}-hint`}>{descriptor.description}</span> : null}
-            {descriptor.enum ? <select id={id} required disabled={busy} value={fields[name] ?? ""} aria-describedby={descriptor.description ? `${id}-hint` : undefined} onChange={event => setFields(old => ({ ...old, [name]: event.target.value }))} style={inputStyle}>
-              <option value="">{t("toolsRun.choose")}</option>{descriptor.enum.map(value => <option key={String(value)} value={descriptor.type === "string" ? String(value) : JSON.stringify(value)}>{String(value)}</option>)}
-            </select> : <textarea id={id} required disabled={busy} rows={name === "content" ? 5 : 2} value={fields[name] ?? ""} aria-describedby={descriptor.description ? `${id}-hint` : undefined} onChange={event => setFields(old => ({ ...old, [name]: event.target.value }))} style={inputStyle} />}
+            <span id={`${id}-hint`}>{description}{descriptor.minimum !== undefined || descriptor.maximum !== undefined ? ` · ${t("toolDefaultsRange", { min: descriptor.minimum ?? "—", max: descriptor.maximum ?? "—" })}` : ""}</span>
+            {descriptor.enum ? <select id={id} required disabled={busy} value={fields[name] ?? ""} aria-describedby={`${id}-hint`} onChange={event => setFields(old => ({ ...old, [name]: event.target.value }))} style={inputStyle}>
+              <option value="">{t("toolsRun.choose")}</option>{descriptor.enum.map(value => <option key={String(value)} value={descriptor.type === "string" ? String(value) : JSON.stringify(value)}>{enumLabel(t, value)}</option>)}
+            </select> : <textarea id={id} required disabled={busy} rows={name === "content" ? 5 : 2} value={fields[name] ?? ""} aria-describedby={`${id}-hint`} onChange={event => setFields(old => ({ ...old, [name]: event.target.value }))} style={inputStyle} />}
           </label>;
         })}
         <details><summary>{t("toolsRun.advanced")}</summary>
           <dl style={{ margin: "8px 0", display: "grid", gap: 6 }}>
             {Object.entries(schema.properties ?? {}).filter(([name]) => !(schema.required ?? []).includes(name)).map(([name, descriptor]) => <div key={name}>
-              <dt><code>{name}</code>{descriptor.type ? ` · ${Array.isArray(descriptor.type) ? descriptor.type.join(" / ") : descriptor.type}` : ""}</dt>
-              <dd style={{ margin: "2px 0" }}>{descriptor.description}{descriptor.enum ? ` (${descriptor.enum.map(String).join(", ")})` : ""}</dd>
+              <dt>{parameterLabel(t, name)} <code>({name})</code>{descriptor.type ? ` · ${inputTypeLabel(t, descriptor.type)}` : ""}</dt>
+              <dd style={{ margin: "2px 0" }}>{parameterDescription(t, tool, name)}{descriptor.minimum !== undefined || descriptor.maximum !== undefined ? ` · ${t("toolDefaultsRange", { min: descriptor.minimum ?? "—", max: descriptor.maximum ?? "—" })}` : ""}{descriptor.enum ? ` (${descriptor.enum.map(value => enumReferenceLabel(t, value)).join(", ")})` : ""}</dd>
             </div>)}
           </dl>
           <label style={{ display: "grid", gap: 4 }}>{t("toolsRun.optionalJson")}

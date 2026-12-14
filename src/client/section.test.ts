@@ -615,7 +615,7 @@ describe("Autorecall tab and preserved manual policy", () => {
     expect(rendered.props.save).not.toHaveBeenCalled();
     expect(rendered.props.checkEndpoint).not.toHaveBeenCalled();
     expect(rendered.html).toContain("toolsParameterHint");
-    expect(rendered.html).toContain("toolDefaultsOptional");
+    expect(rendered.html).toContain("toolInputType.optional");
     expect(rendered.html).toContain('data-tool-defaults="hindsight_sync_status"');
     (button(rendered.seen, "toolsReset")?.onClick as () => void)();
     expect(rendered.props.resetStagedField).toHaveBeenCalledExactlyOnceWith("disabledTools");

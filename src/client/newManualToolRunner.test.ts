@@ -34,8 +34,19 @@ describe("manual tool run form", () => {
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/hindsight/tools/run?sessionId=s1", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(all.find(n => n.type === "textarea" && n.props.id?.endsWith("query"))?.props.value).toBe("");
     expect(all.find(n => n.type === "textarea" && !n.props.id)?.props.value).toBe('{\n  "limit": 7\n}');
-    expect(all.some(n => n.props.children === "Real tool query")).toBe(true);
+    expect(all.some(n => n.props.children === "toolsParam.query" || (Array.isArray(n.props.children) && n.props.children.includes("toolsParam.query")))).toBe(true);
+    expect(all.some(n => n.props.children === "Real tool query")).toBe(false);
     expect(all.some(n => n.type === "pre")).toBe(false);
+  });
+  it("localizes enum choices but submits the unchanged API value", async () => {
+    fetchMock.mockResolvedValueOnce(response({ ...metadata, tools: [{ name: props.tool, parameters: { required: ["budget"], properties: { budget: { type: "string", enum: ["low", "mid", "high"], description: "English API description" } } } }] }));
+    let all = await open();
+    expect(all.some(n => n.type === "option" && n.props.value === "mid" && n.props.children === "toolDefaultValue.mid")).toBe(true);
+    expect(all.some(n => n.props.children === "English API description")).toBe(false);
+    all.find(n => n.type === "select")!.props.onChange({ target: { value: "mid" } });
+    fetchMock.mockResolvedValueOnce(response({ ok: true, output: "done" }));
+    all = render(); await action(all, "toolsRun.execute").props.onClick();
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).args.budget).toBe("mid");
   });
   it("preserves arguments and avoids metadata reads when Run is already open", async () => {
     let all = await open();

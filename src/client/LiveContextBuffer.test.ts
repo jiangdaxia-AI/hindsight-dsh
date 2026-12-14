@@ -107,13 +107,13 @@ describe("live buffer lifecycle", () => {
     const marks = rendered.seen.filter(element => element.props["data-completed-recall-budget"]);
     expect(marks.map(element => element.props["data-completed-recall-budget"])).toEqual(["low", "mid", "high"]);
     for (const mark of marks) {
-      const label = `live.completedRecall: ${mark.props["data-completed-recall-budget"]}`;
+      const label = `live.completedRecall: recallBudget.${mark.props["data-completed-recall-budget"]}`;
       expect(mark.props["aria-label"]).toBe(label);
       expect(mark.props.title).toBe(label);
       expect(mark.props.role).toBe("img");
     }
     expect(rendered.text).not.toContain("✓ unknown");
-    expect(DICTIONARIES.ru["live.completedRecall"]).toBe("Запрос выполнен: бюджет");
+    expect(DICTIONARIES.ru["live.completedRecall"]).toBe("Поиск выполнен · глубина");
   });
   it.each([false, true])("keeps empty selection honest when display is bounded=%s", async truncated => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
