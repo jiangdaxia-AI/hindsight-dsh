@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ContextualJournal } from "./contextual-journal";
+import { ContextualJournal, factKey } from "./contextual-journal";
+import { log } from "./log";
 import { ContextualRecall, type ContextualConfig, type ContextualTransport } from "./contextual-recall";
 const config: ContextualConfig = { windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 };
 async function setup(transport: ContextualTransport, c = config) {
@@ -76,6 +77,54 @@ describe("session contextual scheduler", () => {
     const { engine, j } = await setup(async () => [{ id: "f", text: "x".repeat(2000) }]);
     await engine.add(entry("a")); await engine.settle();
     expect(engine.failure).toBeTruthy(); expect(j.state.P).toEqual([]); expect(j.state.pending).toEqual([]);
+  });
+  it("selects whole ranked facts by UTF-8 JSON bytes and never delivers skipped IDs", async () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      const facts = [{ id: "oversized", text: "private fact".repeat(100) }, { id: "fits", text: "🙂\n\"\\" }, { id: "later", text: "last" }];
+      const max = Buffer.byteLength(JSON.stringify(facts.slice(1)));
+      const { engine, j } = await setup(async request => {
+        expect(request.maxResultBytes).toBe(max);
+        return facts;
+      }, { ...config, maxResultBytes: max });
+      await engine.add({ ...entry("a"), text: "private query" }); await engine.settle();
+      expect(engine.failure).toBeUndefined();
+      expect(j.state.pending[0].facts).toEqual(facts.slice(1));
+      expect(Buffer.byteLength(JSON.stringify(j.state.pending[0].facts))).toBe(max);
+      const searchId = j.state.pending[0].searchId;
+      await j.append({ type: "prepared", searchId, deliveryId: "d", messageId: "m", ids: ["fits", "later"] });
+      await j.append({ type: "admitted", deliveryId: "d" });
+      expect(j.state.delivered.has(factKey(config.namespace, "fits"))).toBe(true);
+      expect(j.state.delivered.has(factKey(config.namespace, "oversized"))).toBe(false);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|oversized|fits|later/);
+      expect(warn).toHaveBeenCalledWith("contextual", "result bounded", { received: 3, selected: 2, dropped: 1, bytes: max, maxResultBytes: max });
+    } finally { warn.mockRestore(); }
+  });
+  it("timeout stays unsuccessful, is observable without text, and retries only on a natural event", async () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      const transport = vi.fn<ContextualTransport>().mockRejectedValueOnce(new DOMException("private query/fact", "TimeoutError")).mockResolvedValue([]);
+      const { engine, j } = await setup(transport);
+      await engine.add(entry("a")); await engine.settle();
+      expect(j.state.successes.size).toBe(0); expect(j.state.P).toEqual([]); expect(j.state.pending).toEqual([]);
+      expect(engine.failure).toBeTruthy(); expect(engine.inFlight).toBe(false);
+      expect(warn).toHaveBeenCalledWith("contextual", "search failed", { code: "timeout", maxResultBytes: 100 });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+      await engine.settle(); expect(transport).toHaveBeenCalledTimes(1);
+      await engine.add(entry("b")); await engine.settle();
+      expect(transport).toHaveBeenCalledTimes(2); expect(j.state.P).toEqual(["a", "b"]); expect(engine.failure).toBeUndefined();
+    } finally { warn.mockRestore(); }
+  });
+  it("throwing diagnostics cannot prevent quota cleanup or a later successful search", async () => {
+    const warn = vi.spyOn(log, "warn").mockImplementation(() => { throw Error("logger failed"); });
+    try {
+      const transport = vi.fn<ContextualTransport>().mockResolvedValueOnce([{ id: "huge", text: "x".repeat(1000) }]).mockResolvedValue([]);
+      const { engine, j } = await setup(transport);
+      await engine.add(entry("a")); await engine.settle();
+      expect(engine.failure).toBeTruthy(); expect(j.state.successes.size).toBe(0); expect(engine.inFlight).toBe(false);
+      await engine.add(entry("b")); await engine.settle();
+      expect(engine.failure).toBeUndefined(); expect(j.state.successes.size).toBe(1);
+    } finally { warn.mockRestore(); }
   });
   it("bounded staged intake rejects overflow", async () => {
     const { engine } = await setup(async () => [], { ...config, maxStagedEntries: 1 });
