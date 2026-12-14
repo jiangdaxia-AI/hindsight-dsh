@@ -8,7 +8,7 @@ import { effectiveConfigOf } from "./config-view";
 import { parseEffectiveConfig } from "./config-contract";
 describe("independent autorecall settings roundtrip", () => {
   it("roundtrips every new flat key through schema/runtime/effective parser", () => {
-    const values = { ...AUTORECALL_DEFAULTS, contextualEnabled: true, contextualUserText: false, contextualWindow: 17, contextualQueryChars: 42, contextualRenewalPercent: 33.3, contextualNewEntries: 7, ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map((key, i) => [key, ["off", "low", "mid", "high"][i % 4]])) };
+    const values = { ...AUTORECALL_DEFAULTS, contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.001, contextualEnabled: true, contextualUserText: false, contextualWindow: 17, contextualQueryChars: 42, contextualRenewalPercent: 33.3, contextualNewEntries: 7, ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map((key, i) => [key, ["off", "low", "mid", "high"][i % 4]])) };
     const validated = readSettings((Config as unknown as (v: unknown) => unknown)({ ...DEFAULT_SETTINGS, ...values, ownedFields: JSON.stringify(AUTORECALL_KEYS) }));
     const raw = toRuntimeConfig(validated); const resolved = resolveConfig(raw);
     const eff = effectiveConfigOf(resolved, "page"); const parsed = parseEffectiveConfig({ ok: true, ...eff });
@@ -24,5 +24,28 @@ describe("independent autorecall settings roundtrip", () => {
   it("retains independent manual policy and does not let old channels rewrite it", () => {
     const cfg = resolveConfig({ recallToolBudget: "high", recallToolMaxTokens: 1234, syncRecallDepth: "off", backgroundPromptMaxTokens: 9 } as never);
     expect(cfg.recallToolBudget).toBe("high"); expect(cfg.recallToolMaxTokens).toBe(1234); expect(cfg).not.toHaveProperty("recallChannels");
+  });
+});
+
+
+describe("optional contextual reranker floor", () => {
+  it("defaults disabled and leaves unsupplied/partial ownership independent", () => {
+    expect(resolveConfig({})).toMatchObject({ contextualMinRerankerScoreEnabled: false, contextualMinRerankerScore: 0 });
+    expect(toRuntimeConfig(DEFAULT_SETTINGS)).toEqual({});
+    expect(toRuntimeConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.25,
+      ownedFields: '["contextualMinRerankerScore"]' })).toEqual({ contextualMinRerankerScore: 0.25 });
+    expect(toRuntimeConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0,
+      ownedFields: '["contextualMinRerankerScoreEnabled"]' })).toEqual({ contextualMinRerankerScoreEnabled: true });
+  });
+  it.each([0, 0.001, 0.5, 1])("accepts inclusive finite floor %s", contextualMinRerankerScore => {
+    expect(resolveConfig({ contextualMinRerankerScore })).toHaveProperty("contextualMinRerankerScore", contextualMinRerankerScore);
+    expect(() => (Config as unknown as (v: unknown) => unknown)({ contextualMinRerankerScore })).not.toThrow();
+  });
+  it.each([-0.01, 1.01, NaN, Infinity, -Infinity])("rejects invalid schema floor %s", contextualMinRerankerScore => {
+    expect(() => (Config as unknown as (v: unknown) => unknown)({ contextualMinRerankerScore })).toThrow();
+    expect(resolveConfig({ contextualMinRerankerScore })).toHaveProperty("contextualMinRerankerScore", 0);
+    expect(() => resolveConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore })).toThrow("must be finite");
+    expect(() => toRuntimeConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore,
+      ownedFields: '["contextualMinRerankerScoreEnabled","contextualMinRerankerScore"]' })).toThrow("must be finite");
   });
 });

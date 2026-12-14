@@ -356,7 +356,10 @@ export class RuntimeCore {
          bounds: { maxCodePoints: this.cfg.contextualQueryChars }, budget: "low" as const,
          namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
       transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
-        { budget: request.budget }, { timeoutMs: this.cfg.injectTimeoutMs, signal: new AbortController().signal }) };
+        { budget: request.budget,
+          ...(this.cfg.contextualMinRerankerScoreEnabled
+            ? { min_scores: { reranker: this.cfg.contextualMinRerankerScore } } : {}) },
+        { timeoutMs: this.cfg.injectTimeoutMs, signal: new AbortController().signal }) };
   }
   async settleAutomatic(sessionId: string): Promise<void> {
     await this.synthesis.settle(sessionId);

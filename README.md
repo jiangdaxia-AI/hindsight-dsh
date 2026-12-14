@@ -2,6 +2,23 @@
 
 ## Contextual automatic recall (opt-in)
 
+### Optional minimum reranker score
+
+The Autorecall tab exposes `contextualMinRerankerScoreEnabled` (default `false`)
+and `contextualMinRerankerScore` (default `0`, finite range 0–1). When enabled,
+contextual recall sends the native request-local `min_scores: { reranker: value }`;
+when disabled it omits that filter, even if a threshold remains saved. Explicit
+zero is valid. Manual recall tools and bank-wide configuration are unchanged.
+
+The backend applies this inclusive (`>=`) floor after reranking and before output
+limits. It is not a probability, final ranking score, or page-search score;
+absolute scores are not calibrated across queries, and relevant facts can score
+as low as 0.001. Native backend support is required: rank-position rerankers can
+reject the option, and backend failover to a rank-based provider may ignore it.
+The plugin does not retry an error with the filter silently removed. A successful
+empty response still marks that query's participants searched; changing the
+setting alone does not trigger a new search or refilter already pending results.
+
 The settings page offers **Legacy** (the unchanged default) and **Contextual** automatic recall.
 Contextual replaces automatic A/B/C, not the manual memory tools or retain pipeline. Engineering
 starting defaults are 12 permitted entries across turns, a 2000 Unicode-code-point labelled query,

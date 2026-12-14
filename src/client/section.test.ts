@@ -147,7 +147,7 @@ const ROW = {
 function cardState(libraries: Partial<LibrariesState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
-    ...AUTORECALL_DEFAULTS, contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     available: true,
     writable: true,
     dirty: false,

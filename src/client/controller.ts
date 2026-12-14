@@ -103,7 +103,8 @@ export interface CardContext {
 }
 
 /** Everything the section component renders, in one snapshot. */
-export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
+export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinRerankerScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
+  contextualMinRerankerScore: FieldState;
   contextualRenewalPercent: FieldState; contextualNewEntries: FieldState;
   serverMode: string;
   /** Mode in force, excluding the Connection draft. */
@@ -1262,7 +1263,11 @@ export class HindsightCardController {
         }
         const parsed = Number(text);
         if (!Number.isFinite(parsed)) continue; // out of bounds; `save` refused before this ran
-        if (parsed !== current) ops.push({ op: "set", path: [field], value: parsed });
+        // An explicitly edited score must claim its value even when it equals the schema's
+        // default: an unowned zero can otherwise leave a nonzero shared-file floor in force.
+        if (parsed !== current || (field === "contextualMinRerankerScore" && !this.pageOwns(field))) {
+          ops.push({ op: "set", path: [field], value: parsed });
+        }
         continue;
       }
       if (text === "") {
@@ -1283,7 +1288,8 @@ export class HindsightCardController {
       if (!isNumericField(field)) continue;
       const limit = field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
         : field === "apiPort" ? FIELD_LIMITS.apiPort
-          : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
+          : field === "contextualMinRerankerScore" ? { min: 0, max: 1, integer: false }
+           : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
           : field === "contextualNewEntries" ? { min: 1, max: 1000, integer: true }
            : field === "contextualRenewalPercent" ? { min: 1, max: 100, integer: false }
            : field === "contextualQueryChars" ? { min: 18, max: 100000, integer: true }
@@ -1581,6 +1587,7 @@ export class HindsightCardController {
       injectTimeoutMs: this.form.field("injectTimeoutMs"),
       recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
       recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
+      contextualMinRerankerScore: this.form.field("contextualMinRerankerScore"),
       contextualWindow: this.form.field("contextualWindow"), contextualQueryChars: this.form.field("contextualQueryChars"),
       effective: this.effectiveConfig,
       factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,

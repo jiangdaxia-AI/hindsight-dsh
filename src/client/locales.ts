@@ -7,6 +7,10 @@
 export const NS = "settings.hindsight";
 
 const en = {
+  contextualMinRerankerScoreEnabled: "Enable minimum reranker score",
+  contextualMinRerankerScoreEnabledHint: "Optional; off sends no score filter. Requires native backend support (rank-only rerankers reject it; backend failover may ignore it). Only contextual Autorecall is affected.",
+  contextualMinRerankerScore: "Minimum reranker score (0–1)",
+  contextualMinRerankerScoreHint: "Inclusive native reranker floor, not a probability or final/semantic/page score. Scores are not calibrated across queries: even relevant facts may score 0.001. Start low; 0 is valid.",
   "view.autorecall": "Autorecall",
   contextualRenewalPercent: "Window renewal threshold (%)", contextualRenewalPercentHint: "Percentage of previous participants displaced from the bounded query (1–100).",
   contextualNewEntries: "New entries threshold", contextualNewEntriesHint: "Unsearched entries in the bounded query required for the new entries trigger (1–1000).",
@@ -303,6 +307,10 @@ const en = {
 };
 
 const zh: typeof en = {
+  contextualMinRerankerScoreEnabled: "启用最低重排分数",
+  contextualMinRerankerScoreEnabledHint: "可选；关闭时不发送分数过滤。需要后端原生支持（仅排名的重排器会拒绝；后端故障转移可能忽略）。仅影响上下文自动回忆。",
+  contextualMinRerankerScore: "最低重排分数（0–1）",
+  contextualMinRerankerScoreHint: "包含边界的原生重排阈值，不是概率或最终/语义/页面分数。不同查询的分数不可比较：相关事实也可能仅为0.001。请从低值开始；0有效。",
   "view.autorecall": "Autorecall",
   contextualRenewalPercent: "窗口更新阈值（%）", contextualRenewalPercentHint: "上次参与条目从有限查询中移出的比例（1–100）。",
   contextualNewEntries: "新条目阈值", contextualNewEntriesHint: "触发搜索所需的有限查询内未搜索条目数（1–1000）。",
@@ -588,6 +596,10 @@ const zh: typeof en = {
 
 /** The Russian copy. Same keys and placeholders as `en`; typed to make a gap a compile error. */
 const ru: typeof en = {
+  contextualMinRerankerScoreEnabled: "Включить минимальный балл reranker",
+  contextualMinRerankerScoreEnabledHint: "Необязательно: выключено — фильтр не отправляется. Нужна нативная поддержка сервера (ранговые reranker отклоняют фильтр; при failover сервер может его игнорировать). Только контекстный Autorecall.",
+  contextualMinRerankerScore: "Минимальный балл reranker (0–1)",
+  contextualMinRerankerScoreHint: "Включительный нативный порог reranker, не вероятность и не итоговый/семантический/страничный балл. Баллы не калиброваны между запросами: даже релевантные факты могут иметь 0.001. Начните с малого; 0 допустим.",
   "view.autorecall": "Autorecall",
   contextualRenewalPercent: "Порог обновления окна (%)", contextualRenewalPercentHint: "Доля прошлых участников, вытесненных из ограниченного запроса (1–100).",
   contextualNewEntries: "Порог новых записей", contextualNewEntriesHint: "Число ещё не найденных записей в ограниченном запросе для триггера (1–1000).",

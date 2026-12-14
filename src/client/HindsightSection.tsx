@@ -57,7 +57,7 @@ const VIEWS: readonly View[] = ["overview", "memory", "autorecall", "connection"
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
 type ValueFieldName =
-  | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"
+  | "contextualMinRerankerScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"
   | "apiUrl"
   | "apiPort"
   | "uvDir"
@@ -1313,12 +1313,12 @@ function AutorecallView({ t, state, disabled, onStage, onResetStaged, onEdit, on
   onStage: (field: string, value: unknown) => void; onResetStaged: (field: string) => void;
   onEdit: (field: string, text: string) => void; onResetField: (field: string) => void;
 }) {
-  const labels = { contextualEnabled: "Enable automatic recall", contextualUserText: "User text", contextualAssistantText: "Assistant text", contextualToolTitle: "Tool titles" };
+  const labels = { contextualMinRerankerScoreEnabled: t("contextualMinRerankerScoreEnabled"), contextualEnabled: "Enable automatic recall", contextualUserText: "User text", contextualAssistantText: "Assistant text", contextualToolTitle: "Tool titles" };
   return <Card title="Autorecall">
     <p style={hintStyle}>Sources only collect permitted text in one session buffer. Only enabled triggers search. Settings edits never search.</p>
-    {AUTORECALL_SWITCHES.map(field => <SwitchRow key={field} t={t} state={state} field={field} label={labels[field]} hint={field === "contextualEnabled" ? "Off prevents new capture, searches and delivery." : "Admit this source to the common buffer; does not itself request recall."} checked={state[field]} disabled={disabled} onChange={v => onStage(field, v)} onReset={() => onResetStaged(field)} />)}
+    {AUTORECALL_SWITCHES.map(field => <SwitchRow key={field} t={t} state={state} field={field} label={labels[field]} hint={field === "contextualMinRerankerScoreEnabled" ? t("contextualMinRerankerScoreEnabledHint") : field === "contextualEnabled" ? "Off prevents new capture, searches and delivery." : "Admit this source to the common buffer; does not itself request recall."} checked={state[field]} disabled={disabled} onChange={v => onStage(field, v)} onReset={() => onResetStaged(field)} />)}
     {!state.contextualUserText && !state.contextualAssistantText && !state.contextualToolTitle && <p role="status">All sources are off. No context can be collected or searched.</p>}
-    {AUTORECALL_NUMBERS.map(field => { const value = state[field]; return value ? <div key={field}>{valueFieldOf({ t, state, field, value, numeric: true, disabled, onEdit, onReset: onResetField })}</div> : null; })}
+    {AUTORECALL_NUMBERS.map(field => { const value = state[field]; return value ? <div key={field}>{valueFieldOf({ t, state, field, value, numeric: true, disabled: disabled || (field === "contextualMinRerankerScore" && !state.contextualMinRerankerScoreEnabled), onEdit, onReset: onResetField })}</div> : null; })}
     {Object.entries(AUTORECALL_TRIGGERS).map(([field, label]) => {
       const value = state[field as keyof typeof AUTORECALL_TRIGGERS]; const index = Math.max(0, AUTORECALL_DEPTHS.indexOf(value));
       return <label key={field} style={{ display: "block", margin: "16px 0" }}>

@@ -35,10 +35,11 @@ describe("structured contextual recall", () => {
     await expect(client().recallStructured("q", {}, opts())).rejects.toThrow();
   });
   it.each([400, 401, 404, 429, 500, 503])("fails HTTP %s without capacity retry or empty success", async status => {
-    const fetch = vi.fn(async () => Response.json({ detail: "bank not found" }, { status, headers: { "retry-after": "30" } }));
+    const fetch = vi.fn(async (_url: unknown, _init: RequestInit) => Response.json({ detail: "bank not found" }, { status, headers: { "retry-after": "30" } }));
     vi.stubGlobal("fetch", fetch);
-    await expect(client().recallStructured("q", {}, opts())).rejects.toThrow();
+    await expect(client().recallStructured("q", { min_scores: { reranker: 0.001 } }, opts())).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toHaveProperty("min_scores.reranker", 0.001);
   });
   it("resends auth once, sequentially under the same deadline and exact body", async () => {
     const signals: unknown[] = [], bodies: unknown[] = [], headers: unknown[] = [];

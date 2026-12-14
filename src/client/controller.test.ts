@@ -770,3 +770,51 @@ describe("independent autorecall writes and endpoint intent", () => {
     expect(state.contextualTriggerNewAssistant).toBe("high"); expect(state.contextualUserText).toBe(false);
   });
 });
+
+
+describe("optional contextual reranker floor controls", () => {
+  it("enables zero without claiming the numeric field or manual policy", async () => {
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    card.stage("contextualMinRerankerScoreEnabled", true); await face.save();
+    expect(scope.value.contextualMinRerankerScoreEnabled).toBe(true);
+    expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualMinRerankerScoreEnabled"]);
+    expect(scope.writes.flat().some(op => String(op.path[0]).startsWith("recallTool"))).toBe(false);
+  });
+  it.each(["0", "0.001", "1"])("saves finite inclusive score %s independently", async text => {
+    const scope = new FakeScope(); const { face } = controllerFor(scope);
+    face.edit("contextualMinRerankerScore", text); await face.save();
+    expect(scope.value.contextualMinRerankerScore).toBe(Number(text));
+    expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualMinRerankerScore"]);
+  });
+  it.each(["edit", "reset"] as const)("%s claims zero over an inherited nonzero floor without claiming other settings", async action => {
+    vi.stubGlobal("fetch", async () => Response.json({
+      ok: true, source: "file", contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.3,
+    }));
+    try {
+      const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(face.hooks.hindsightCard.getSnapshot().effective?.contextualMinRerankerScore).toBe(0.3);
+      if (action === "edit") face.edit("contextualMinRerankerScore", "0");
+      else card.resetField("contextualMinRerankerScore");
+      await face.save();
+      expect(scope.writes).toEqual([[
+        { op: "set", path: ["contextualMinRerankerScore"], value: 0 },
+        { op: "set", path: ["ownedFields"], value: '["contextualMinRerankerScore"]' },
+      ]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each(["-0.01", "1.01", "NaN", "Infinity", "-Infinity"])("blocks invalid numeric draft %s", async text => {
+    const scope = new FakeScope(); const { face } = controllerFor(scope);
+    face.edit("contextualMinRerankerScore", text); await face.save();
+    expect(scope.writes).toEqual([]);
+  });
+  it("resets both controls to disabled zero without changing manual policy", async () => {
+    const scope = new FakeScope({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.3,
+      recallToolBudget: "high", ownedFields: '["contextualMinRerankerScoreEnabled","contextualMinRerankerScore"]' });
+    const { card, face } = controllerFor(scope);
+    card.resetField("contextualMinRerankerScore"); card.resetStagedField("contextualMinRerankerScoreEnabled"); await face.save();
+    expect(scope.value).toMatchObject({ contextualMinRerankerScoreEnabled: false, contextualMinRerankerScore: 0, recallToolBudget: "high" });
+  });
+});
