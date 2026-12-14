@@ -58,12 +58,14 @@ components:
 
 This is the settings section the Hindsight plugin registers INSIDE dsh's own
 Settings dialog (`settings.section`, id `hindsight`). It is not a page and not
-a product of its own: it inherits the host's theme, type scale, radii, and
-control primitives, and it is judged next to General, Models and Plugins.
+a product of its own: it keeps the host's settings lifecycle and control primitives.
+All Hindsight views share the approved dark operational palette and typography of
+the Autorecall buffer preview; this styling is scoped to the Hindsight page and
+must not restyle General, Models, Plugins, or the host dialog globally.
 
 ## Autorecall v2 — интеграционный контракт
 
-Вкладка «Автореколл» выделена в тёмную операционную панель: мастер и политика слева, связанный инспектор W → I справа. Это единственное исключение из описанного ниже наследования темы хоста. Другие вкладки Hindsight и остальные разделы DSH сохраняют свои цвета и контролы. Референс — утверждённые `hindsight-design-v2/{index.html,DESIGN.md,reference.md}`: переносим ритм, плоскости и движение, не брендинг, изображения, имитацию статуса или автономный Save из макета.
+Вкладка «Автореколл» — визуальный референс тёмной операционной панели: мастер и политика слева, связанный инспектор W → I справа. Её палитра, типографика, навигация и ритм технических readout применяются ко всем вкладкам Hindsight через общую локальную оболочку. Геометрия двух колонок, демо и расширение диалога остаются только у Автореколла. Остальные разделы DSH сохраняют свои цвета и контролы. Это уточнение единого стиля заменяет прежнее исключение «только Автореколл»; функциональные контракты ниже не меняются. Референс — утверждённые `hindsight-design-v2/{index.html,DESIGN.md,reference.md}`: переносим ритм, плоскости и движение, не брендинг, изображения, имитацию статуса или автономный Save из макета.
 
 - **Токены.** Фон `#0B0B0D`, рама `#131317`, поверхность `#0F0F13`, поле `#1B1B21`, hover `#212127`, текст `#DADADB`, заголовки `#F2F2F4`, подсказки `#9A9AA0`, разделители `#FFFFFF1A`, границы контролов `#6A6A6B`. Акцент `#4E7DFF`, первичная кнопка `#3560E0` / `#FFFFFF`, выбор `#19213A` / `#DCE5FF`, фокус `#85A5FF`, предупреждение `#FBBF24` / `#221C12`, ошибка `#FCA5A5`, успех `#6EE7B7`, дорожка `#333845`. Один радиус 8 px (4/8/12/16 и пилюли). Inter → системный стек; 24 px заголовок, 17/15 px секции, 14 px тело, 12–13 px заметки, 11 px служебные метки, 16 px числовой ввод; JetBrains Mono → системный моно для W/I. Никаких внешних шрифтов. CJK-названия переносятся, не транслитерируются; сокращается только строка демонстрационной записи.
 - **Размер окна.** У хоста 0.2.3-alpha.2 панель `[data-shortcut-modal="settings"][role="dialog"]`, базовая ширина 824 px. От 1248 px окна расширяем только эту панель при наличии внутри смонтированной вкладки Автореколла (уникальный маркер + `:has()`), до 1476 px и в пределах отступов хоста. Вне вкладки расширение снимается декларативно. Контейнер Hindsight ≥960 px: 20 px зазор, инспектор 380–440 px справа, sticky в области прокрутки хоста с ограниченной высотой на низком экране. Уже — колонки складываются, «К буферу»/«К настройкам» переводят фокус без изменения URL. Если `:has()` или container queries не поддерживаются либо хост убирает свой маркер, остаётся читаемая стопка. Критичные действия и сегменты ≥44 px, вторичный сброс ≥24 px.
@@ -82,9 +84,10 @@ memory, and changing one or two behaviours.
 
 Three adjectives the surface must read as: **quiet, exact, trustworthy**.
 
-Taste direction: native host chrome. Every surface is the host's own settings
-card, every control a host primitive, no accent of its own, no illustration, no
-card grid. The one place the section raises its voice is the status summary —
+Taste direction: the approved Autorecall operational chrome, shared across the
+Hindsight page. Keep host control primitives and settings semantics inside the
+scoped dark palette above; no illustrations or unrelated card grid. The historical
+host-native palette below documents the baseline, not a second visual theme. The one place the section raises its voice is the status summary —
 because "is memory actually working, and against what?" is the question that
 brought the user here.
 
@@ -98,8 +101,10 @@ up yet" card, which described a local daemon that this deployment does not use.
 
 ## Colors
 
-Tokens only, all inherited from the host so light and dark follow the user's
-Appearance setting. Measured in the dark theme on 2026-12-02:
+Historical host-native baseline (measured on 2026-12-02). The shared Hindsight
+chrome now overrides these aliases only inside its page with the approved dark
+palette in the integration contract above, including when host Appearance is light.
+Outside Hindsight, the host Appearance setting and tokens remain unchanged:
 
 | role | token | dark value |
 |---|---|---|

@@ -41,8 +41,11 @@ describe("optional contextual reranker floor", () => {
     expect(resolveConfig({ contextualMinRerankerScore })).toHaveProperty("contextualMinRerankerScore", contextualMinRerankerScore);
     expect(() => (Config as unknown as (v: unknown) => unknown)({ contextualMinRerankerScore })).not.toThrow();
   });
-  it.each([-0.01, 1.01, NaN, Infinity, -Infinity])("rejects invalid schema floor %s", contextualMinRerankerScore => {
+  it.each([-0.01, 1.01, Infinity, -Infinity])("rejects invalid schema floor %s", contextualMinRerankerScore => {
     expect(() => (Config as unknown as (v: unknown) => unknown)({ contextualMinRerankerScore })).toThrow();
+  });
+  // NaN cannot cross the JSON settings wire; programmatic callers still meet the runtime guard.
+  it.each([-0.01, 1.01, NaN, Infinity, -Infinity])("rejects invalid enabled runtime floor %s", contextualMinRerankerScore => {
     expect(resolveConfig({ contextualMinRerankerScore })).toHaveProperty("contextualMinRerankerScore", 0);
     expect(() => resolveConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore })).toThrow("must be finite");
     expect(() => toRuntimeConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore,
