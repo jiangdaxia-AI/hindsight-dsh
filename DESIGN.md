@@ -118,6 +118,23 @@ visual integration target.
   must not be presented as known factory values. Native schemas are JSON-safe;
   strict unknown-key and cross-field validation runs before writes and at runtime
   configuration boundaries. Tool controls never invoke the tool.
+  The catalogue uses three plain groups (search/reading, writing, diagnostics).
+  All fourteen tools retain their own availability switches and technical IDs,
+  with localized human-readable titles. A uniform Configure disclosure shows
+  editable defaults first; the API argument reference is collapsed separately
+  below them. Recall depth/token controls use the same disclosure and their
+  canonical storage fields, never duplicate tool-default keys. Repeated generic
+  hints are omitted, while ranges, units, validation and effective/draft provenance
+  remain accessible. Save/Discard remains shared; opening a tool changes no setting.
+  A minimal Run affordance opens a separate argument form using live schemas and
+  saved defaults, never the settings draft. Only its explicit Execute action runs
+  a tool; writing tools additionally require an acknowledgement. The owner-only
+  GET/POST manual-run route uses an existing Agent's maintenance lane and the
+  native scoped tool executor, including policy/approval handling. It never
+  creates or resumes an Agent, bypasses availability, or fabricates a model step.
+  Busy sessions are rejected rather than raced; requests/results are bounded,
+  native error details are sanitized, and closing cancels observation without
+  claiming to undo writes already performed.
 - **Live input observer.** The side panel observes actual session input records
   and W/I state. The local viewer is off on each settings mount and performs no
   reads until explicitly started; this never disables the automatic recall engine.

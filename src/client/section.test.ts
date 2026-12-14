@@ -535,12 +535,81 @@ describe("Autorecall tab and preserved manual policy", () => {
   it("keeps manual recall controls in Tools without obsolete automatic fields", () => {
     const { html } = page(cardState(), {}, "tools"); expect(html).toContain("recallToolBudget"); expect(html).toContain("recallToolMaxTokens"); expect(html).not.toContain("syncRecallDepth"); expect(html).not.toContain("autoRecallTypes");
   });
+  it("groups all fourteen independent tools with friendly titles and settings before collapsed references", () => {
+    const rendered = page(cardState(), {}, "tools");
+    const groups = rendered.seen.filter(e => e.props["data-tools-group"]);
+    expect(groups.map(e => e.props["data-tools-group"])).toEqual(["search", "write", "diagnostics"]);
+    for (const name of ["search", "write", "diagnostics"]) expect(rendered.html).toContain(`toolsGroup.${name}`);
+    const ids = rendered.seen.filter(e => e.props["data-tool-id"]).map(e => String(e.props["data-tool-id"]));
+    expect(ids).toHaveLength(14);
+    expect(new Set(ids).size).toBe(14);
+    expect(ids.slice(-4)).toEqual(["hindsight_capture_initiative", "hindsight_ingest_document", "hindsight_sync_status", "hindsight_diagnose"]);
+    for (const id of ids) {
+      expect(rendered.seen.filter(e => e.type === "h4" && e.props.children === `toolName.${id}`)).toHaveLength(1);
+      const configure = rendered.seen.find(e => e.props["data-tool-configure"] === id)!;
+      const reference = rendered.seen.find(e => e.props["data-tool-reference"] === id)!;
+      expect(configure.type).toBe("details");
+      expect(configure.props.open).not.toBe(true);
+      expect(reference.type).toBe("details");
+      expect(reference.props.open).not.toBe(true);
+      const defaults = rendered.seen.find(e => e.props["data-tool-defaults"] === id)!;
+      expect(rendered.seen.indexOf(defaults)).toBeLessThan(rendered.seen.indexOf(reference));
+      const control = rendered.seen.find(e => (e.type as { name?: string })?.name === "Switch" && String(e.props.label).includes(`(${id})`))!;
+      expect(control.props.label).toContain(`toolName.${id}`);
+    }
+    expect(rendered.seen.filter(e => e.type === "summary" && e.props.children === "toolsConfigure")).toHaveLength(14);
+    expect(rendered.seen.filter(e => e.type === "summary" && e.props.children === "toolsReference")).toHaveLength(14);
+    const idsWithControls = rendered.seen.map(e => e.props.id).filter(Boolean);
+    expect(new Set(idsWithControls).size).toBe(idsWithControls.length);
+    expect(rendered.props.stage).not.toHaveBeenCalled();
+    expect(rendered.props.save).not.toHaveBeenCalled();
+    expect(rendered.props.checkEndpoint).not.toHaveBeenCalled();
+    expect(rendered.props.refreshLibraries).not.toHaveBeenCalled();
+  });
+  it("keeps canonical recall controls only inside the recall tool's shared parameter details", () => {
+    const rendered = page(cardState(), {}, "tools");
+    expect(rendered.html).not.toContain(">explicitRecall<");
+    expect(rendered.html).not.toContain("explicitRecallCard");
+    const sections = [...rendered.html.matchAll(/<section\b[^>]*data-tool-id="([^"]+)"[^>]*>([\s\S]*?)<\/section>/g)];
+    expect(sections).toHaveLength(14);
+    for (const [, id, content] of sections) {
+      if (id !== "hindsight_recall_facts") {
+        expect(content).not.toContain('data-field-note="recallToolBudget"');
+        expect(content).not.toContain('data-field-note="recallToolMaxTokens"');
+        continue;
+      }
+      // Field provenance contains nested details; take the outer parameter disclosure in full.
+      expect(content).toMatch(/<details\b/);
+      const details = content!.slice(content!.indexOf("<details"), content!.lastIndexOf("</details>"));
+      expect(details).toContain('data-field-note="recallToolBudget"');
+      expect(details).toContain('data-field-note="recallToolMaxTokens"');
+      expect(details).toContain('data-tool-defaults="hindsight_recall_facts"');
+      expect(details).not.toContain('data-tool-default-field="budget"');
+      expect(details).not.toContain('data-tool-default-field="max_tokens"');
+    }
+    for (const field of ["recallToolBudget", "recallToolMaxTokens"]) {
+      expect(rendered.seen.filter(e => e.props["data-field-note"] === field)).toHaveLength(1);
+    }
+    const budget = rendered.seen.find(e => e.type === "select" && e.props.id === "hindsight-recall-tool-budget")!;
+    (budget.props.onChange as (event: unknown) => void)({ target: { value: "high" } });
+    expect(rendered.props.stage).toHaveBeenCalledExactlyOnceWith("recallToolBudget", "high");
+    const budgetReset = rendered.seen.find(e => e.type === "button" && e.props["aria-label"] === "resetToFactory: recallToolBudget")!;
+    (budgetReset.props.onClick as () => void)();
+    expect(rendered.props.resetStagedField).toHaveBeenCalledExactlyOnceWith("recallToolBudget");
+    expect(rendered.props.edit).not.toHaveBeenCalled();
+    expect(rendered.props.resetField).not.toHaveBeenCalled();
+    const tokens = rendered.seen.find(e => (e.type as { name?: string })?.name === "SettingsValueField" && e.props.label === "recallToolMaxTokens")!;
+    (tokens.props.onEdit as (value: string) => void)("1200");
+    expect(rendered.props.edit).toHaveBeenCalledExactlyOnceWith("recallToolMaxTokens", "1200");
+    (tokens.props.onReset as () => void)();
+    expect(rendered.props.resetField).toHaveBeenCalledExactlyOnceWith("recallToolMaxTokens");
+  });
   it("stages one real tool gate and keeps catalogue reading non-executing", () => {
     const rendered = page(cardState(), {}, "tools");
-    const switches = rendered.seen.filter(e => String(e.props.label ?? "").startsWith("toolsEnabled: hindsight_"));
+    const switches = rendered.seen.filter(e => String(e.props.label ?? "").startsWith("toolsEnabled:"));
     expect(switches).toHaveLength(14);
     expect(switches.every(e => e.props.checked === true || e.props["aria-checked"] === true)).toBe(true);
-    const first = switches[0]!;
+    const first = switches.find(e => String(e.props.label).includes("(hindsight_sync_status)"))!;
     (first.props.onChange as (value: boolean) => void)(false);
     expect(rendered.props.stage).toHaveBeenCalledExactlyOnceWith("disabledTools", ["hindsight_sync_status"]);
     expect(rendered.props.save).not.toHaveBeenCalled();
@@ -570,7 +639,7 @@ describe("Autorecall tab and preserved manual policy", () => {
     expect(compatibility.type).toBe("details");
     expect(compatibility.props.open).not.toBe(true);
     const tools = page({ ...cardState(), writable: false }, {}, "tools");
-    expect(tools.seen.filter(e => String(e.props.label ?? "").startsWith("toolsEnabled: hindsight_")).every(e => e.props.disabled === true)).toBe(true);
+    expect(tools.seen.filter(e => String(e.props.label ?? "").startsWith("toolsEnabled:")).every(e => e.props.disabled === true)).toBe(true);
   });
   it("keeps canonical staging, edits and reset handlers on every moved control", () => {
     const covered = new Set<string>();

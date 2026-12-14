@@ -65,8 +65,22 @@ function writeConfig(body: unknown): string {
 
 describe("config route", () => {
   it("registers the same path the browser calls", () => {
-    expect(CONFIG_CLIENT_ROUTE).toBe(CONFIG_ROUTE.slice(1));
+    expect(CONFIG_CLIENT_ROUTE).toBe(CONFIG_ROUTE);
     expect(CONFIG_ROUTE).toBe("/api/hindsight/config");
+  });
+
+  it.each([
+    "http://localhost/",
+    "http://localhost/settings",
+    "http://localhost/settings/",
+    "http://localhost/session/example?panel=settings#hindsight",
+    "http://localhost/session/example/?panel=settings#hindsight",
+  ])("addresses the host route from nested Web navigation: %s", (documentUrl) => {
+    const requestUrl = new URL(CONFIG_CLIENT_ROUTE, documentUrl);
+    expect(requestUrl.origin).toBe("http://localhost");
+    expect(requestUrl.pathname).toBe(CONFIG_ROUTE);
+    expect(requestUrl.search).toBe("");
+    expect(requestUrl.hash).toBe("");
   });
 
   it("answers a GET with the resolved values and where they came from", async () => {

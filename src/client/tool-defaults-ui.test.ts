@@ -79,12 +79,42 @@ describe("native tool default preferences", () => {
         const ids = new Set(all.map(n => n.props.id).filter(Boolean));
         for (const control of all.filter(n => n.type === "select" || n.type === "input")) {
           const references = String(control.props["aria-describedby"] ?? "").split(" ");
-          expect(references.some(id => id.endsWith("-hint"))).toBe(true);
+          if (control.props.type === "number" || control.props.type === "checkbox" || control.props.id.endsWith("-filter")) {
+            expect(references.some(id => id.endsWith("-hint"))).toBe(true);
+          }
           expect(references.some(id => id.endsWith("-note"))).toBe(true);
           for (const id of references) expect(ids.has(id)).toBe(true);
         }
       }
     }
+  });
+  it("resets only one parameter while retaining sibling tools and drafts", () => {
+    const stage = vi.fn();
+    const state = { effectiveRead: "ready", toolDefaults: {
+      hindsight_search_pages: { limit: 101, timeout_ms: 500 }, hindsight_diagnose: { include_environment: false },
+    }, effective: { toolDefaults: {} } } as unknown as CardState;
+    const all = nodes(ToolDefaultsEditor({ t: key => key, state, tool: "hindsight_search_pages", disabled: false, onStage: stage }));
+    all.find(n => n.props["aria-label"] === "toolDefaultsReset: toolDefault.limit")!.props.onClick();
+    expect(stage).toHaveBeenCalledExactlyOnceWith("toolDefaults", {
+      hindsight_search_pages: { timeout_ms: 500 }, hindsight_diagnose: { include_environment: false },
+    });
+    expect(state.toolDefaults?.hindsight_search_pages?.limit).toBe(101);
+  });
+  it("keeps disabled controls and avoids repeated generic per-field hints", () => {
+    const stage = vi.fn();
+    const state = { toolDefaults: { hindsight_sync_status: { include_details: false } }, effectiveRead: "ready", effective: { toolDefaults: {} } } as unknown as CardState;
+    const all = nodes(ToolDefaultsEditor({ t: key => key, state, tool: "hindsight_sync_status", disabled: true, onStage: stage }));
+    expect(all.filter(n => n.type === "select" || n.props["aria-label"]).every(n => n.props.disabled)).toBe(true);
+    expect(all.filter(n => n.type === "p" && n.props.children === "toolDefaultsHint")).toHaveLength(1);
+    expect(stage).not.toHaveBeenCalled();
+  });
+  it("shows upstream rather than a fabricated factory and after-save only for changed drafts", () => {
+    const unchanged = editor("hindsight_search_pages");
+    const current = unchanged.all.find(n => n.props["data-tool-default-origin"] === "upstream")!;
+    expect(current).toBeDefined();
+    expect(JSON.stringify(current.props.children)).toContain("toolDefaultsUpstream");
+    expect(JSON.stringify(unchanged.tree)).not.toContain("afterSave");
+    expect(JSON.stringify(editor("hindsight_search_pages", { limit: 8 }).tree)).toContain("afterSave");
   });
   it("localizes descriptor labels, enum choices, units and reset wording in all locales", () => {
     for (const dictionary of Object.values(DICTIONARIES)) {

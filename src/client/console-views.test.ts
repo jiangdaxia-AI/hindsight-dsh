@@ -329,7 +329,7 @@ describe("one page, five views", () => {
   });
 
   it("renders the other three views from the same state", () => {
-    expect(page(cardState(), "tools").html).toContain("explicitRecall");
+    expect(page(cardState(), "tools").html).toContain("toolsCatalogue");
     expect(page(cardState(), "connection").html).toContain("connectionHint");
     expect(page(cardState(), "connection").html).toContain("reachability");
   });

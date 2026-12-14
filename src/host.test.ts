@@ -244,13 +244,14 @@ describe("host plugin", () => {
       },
     };
     apply(ctx as never, volatileConfig());
-    // Library administration, effective configuration and the read-only live input window.
+    // Library administration, effective configuration, read-only live input, and explicit tool runs.
     expect(routes.map((route) => route.path)).toEqual([
       "/api/hindsight/libraries",
       "/api/hindsight/config",
       "/api/hindsight/context-window",
+      "/api/hindsight/tools/run",
     ]);
-    const [libraries, config, contextWindow] = routes;
+    const [libraries, config, contextWindow, manualToolRun] = routes;
     expect(libraries?.methods).toEqual(["GET", "POST"]);
     // Buffered: the delete's body is JSON the handler is about to read.
     expect(libraries?.requestBody).toBe("buffered");
@@ -259,6 +260,9 @@ describe("host plugin", () => {
     expect(config?.requestBody).toBe("buffered");
     expect(contextWindow?.methods).toEqual(["GET"]);
     expect(contextWindow?.requestBody).toBe("buffered");
+    // GET is metadata only; execution requires POST with bounded streaming JSON.
+    expect(manualToolRun?.methods).toEqual(["GET", "POST"]);
+    expect(manualToolRun?.requestBody).toBe("streaming");
   });
 
   it("binds without a connection service, because a headless run has no page to serve", () => {

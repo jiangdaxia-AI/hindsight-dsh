@@ -24,8 +24,8 @@ import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /** The path the host registers on the connection service. */
 export const CONFIG_ROUTE = "/api/hindsight/config";
 
-/** The same route as the browser spells it: document-relative, no leading slash. */
-export const CONFIG_CLIENT_ROUTE = CONFIG_ROUTE.slice(1);
+/** Root-relative like the host route: nested Web navigation must not prefix the API path. */
+export const CONFIG_CLIENT_ROUTE = CONFIG_ROUTE;
 
 /** Which layer the values came from. */
 export type ConfigSource = "file" | "page";

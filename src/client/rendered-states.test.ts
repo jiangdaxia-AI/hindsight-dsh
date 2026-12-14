@@ -18,6 +18,7 @@ import { HindsightSection, type SectionProps } from "./HindsightSection";
 import type { CardState } from "./controller";
 import { DEFAULT_SETTINGS } from "../fields";
 import type { EffectiveConfigPayload } from "../config-contract";
+import { TOOL_DEFAULT_FIELDS } from "../tool-settings";
 
 const hooks = vi.hoisted(() => {
   const byType = new Map<unknown, unknown[]>();
@@ -456,19 +457,29 @@ describe("status, save feedback and accessibility", () => {
     expect(page(cardState({ saveBlocked: "invalid" })).html).toContain("saveBlockedInvalid");
   });
 
-  it("every switch and select is described by its hint", () => {
-    const seen = ["overview", "recall", "retain", "tools", "connection"].flatMap(view => page(cardState(), view as "overview" | "recall" | "retain" | "tools" | "connection").seen);
-    const described = seen.filter(
-      (element) =>
+  it("describes controls with existing source notes and meaningful field-specific hints", () => {
+    for (const view of ["overview", "recall", "retain", "tools", "connection"] as const) {
+      const { seen } = page(cardState(), view);
+      const described = seen.filter(element =>
         (element.props["data-switch"] !== undefined && typeof element.type === "string") ||
-        element.type === "select"
-    );
-    expect(described.length).toBeGreaterThan(10);
-    for (const element of described) {
-      const ids = String(element.props["aria-describedby"] ?? "");
-      expect({ element: String(element.props["data-switch"] ?? element.props.id), ids }).toMatchObject({});
-      expect(ids).toMatch(/-hint/);
-      expect(ids).toMatch(/-note/);
+        element.type === "select" || (element.type === "input" && ["number", "checkbox"].includes(String(element.props.type))));
+      expect(described.length).toBeGreaterThan(0);
+      for (const element of described) {
+        const id = String(element.props.id ?? "");
+        const ids = String(element.props["aria-describedby"] ?? "").split(/\s+/).filter(Boolean);
+        expect(ids.length).toBeGreaterThan(0);
+        expect(ids.some(reference => reference.endsWith("-note"))).toBe(true);
+        for (const reference of ids) expect(seen.some(candidate => candidate.props.id === reference)).toBe(true);
+        const match = /^(hindsight_.+)-default-(.+)$/.exec(id);
+        const descriptor = match ? TOOL_DEFAULT_FIELDS[match[1]!]?.[match[2]!] : undefined;
+        // Simple enum/boolean preferences use their label and current/source note, not a
+        // repeated generic hint. Numeric ranges, fact-class constraints and native fields keep hints.
+        if (descriptor?.type === "enum" || descriptor?.type === "boolean") {
+          expect(seen.some(candidate => candidate.type === "label" && candidate.props.htmlFor === id && textOf(candidate.props.children))).toBe(true);
+        } else {
+          expect(ids.some(reference => reference.endsWith("-hint"))).toBe(true);
+        }
+      }
     }
   });
 

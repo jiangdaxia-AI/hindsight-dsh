@@ -1,4 +1,5 @@
 import { CONTEXT_WINDOW_ROUTE, handleContextWindowRequest } from "./contextual-inspector";
+import { MANUAL_TOOL_RUN_ROUTE, handleManualToolRunRequest, type ManualRunServices } from "./manual-tool-run";
 import { ContextualStorage, type ContextualDomainFacility } from "./contextual-storage";
 import { ContextualDsh, contextualCompositionFromServices, contextualToolSummary, type ContextualOptions } from "./contextual-dsh";
 import type { DshContextualMode } from "../vendor/coding-agents/src/dsh";
@@ -978,6 +979,26 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
           }),
         });
       }, "hindsight: live context observer");
+    });
+    // Manual calls use the live Agent's native maintenance lane and full tool pipeline.
+    // No agent is opened/resumed here; scoped/anonymous admissions cannot run tools.
+    ctx.inject?.(["connection", "connection.authentication", "agents", "tools"], child => {
+      const scope = (child ?? ctx) as ConnectionScope & ManualRunServices;
+      const connection = scope.connection;
+      if (!connection?.fetch?.register) return;
+      scope.effect?.(() => {
+        connection.fetch!.register({
+          path: MANUAL_TOOL_RUN_ROUTE, methods: ["GET", "POST"], requestBody: "streaming",
+          fetch: request => handleManualToolRunRequest(request, {
+            agents: scope.agents, tools: scope.tools,
+            authorize: request => {
+              const admission = connection.admit?.({ headers: request.headers, signal: request.signal, method: request.method, url: request.url });
+              return !!admission && "peer" in admission && admission.peer.principal.kind === "owner";
+            },
+            disabledTools: () => toRuntimeConfig(readSettings(config)).disabledTools ?? [],
+          }),
+        });
+      }, "hindsight: manual tool run");
     });
     const suspendContextual = async () => {
       for (const owner of adapters.values()) { owner.tail = owner.tail.then(() => owner.adapter.suspend(true)); await owner.tail; }

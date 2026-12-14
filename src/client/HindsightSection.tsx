@@ -52,6 +52,7 @@ import { HINDSIGHT_TOOL_CATALOGUE, normalizeDisabledTools } from "../tool-settin
 import type { CardState, LibrariesState } from "./controller";
 import { TOOL_DEFAULT_FIELDS } from "../../vendor/coding-agents/src/core/tool-defaults";
 import { LiveContextBuffer } from "./LiveContextBuffer";
+import { ManualToolRunner, savedRunDefaults } from "./newManualToolRunner";
 const POLICY_HEADING_ID = "hindsight-policy-heading";
 import { demoLimit } from "./demo-model";
 import { AUTORECALL_CSS, HINDSIGHT_CHROME_CSS } from "./autorecall-styles";
@@ -1587,7 +1588,7 @@ export function ToolDefaultsEditor({ t, state, tool, disabled, onStage }: {
         <option value="types">{t("toolDefaultsTypes")}</option>
       </select>
       <p id={`${tool}-filter-hint`} style={hintStyle}>{t("toolDefaultsFilterHint")}</p>
-      <p id={`${tool}-filter-note`} style={hintStyle}>{t("toolDefaultsCurrent")}: {currentKnown ? display(current.types ?? current.kind ?? "all") : t("unknownValue")}</p>
+      <p id={`${tool}-filter-note`} style={hintStyle}>{t("toolDefaultsCurrent")}: {currentKnown ? display(current.types ?? current.kind) : t("unknownValue")}</p>
     </div> : null}
     {Object.entries(fields).filter(([name]) => !(tool === "hindsight_recall_facts" && (name === "budget" || name === "max_tokens")))
       .filter(([name]) => !hasFilter || (name !== "kind" && name !== "types") || name === mode)
@@ -1600,6 +1601,8 @@ export function ToolDefaultsEditor({ t, state, tool, disabled, onStage }: {
           ? typeof value !== "number" || !Number.isSafeInteger(number) || (field.min !== undefined && number < field.min) || (field.max !== undefined && number > field.max)
           : field.type === "enum-array" && (!Array.isArray(value) || value.length < (field.min ?? 0) || value.length > (field.max ?? Infinity)));
         const factory = field.default;
+        const hasHint = field.type === "integer" || field.type === "enum-array";
+        const describedBy = `${hasHint ? `${id}-hint ` : ""}${id}-note`;
         const changed = JSON.stringify(value) !== JSON.stringify(current[name]);
         return <div key={name} data-tool-default-field={name} style={controlRowStyle}>
           <label style={labelStyle} htmlFor={id}>{label} <code style={hintStyle}>{name}</code></label>
@@ -1615,25 +1618,25 @@ export function ToolDefaultsEditor({ t, state, tool, disabled, onStage }: {
               }} />
             <p id={`${id}-hint`} style={hintStyle}>{t("toolDefaultsRange", { min: field.min ?? "—", max: field.max ?? "—" })}{name.includes("token") ? ` · ${t("toolDefaultsTokens")}` : ""}{name === "timeout_ms" ? ` · ${t("toolDefaultsMilliseconds")}` : ""}</p>
             {invalid ? <p id={`${id}-error`} role="alert" style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)" }}>{t("toolDefaultsInvalid")}</p> : null}
-          </> : field.type === "enum-array" ? <fieldset id={id} disabled={disabled} style={{ border: 0, margin: 0, padding: 0 }} aria-describedby={`${id}-hint ${id}-note`}>
+          </> : field.type === "enum-array" ? <fieldset id={id} disabled={disabled} style={{ border: 0, margin: 0, padding: 0 }} aria-describedby={describedBy}>
             <legend style={srOnlyStyle}>{label}</legend>
-            {(field.values ?? []).map(option => <label key={option} style={{ ...labelStyle, display: "block", fontWeight: 400 }}>
-              <input type="checkbox" aria-describedby={`${id}-hint ${id}-note`} checked={Array.isArray(value) && value.includes(option)} onChange={event => {
+            {(field.values ?? []).map(option => <label key={option} style={{ ...labelStyle, display: "flex", alignItems: "center", gap: 6, minHeight: 24, fontWeight: 400 }}>
+              <input type="checkbox" aria-describedby={describedBy} checked={Array.isArray(value) && value.includes(option)} onChange={event => {
                 const previous = Array.isArray(value) ? value : [];
                 set(name, event.target.checked ? [...previous, option] : previous.filter(item => item !== option));
               }} /> {optionText(option)}
             </label>)}
           </fieldset> : <select id={id} style={selectStyleOf(disabled)} disabled={disabled}
-            value={value === undefined ? "" : String(value)} aria-describedby={`${id}-hint ${id}-note`}
+            value={value === undefined ? "" : String(value)} aria-describedby={describedBy}
             onChange={event => set(name, event.target.value === "" ? undefined : field.type === "boolean" ? event.target.value === "true" : event.target.value)}>
             <option value="">{t("toolDefaultsInherit")}</option>
             {(field.type === "boolean" ? ["true", "false"] : field.values ?? []).map(option =>
               <option key={option} value={option}>{field.type === "boolean" ? t(option === "true" ? "switchOn" : "switchOff") : optionText(option)}</option>)}
           </select>}
-          {field.type !== "integer" ? <p id={`${id}-hint`} style={hintStyle}>{t(field.type === "enum-array" ? "toolDefaultsFilterHint" : "toolDefaultsHint")}</p> : null}
+          {field.type === "enum-array" ? <p id={`${id}-hint`} style={hintStyle}>{t("toolDefaultsFilterHint")}</p> : null}
           {invalid && field.type === "enum-array" ? <p role="alert" style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)" }}>{t("toolDefaultsSelectOne")}</p> : null}
-          <p id={`${id}-note`} style={hintStyle} data-tool-default-origin={!currentKnown ? "unknown" : Object.hasOwn(current, name) ? "configured" : "factory"}>
-            {t("toolDefaultsCurrent")}: {currentKnown ? display(Object.hasOwn(current, name) ? current[name] : factory) : t("unknownValue")} — {t(!currentKnown ? "chip.unknown" : Object.hasOwn(current, name) ? "toolDefaultsConfigured" : "toolDefaultsFactory")}
+          <p id={`${id}-note`} style={hintStyle} data-tool-default-origin={!currentKnown ? "unknown" : Object.hasOwn(current, name) ? "configured" : factory === undefined ? "upstream" : "factory"}>
+            {t("toolDefaultsCurrent")}: {currentKnown ? display(Object.hasOwn(current, name) ? current[name] : factory) : t("unknownValue")} — {t(!currentKnown ? "chip.unknown" : Object.hasOwn(current, name) ? "toolDefaultsConfigured" : factory === undefined ? "toolDefaultsUpstream" : "toolDefaultsFactory")}
             {changed ? ` · ${t("afterSave")} ${value === undefined ? t("toolDefaultsInherit") : display(value)}` : ""}
           </p>
           <div><Button type="button" size="sm" variant="ghost" disabled={disabled || value === undefined}
@@ -1643,59 +1646,76 @@ export function ToolDefaultsEditor({ t, state, tool, disabled, onStage }: {
   </div>;
 }
 
-function ToolsView({ t, state, disabled, onStage, onResetStaged, onEdit, onResetField }: BehaviorProps) {
+/** Group membership is presentation-only; aliases remain independent tools in catalogue order. */
+const TOOL_GROUPS = [
+  { id: "search", includes: (id: string) => !["hindsight_capture_initiative", "hindsight_ingest_document", "hindsight_sync_status", "hindsight_diagnose"].includes(id) },
+  { id: "write", includes: (id: string) => ["hindsight_capture_initiative", "hindsight_ingest_document"].includes(id) },
+  { id: "diagnostics", includes: (id: string) => ["hindsight_sync_status", "hindsight_diagnose"].includes(id) },
+] as const;
+
+function ToolsView({ t, state, disabled, onStage, onResetStaged, onEdit, onResetField, sessionId }: BehaviorProps & { sessionId?: string | null }) {
   const valueField = (field: ValueFieldName, value: FieldState, numeric = false) =>
     valueFieldOf({ t, state, field, value, numeric, disabled, onEdit, onReset: onResetField });
-  return <>
-      <Card title={t("explicitRecall")}>
-        <p style={{ ...hintStyle, margin: "2px 0 8px" }}>{t("explicitRecallHint")}</p>
-        <SelectRow
-          t={t}
-          state={state}
-          field="recallToolBudget"
-          id="hindsight-recall-tool-budget"
-          label={t("recallToolBudget")}
-          hint={t("recallToolBudgetHint")}
-          value={state.recallToolBudget}
-          options={RECALL_BUDGETS}
-          optionLabel={(option) => t(`recallBudget.${option}`)}
-          disabled={disabled}
-          onChange={(next) => onStage("recallToolBudget", next)}
-        />
-        {valueField("recallToolMaxTokens", state.recallToolMaxTokens, true)}
-      </Card>
-
-    <Card title={t("toolsCatalogue")}>
-      <p style={hintStyle}>{t("toolsAvailabilityHint")}</p>
-      <FieldNote t={t} state={state} name="disabledTools" origin={fieldOriginOf(state, "disabledTools")} draft={state.effective?.disabledTools !== undefined && JSON.stringify(normalizeDisabledTools(state.disabledTools)) !== JSON.stringify(normalizeDisabledTools(state.effective.disabledTools)) ? formatFieldValue(t, "disabledTools", state.disabledTools) : undefined} />
-      <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => onResetStaged("disabledTools")}>{t("toolsReset")}</Button>
-      <div data-tools-catalogue="true">
-        {HINDSIGHT_TOOL_CATALOGUE.map(tool => {
-          const disabledTools = normalizeDisabledTools(state.disabledTools);
+  const disabledTools = normalizeDisabledTools(state.disabledTools);
+  return <Card title={t("toolsCatalogue")}>
+    <p style={hintStyle}>{t("toolsAvailabilityHint")}</p>
+    <FieldNote t={t} state={state} name="disabledTools" origin={fieldOriginOf(state, "disabledTools")} draft={state.effective?.disabledTools !== undefined && JSON.stringify(disabledTools) !== JSON.stringify(normalizeDisabledTools(state.effective.disabledTools)) ? formatFieldValue(t, "disabledTools", state.disabledTools) : undefined} />
+    <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => onResetStaged("disabledTools")}>{t("toolsReset")}</Button>
+    <div data-tools-catalogue="true">
+      {TOOL_GROUPS.map(group => <div key={group.id} data-tools-group={group.id} role="group" aria-labelledby={`hindsight-tools-group-${group.id}`}>
+        <h3 id={`hindsight-tools-group-${group.id}`} style={cardTitleStyle}>{t(`toolsGroup.${group.id}`)}</h3>
+        {HINDSIGHT_TOOL_CATALOGUE.filter(tool => group.includes(tool.id)).map(tool => {
           const enabled = !disabledTools.includes(tool.id);
-          return <section key={tool.id} data-tool-id={tool.id} style={{ borderTop: "0.5px solid var(--dsw-alias-border-l2)", padding: "12px 0", minWidth: 0 }}>
-            <div style={cardHeadStyle}>
-              <code style={{ ...effectiveValueStyle, flex: 1 }}>{tool.id}</code>
-              <Switch label={`${t("toolsEnabled")}: ${tool.id}`} checked={enabled} disabled={disabled}
+          return <section key={tool.id} data-tool-id={tool.id} aria-labelledby={`${tool.id}-title`} style={{ borderTop: "0.5px solid var(--dsw-alias-border-l2)", padding: "12px 0", minWidth: 0 }}>
+            <div style={{ ...cardHeadStyle, flexWrap: "nowrap", minHeight: 44 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <h4 id={`${tool.id}-title`} style={{ ...labelStyle, margin: 0, overflowWrap: "anywhere" }}>{t(`toolName.${tool.id}`)}</h4>
+                <code style={{ ...effectiveValueStyle, display: "block", color: "var(--dsw-alias-label-tertiary)" }}>{tool.id}</code>
+              </div>
+              <Switch label={`${t("toolsEnabled")}: ${t(`toolName.${tool.id}`)} (${tool.id})`} checked={enabled} disabled={disabled}
                 describedBy={`${tool.id}-hint hindsight-disabledTools-note`} aria-describedby={`${tool.id}-hint hindsight-disabledTools-note`}
                 onChange={next => onStage("disabledTools", normalizeDisabledTools(next ? disabledTools.filter(id => id !== tool.id) : [...disabledTools, tool.id]))} />
             </div>
             <p id={`${tool.id}-hint`} style={hintStyle}>{t(`tool.${tool.id}`)}</p>
-            <details style={advancedStyle}>
-              <summary style={advancedSummaryStyle}>{t("toolsParameters")}</summary>
-              {Object.keys(tool.parameters).length === 0 && Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).length === 0 ? <p style={hintStyle}>{t("toolsNoParameters")}</p> : <dl style={snapshotListStyle}>
-                {Object.entries({ ...tool.parameters, ...Object.fromEntries(Object.entries(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).map(([name, field]) => [name, `${t("toolDefaultsOptional")} · ${t(`toolDefaultType.${field.type}`)}`])) }).map(([name, description]) => <div key={name} style={snapshotRowStyle}>
-                  <dt style={effectiveValueStyle}>{name}</dt><dd style={{ ...hintStyle, margin: 0 }}>{description}</dd>
-                </div>)}
-              </dl>}
-              <p style={hintStyle}>{t("toolsParameterHint")}</p>
+            <ManualToolRunner t={t} tool={tool.id} sessionId={sessionId}
+              available={!disabled && state.effectiveRead === "ready" && !normalizeDisabledTools(state.effective?.disabledTools).includes(tool.id)}
+              defaults={savedRunDefaults(state.effective, tool.id)} />
+            <details style={advancedStyle} data-tool-configure={tool.id}>
+              <summary style={{ ...advancedSummaryStyle, minHeight: 44, boxSizing: "border-box" }}>{t("toolsConfigure")}</summary>
               <ToolDefaultsEditor t={t} state={state} tool={tool.id} disabled={disabled} onStage={onStage} />
+              {tool.id === "hindsight_recall_facts" ? <>
+                <p style={hintStyle}>{t("explicitRecallHint")}</p>
+                <SelectRow
+                  t={t}
+                  state={state}
+                  field="recallToolBudget"
+                  id="hindsight-recall-tool-budget"
+                  label={t("recallToolBudget")}
+                  hint={t("recallToolBudgetHint")}
+                  value={state.recallToolBudget}
+                  options={RECALL_BUDGETS}
+                  optionLabel={(option) => t(`recallBudget.${option}`)}
+                  disabled={disabled}
+                  onChange={(next) => onStage("recallToolBudget", next)}
+                  onReset={() => onResetStaged("recallToolBudget")}
+                />
+                {valueField("recallToolMaxTokens", state.recallToolMaxTokens, true)}
+              </> : null}
+              <details style={advancedStyle} data-tool-reference={tool.id}>
+                <summary style={{ ...advancedSummaryStyle, minHeight: 24 }}>{t("toolsReference")}</summary>
+                {Object.keys(tool.parameters).length === 0 && Object.keys(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).length === 0 ? <p style={hintStyle}>{t("toolsNoParameters")}</p> : <dl style={snapshotListStyle}>
+                  {Object.entries({ ...tool.parameters, ...Object.fromEntries(Object.entries(TOOL_DEFAULT_FIELDS[tool.id] ?? {}).map(([name, field]) => [name, `${t("toolDefaultsOptional")} · ${t(`toolDefaultType.${field.type}`)}`])) }).map(([name, description]) => <div key={name} style={snapshotRowStyle}>
+                    <dt style={effectiveValueStyle}>{name}</dt><dd style={{ ...hintStyle, margin: 0 }}>{description}</dd>
+                  </div>)}
+                </dl>}
+                <p style={hintStyle}>{t("toolsParameterHint")}</p>
+              </details>
             </details>
           </section>;
         })}
-      </div>
-    </Card>
-  </>;
+      </div>)}
+    </div>
+  </Card>;
 }
 
 /** The Connection view: mode, endpoint, bank, the local model, and the advanced host values. */
@@ -2102,7 +2122,7 @@ export function HindsightSection(props: SectionProps) {
           </>
         ) : view === "retain" || view === "tools" ? (
           view === "retain" ? <RetainView t={t} state={state} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
-            : <ToolsView t={t} state={state} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
+            : <ToolsView t={t} state={state} sessionId={sessionId} disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField} onEdit={props.edit} onResetField={props.resetField} />
         ) : view === "connection" ? (
           <>
           <ConnectionView
