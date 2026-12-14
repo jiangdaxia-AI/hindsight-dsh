@@ -950,13 +950,32 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
       for (const owner of adapters.values()) { owner.tail = owner.tail.then(() => owner.adapter.suspend(true)); await owner.tail; }
     };
 
+    const closeAdapters = async () => {
+      const results = await Promise.allSettled([...adapters.entries()].map(async ([id, owner]) => {
+        const errors: unknown[] = [];
+        try { await owner.tail; } catch (error) { errors.push(error); }
+        try { await owner.adapter.closeAll(); adapters.delete(id); } catch (error) { errors.push(error); }
+        if (errors.length) throw new AggregateError(errors, "Contextual adapter disposal failed");
+      }));
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "Contextual service disposal failed");
+    };
+    const drainServiceLifecycle = async () => {
+      const previous = await Promise.allSettled([serviceLifecycle]);
+      const cleanup = await Promise.allSettled([closeAdapters()]);
+      const errors = [...previous, ...cleanup].flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "Contextual lifecycle disposal failed");
+    };
     ctx.inject?.(["sessions", "sessionPersistence", "storageDomain", "tools"], child => {
       services = child as Services;
       storage = new ContextualStorage(services.storageDomain, 64 * 1024 * 1024);
-      (child as { effect?(callback: () => () => void): void }).effect?.(() => () => {
+      (child as { effect?(callback: () => () => Promise<void>): void }).effect?.(() => () => {
         services = undefined;
-        serviceLifecycle = serviceLifecycle.then(async () => { for (const owner of adapters.values()) { await owner.tail; await owner.adapter.closeAll(); } adapters.clear(); });
+        storage = undefined;
+        serviceLifecycle = drainServiceLifecycle();
         void serviceLifecycle.catch(() => log.error(HARNESS, "contextual service disposal failed"));
+        // Cordis must await release before mounting the next plugin generation.
+        return serviceLifecycle;
       });
     });
     const production = {
@@ -980,14 +999,14 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
           preStep: owned.adapter.preStep.bind(owned.adapter), committed: owned.adapter.committed.bind(owned.adapter),
           tool: owned.adapter.tool.bind(owned.adapter),
           beforeModel: async (sessionId: string) => { if (!services) throw new Error("Contextual services unavailable"); await owned.adapter.beforeModel(sessionId); },
-          close: async (session: Parameters<ContextualDsh["close"]>[0]) => { try { await owned.adapter.close(session); } finally { adapters.delete(id); } },
+          close: async (session: Parameters<ContextualDsh["close"]>[0]) => { await owned.adapter.close(session); if (adapters.get(id) === owned) adapters.delete(id); },
         }, summary(exec: Parameters<DshContextualMode["summary"]>[0]) {
           if (/hindsight|recall|reflect|retain/.test(exec.name)) return undefined;
           try { const view = services?.tools.get(exec.name, exec.agent, exec.toolSet)?.presentCall?.(exec.arguments);
             return contextualToolSummary(exec.name, exec.arguments, view); } catch { return undefined; }
         } };
       },
-      async close() { shuttingDown = true; await serviceLifecycle; for (const owner of adapters.values()) { await owner.tail; await owner.adapter.closeAll(); } adapters.clear(); },
+      async close() { shuttingDown = true; await drainServiceLifecycle(); },
     };
     applyHindsight(ctx as never, contextual ? { adapter: new ContextualDsh(contextual.options), summary: contextual.summary } : production);
     // One line per process, in the plugin log every other Hindsight harness writes. It is the only
