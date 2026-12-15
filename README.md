@@ -19,12 +19,14 @@ The plugin does not retry an error with the filter silently removed. A successfu
 empty response still marks that query's participants searched; changing the
 setting alone does not trigger a new search or refilter already pending results.
 
-The settings page offers **Legacy** (the unchanged default) and **Contextual** automatic recall.
-Contextual replaces automatic A/B/C, not the manual memory tools or retain pipeline. Engineering
-starting defaults are 12 permitted entries across turns, a 2000 Unicode-code-point labelled query,
-all three sources (`user_text`, `assistant_text`, `tool_title`) and one `low` search budget.
-These are implementation defaults, not user-approved tuning recommendations. Hidden legacy settings
-remain saved; choose Legacy to roll back without deleting the contextual journal.
+The **Autorecall** tab turns contextual automatic recall on: `contextualEnabled` is the master
+switch (off by default), and eight independent triggers — new user text, new assistant text, new
+tool title, first non-empty context, window renewal, new entries, step end, turn end — each carry
+their own `off`/`low`/`mid`/`high` level, all off by default. Sources (`user_text`,
+`assistant_text`, `tool_title`) only decide what enters the session buffer; enabling one never
+requests a recall. Engineering starting defaults are 12 permitted entries across turns, a 2000
+Unicode-code-point labelled query and all three sources admitted. These are implementation
+defaults, not user-approved tuning recommendations.
 
 Prerequisites: public DSH `sessions`, `sessionPersistence`, `storageDomain` and `tools` services,
 a durable routed storage backend and a real session-history checkpoint writer. The domain API
