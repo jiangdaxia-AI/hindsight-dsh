@@ -1,16 +1,49 @@
 # Changelog
 
-## Unreleased — contextual recall MVP
+## 0.5.0 — 2026-12-15
 
-- Add an explicit opt-in contextual automatic-recall mode with a persistent typed session window,
-  one labelled bounded query and one configurable budget. Legacy remains the default.
-- Supply session history/checkpoint/storage and scoped short tool presenters through public services;
-  use the actual `card` presentation shape, never terminal command text.
-- Preserve pending results across turns, reconcile durable delivery before fact-ID dedup and keep
-  automatic legacy channels exclusive. Add synthetic configuration, public-session and delivery-fault
-  fixtures. No installed profile, deployment or backend inference is part of this change.
-- Document engineering defaults, durability prerequisites, fixed-tenant namespace assumptions,
-  quotas, rollback and deferred compaction/HTTP heap bounds.
+### Added
+
+- **Contextual automatic recall.** Automatic recall now runs from a persistent typed session buffer
+  — permitted user text, assistant text and short scoped tool titles — with one bounded labelled
+  query and a durable journal. Eight independent triggers (new user text, new assistant text, new
+  tool title, first non-empty context, window renewal, new entries, step end, turn end) each carry
+  their own `off`/`low`/`mid`/`high` level, and `contextualEnabled` is the master switch, off by
+  default. One physical search runs at a time; results survive the turn and are offered on the next
+  natural model step. Sources only decide what enters the buffer — enabling one never requests a
+  recall.
+- **Optional minimum reranker score.** `contextualMinRerankerScoreEnabled` (default off) and
+  `contextualMinRerankerScore` (0–1, default 0) send the request-local
+  `min_scores: { reranker: value }`. When off, the filter is omitted even if a threshold is saved.
+- **A live session-context view and recall-window console** on the settings page.
+- Upstream parity: modern and legacy pages API, canonical tools with legacy aliases, credential
+  redaction (including custom headers), session context/cadence/guidance settings, durable
+  idempotent retention and replay, scoped provenance and filtering, git-log append, and two packaged
+  companion skills under `skill/`.
+
+### Changed
+
+- **The previous automatic recall surface is gone, without migration.** The A/B/C channels
+  (`sync`, `backgroundPrompt`, `backgroundAssistant`), their depth and max-token settings, and
+  `autoRecallTypes`, `autoRecallBudget`, `autoRecallMaxTokens`, `backgroundRecall`,
+  `recallMode`, `contextualBudget` and `contextualSources` are removed; old values are not read and
+  do not enable anything. `autoInject` is now `reflect` | `pages` | `none`. Manual recall/reflect,
+  knowledge pages, retention, compaction and bank management are unchanged.
+- **Implicit bank identity includes a root hash.** With no `bankId`, `mapPathToBank` or
+  `bankIdTemplate`, the bank id is `coding-agent::<name>-<root-hash>`, so two repositories sharing
+  a basename no longer share memory. Nothing is probed, adopted or migrated. The DSH settings
+  default keeps `bankIdTemplate: "coding-agent::{gitProject}"`, so profiles set up through the
+  settings page keep their current bank names.
+- The settings page was reworked: Overview / Recall / Retain / Tools / Connection, with connection
+  settings validated only when they change and settings writes planned only from explicit edits.
+
+### Fixed
+
+- Contextual recall results are bounded and background failures are exposed.
+- Contextual storage is released on plugin reload; queued owner initialization is drained across
+  mode transitions.
+- The first contextual user event is admitted before the initial pre-step.
+- Settings and tool help clarified in English, Russian and Chinese.
 
 ## 0.4.5 — 2026-12-11
 
