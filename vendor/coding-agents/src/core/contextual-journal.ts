@@ -116,6 +116,12 @@ export class ContextualJournal {
   }
   get state(): JournalState { if (this.poisoned) throw this.poisoned; return snapshot(structuredClone(this.records)); }
   get bytes(): number { return Buffer.byteLength(JSON.stringify(this.records)); }
+  /** Content-free durable receipt counts for an existing search, including compacted ACKs. */
+  resultCounts(searchId: string): { received: number; admitted: number } | undefined {
+    const record = this.records.find((row): row is Extract<ContextualRecord, { type: "success" }> => row.type === "success" && row.searchId === searchId);
+    if (!record) return undefined;
+    return { received: record.facts.length, admitted: record.control?.admitted.length ?? 0 };
+  }
   reserve(bytes: number): () => void {
     if (!Number.isSafeInteger(bytes) || bytes < 0 || this.bytes + headroom(this.records) + this.reserved + bytes > this.maxBytes) throw new Error("Contextual resource quota");
     this.reserved += bytes; let active = true;

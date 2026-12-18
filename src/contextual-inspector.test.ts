@@ -19,6 +19,39 @@ async function fixture() {
 }
 const request = (suffix = "?sessionId=current", method = "GET") => new Request(`http://localhost/api/hindsight/context-window${suffix}`, { method });
 describe("read-only live context inspector", () => {
+  it("projects actual queries separately and caps them without leaking private fields", () => {
+    const latestQuery = buildContextualQuery([{ entryId: "actual", kind: "user_text", text: "actual semantic query" }], { maxCodePoints: 100 });
+    const snapshot: ContextWindowSnapshot = { entries: [], query: buildContextualQuery([], { maxCodePoints: 100 }),
+      policy: { enabled: true, windowSize: 2, allowed: ["user_text"], maxCodePoints: 100 },
+      recall: { phase: "idle", attention: "semantic", latestQuery, latestOutcome: "results", storedFacts: 2, pendingFacts: 2, deliveredFacts: 0 } };
+    const view = contextWindowView("current", snapshot);
+    expect(view.recall?.latestQuery).toEqual(latestQuery);
+    expect(view.selectedEntryIds).toEqual([]);
+    expect(view.recall?.latestOutcome).toBe("results");
+    (snapshot.recall as unknown as Record<string, unknown>).secret = "do-not-project";
+    expect(JSON.stringify(contextWindowView("current", snapshot))).not.toContain("do-not-project");
+    snapshot.recall!.latestQuery = buildContextualQuery([{ entryId: "big", kind: "user_text", text: "😀".repeat(20000) }], { maxCodePoints: 30000 });
+    const bounded = contextWindowView("current", snapshot);
+    expect(bounded.recall?.queryTruncated).toBe(true);
+    expect(bounded.recall?.latestQuery).toBeUndefined();
+    expect(bounded.recall?.pendingFacts).toBe(2);
+    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(128 * 1024);
+  });
+  it("observes actual dispatch outcome without storage writes, inference or transport", async () => {
+    const f = await fixture();
+    await f.adapter.configure({ ...f.options.config, triggers: { ...f.options.config.triggers, newUser: "low" } });
+    await f.adapter.capture(f.session, { seq: 1, type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text: "question" }] } });
+    await f.adapter.settle();
+    const rows = structuredClone(f.rows), calls = f.transport.mock.calls.length;
+    const snapshot = (await f.adapter.inspect("current"))!;
+    expect(snapshot.recall).toMatchObject({ phase: "idle", attention: "off", latestOutcome: "empty", storedFacts: 0, pendingFacts: 0, deliveredFacts: 0 });
+    expect(snapshot.recall?.latestQuery?.wireQuery).toContain("question");
+    expect(snapshot.policy.maxResultBytes).toBe(100);
+    expect(snapshot.policy.attention).toEqual({ enabled: false });
+    expect(f.rows).toEqual(rows); expect(f.transport).toHaveBeenCalledTimes(calls);
+    expect(f.flush).not.toHaveBeenCalled(); expect(f.durableEvents).not.toHaveBeenCalled();
+    await f.adapter.closeAll();
+  });
   it("does not create owners on first inspection and never opens unrelated storage", async () => {
     const f = await fixture();
     expect(await f.adapter.inspect("current")).toBeUndefined();

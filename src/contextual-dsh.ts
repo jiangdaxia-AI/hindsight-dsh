@@ -82,8 +82,10 @@ export class ContextualDsh {
       return { ...entry, ...(match ? { seq: Number(match[1]) } : {}), ...(completedRecallBudget ? { completedRecallBudget } : {}) };
     });
     return {
-      entries, query: buildContextualQuery(entries, config.bounds),
+      entries, query: buildContextualQuery(entries, config.bounds), recall: engine.inspectRecall(),
       policy: { enabled: config.enabled, windowSize: config.windowSize, allowed: [...config.allowed], maxCodePoints: config.bounds.maxCodePoints,
+        maxResultBytes: config.maxResultBytes, attention: config.attention ? { enabled: true, focusEntries: config.attention.focusEntries,
+          selectedEntries: config.attention.selectedEntries, maxEntries: config.attention.maxEntries } : { enabled: false },
         ...(config.bounds.compatibility ? { compatibilityMaxCost: config.bounds.compatibility.maxCost } : {}) },
     };
   }

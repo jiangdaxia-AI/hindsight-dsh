@@ -35,6 +35,20 @@ describe("actual current-session selection", () => {
 });
 
 describe("read-only sequential observation", () => {
+  it("preserves actual recall status and query without starting retrieval", async () => {
+    const recall = { phase: "failed", attention: "fallback", latestOutcome: "pending", pendingFacts: 0, deliveredFacts: 1,
+      failureCode: "timeout", latestQuery: { wireQuery: "actual query", I: ["source"], provenanceSpans: [{ entryId: "source", start: 0, end: 12 }] } };
+    const states: LiveState[] = [], fetcher = vi.fn().mockResolvedValue(Response.json({ ...view(), recall }));
+    const stop = observeLiveContext("a", state => states.push(state), { fetch: fetcher });
+    await flush(); expect(states.at(-1)?.view?.recall).toEqual(recall);
+    expect(fetcher).toHaveBeenCalledTimes(1); expect(fetcher.mock.calls[0][1].method).toBe("GET"); stop();
+  });
+  it.each([{ phase: "pretend" }, { pendingFacts: -1 }, { storedFacts: "secret" }, { failureCode: "arbitrary server message" }])("rejects malformed recall diagnostics %s", async bad => {
+    const states: LiveState[] = [];
+    const stop = observeLiveContext("a", state => states.push(state), { fetch: vi.fn().mockResolvedValue(Response.json({ ...view(), recall: { phase: "idle", attention: "off", pendingFacts: 0, deliveredFacts: 0, ...bad } })) });
+    await flush(); expect(states.at(-1)).toMatchObject({ status: "error", diagnostic: "decode-payload" });
+    expect(states.at(-1)?.view).toBeUndefined(); stop();
+  });
   it("GETs only the observer route every two seconds after the previous read, never overlaps", async () => {
     vi.useFakeTimers();
     let resolve!: (response: Response) => void;

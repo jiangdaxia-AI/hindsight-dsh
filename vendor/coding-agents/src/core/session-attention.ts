@@ -58,6 +58,12 @@ export class SessionAttention {
   async select(entries: readonly ContextualEntry[]): Promise<ContextualEntry[]> {
     const candidates = entries.slice(-this.config.maxEntries);
     if (!candidates.length) return [];
+    // Bound embedding work without letting a long assistant-only tail evict the request.
+    let latestUser = -1;
+    for (let i = entries.length - 1; i >= 0; i--) if (entries[i]!.kind === "user_text") { latestUser = i; break; }
+    if (latestUser >= 0 && latestUser < entries.length - candidates.length) {
+      candidates.shift(); candidates.unshift(entries[latestUser]!);
+    }
     const ids = new Set<string>();
     let totalText = 0;
     const keys = candidates.map(entry => {
@@ -90,17 +96,32 @@ export class SessionAttention {
     while (this.cache.size > this.config.maxEntries * 2) this.cache.delete(this.cache.keys().next().value!);
 
     const n = candidates.length;
-    const focusStart = Math.max(0, n - this.config.focusEntries);
+    let user = -1;
+    for (let i = n - 1; i >= 0; i--) if (candidates[i]!.kind === "user_text") { user = i; break; }
+    // Assistant progress can outnumber focusEntries without a new user request. Keep the
+    // latest permitted user as the primary anchor, not an assistant's status/instructions.
+    // With a one-entry selection cap the user wins; otherwise keep the newest focus entries
+    // within the existing cap, replacing only the oldest focus slot when necessary.
+    const focus = Array.from({ length: Math.min(n, this.config.focusEntries) }, (_, i) => Math.max(0, n - this.config.focusEntries) + i);
+    if (user >= 0 && !focus.includes(user)) { focus.shift(); focus.unshift(user); }
     const base = complete.map((vector, i) => {
       let cross = 0;
-      for (let j = focusStart; j < n; j++) cross = Math.max(cross, dot(vector, complete[j]!) * Math.pow(0.7, n - 1 - j));
+      for (const j of focus) {
+        const weight = user < 0 ? Math.pow(0.7, n - 1 - j)
+          : j === user ? 1
+          : candidates[j]!.kind === "user_text" ? Math.pow(0.7, user - j)
+          : 0.35 * Math.pow(0.7, n - 1 - j);
+        cross = Math.max(cross, dot(vector, complete[j]!) * weight);
+      }
       return 0.9 * cross + 0.1 * (i + 1) / n;
     });
-    // A terse reference may itself have a generic embedding. Recent topic messages can seed
-    // a bridge to an old entity even when focusEntries=1, without guaranteeing their selection.
+    // A terse USER reference may itself have a generic embedding. Its preceding topic
+    // messages can seed a bridge even after later assistant progress; those later messages
+    // must not redefine which question owns this bridge. Without a user, retain fallback.
+    const anchor = user >= 0 ? user : n - 1;
     const seedStrength = base.map((score, i) => {
-      const distance = n - 1 - i;
-      const bridge = candidates[n - 1]!.text.length <= 80 && distance > 0 && distance <= 3
+      const distance = anchor - i;
+      const bridge = candidates[anchor]!.text.length <= 80 && distance > 0 && distance <= 3
         ? 0.6 * Math.pow(0.7, distance - 1) : 0;
       return Math.max(score, bridge);
     });
@@ -114,8 +135,8 @@ export class SessionAttention {
       for (const edge of neighbors) propagated[edge.i] = Math.max(propagated[edge.i]!, seedStrength[seed]! * edge.similarity);
     }
     const scores = base.map((score, i) => score + 0.45 * propagated[i]!);
-    const selected = new Set(Array.from({ length: n - focusStart }, (_, i) => focusStart + i));
-    const ranking = Array.from({ length: focusStart }, (_, i) => i).sort((a, b) => scores[b]! - scores[a]! || b - a);
+    const selected = new Set(focus);
+    const ranking = Array.from({ length: n }, (_, i) => i).filter(i => !selected.has(i)).sort((a, b) => scores[b]! - scores[a]! || b - a);
     for (const i of ranking) {
       if (selected.size >= this.config.selectedEntries) break;
       selected.add(i);

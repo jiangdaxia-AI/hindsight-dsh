@@ -1,10 +1,24 @@
 import type { ContextualEntry, ContextualQuery } from "../vendor/coding-agents/src/core/contextual-types";
 
 export const CONTEXT_WINDOW_ROUTE = "/api/hindsight/context-window";
+export interface RecallInspection {
+  phase: "idle" | "preparing" | "searching" | "failed";
+  attention: "off" | "semantic" | "fallback";
+  latestQuery?: ContextualQuery;
+  latestOutcome?: "pending" | "incomplete" | "empty" | "results" | "duplicates" | "delivered";
+  storedFacts?: number;
+  pendingFacts: number;
+  deliveredFacts: number;
+  failureCode?: "timeout" | "aborted" | "failed" | "query_too_large";
+  /** Presentation omitted the whole query rather than altering its provenance. */
+  queryTruncated?: boolean;
+}
 export interface ContextWindowSnapshot {
   entries: readonly (ContextualEntry & { seq?: number; timestamp?: string | number; completedRecallBudget?: "low" | "mid" | "high" })[];
   query: ContextualQuery;
-  policy: { enabled: boolean; windowSize: number; allowed: readonly string[]; maxCodePoints: number; compatibilityMaxCost?: number };
+  policy: { enabled: boolean; windowSize: number; allowed: readonly string[]; maxCodePoints: number; compatibilityMaxCost?: number;
+    maxResultBytes?: number; attention?: { enabled: boolean; focusEntries?: number; selectedEntries?: number; maxEntries?: number } };
+  recall?: RecallInspection;
 }
 export interface ContextWindowView {
   status: "ready" | "empty" | "no-session" | "not-initialized" | "unavailable" | "error";
@@ -13,6 +27,7 @@ export interface ContextWindowView {
   selectedEntryIds: string[];
   query?: { wireQuery: string; I: string[]; provenanceSpans: { entryId: string; start: number; end: number }[] };
   policy?: ContextWindowSnapshot["policy"];
+  recall?: RecallInspection;
   truncated: boolean;
   totalEntries: number;
   reason?: string;
@@ -44,6 +59,15 @@ export function contextWindowView(sessionId: string, snapshot: ContextWindowSnap
   view.entries = snapshot.entries.slice(-MAX_ENTRIES).map(entry => ({ ...entry, truncated: false }));
   view.selectedEntryIds = [...snapshot.query.I];
   view.query = { wireQuery: snapshot.query.wireQuery, I: [...snapshot.query.I], provenanceSpans: snapshot.query.provenanceSpans.map(span => ({ ...span })) };
+  if (snapshot.recall) {
+    const r = snapshot.recall;
+    // Explicit projection: no endpoint, credential, arbitrary error or fact text crosses this seam.
+    view.recall = { phase: r.phase, attention: r.attention, pendingFacts: r.pendingFacts, deliveredFacts: r.deliveredFacts,
+      ...(r.latestOutcome ? { latestOutcome: r.latestOutcome } : {}), ...(r.storedFacts !== undefined ? { storedFacts: r.storedFacts } : {}),
+      ...(r.failureCode ? { failureCode: r.failureCode } : {}),
+      ...(r.latestQuery ? { latestQuery: { wireQuery: r.latestQuery.wireQuery, I: [...r.latestQuery.I], provenanceSpans: r.latestQuery.provenanceSpans.map(({ entryId, start, end }) => ({ entryId, start, end })) } } : {}) };
+    if (bytes(view.recall) > 48 * 1024) { delete view.recall.latestQuery; view.recall.queryTruncated = true; }
+  }
   view.truncated = view.entries.length !== snapshot.entries.length;
   // Whole query or no query: never present a shortened wire string with false provenance.
   if (bytes(view) > MAX_BYTES) { delete view.query; view.selectedEntryIds = []; view.truncated = true; }

@@ -63,4 +63,22 @@ describe("attention scheduler integration",()=>{
  try{const {engine,transport}=await setup();await engine.add(entry("a"));engine.configure({...config,attention:{...config.attention!}});release([entry("a")]);await engine.settle();expect(transport).toHaveBeenCalledTimes(1);}finally{select.mockRestore();}
  });
 
+ it("reports empty successful result distinctly from failed search",async()=>{
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(async entries=>[...entries]);
+ try{const {engine}=await setup();await engine.add(entry("a"));await engine.settle();expect(engine.inspectRecall()).toMatchObject({phase:"idle",attention:"semantic",latestOutcome:"empty",storedFacts:0,pendingFacts:0,deliveredFacts:0});}finally{select.mockRestore();}
+ });
+ it("reports pending and durable delivered facts rather than counting search success as delivery",async()=>{
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(async entries=>[...entries]);
+ try{const {engine,j,transport}=await setup();transport.mockResolvedValueOnce([{id:"fact",text:"body"}] as never);await engine.add(entry("a"));await engine.settle();expect(engine.inspectRecall()).toMatchObject({latestOutcome:"results",pendingFacts:1,deliveredFacts:0});const id=[...j.state.searches.keys()][0]!;await j.append({type:"prepared",searchId:id,deliveryId:"delivery",messageId:"message",ids:["fact"]});await j.append({type:"admitted",deliveryId:"delivery"});expect(engine.inspectRecall()).toMatchObject({latestOutcome:"delivered",pendingFacts:0,deliveredFacts:1,storedFacts:1});
+ }finally{select.mockRestore();}
+ });
+ it("abstains when latest user intent cannot fit intact without marking identities searched",async()=>{
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(async entries=>[...entries]);
+ try{const {engine,j,transport}=await setup();engine.configure({...config,bounds:{maxCodePoints:25}});await engine.add({...entry("a"),text:"do not change the production bank or permissions"});await engine.settle();expect(transport).not.toHaveBeenCalled();expect(j.state.successes.size).toBe(0);expect(engine.inspectRecall()).toMatchObject({failureCode:"query_too_large"});}finally{select.mockRestore();}
+ });
+
+ it("keeps failure across equivalent legacy refresh but not another bank",async()=>{
+ const {engine,transport}=await setup();engine.configure({...config,attention:undefined});transport.mockRejectedValueOnce(new DOMException("timeout","TimeoutError"));await engine.add(entry("a"));await engine.settle();expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config,attention:undefined});expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config,attention:undefined,namespace:{...config.namespace,bankId:"other"}});expect(engine.inspectRecall()).toMatchObject({phase:"idle",attention:"off"});expect(engine.inspectRecall().failureCode).toBeUndefined();
+ });
+
 });

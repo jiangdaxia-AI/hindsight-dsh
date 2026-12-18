@@ -1,5 +1,5 @@
 import { buildContextualQuery, buildAttentionQuery, type ContextualQueryBounds } from "./contextual-query.js";
-import { ContextualJournal } from "./contextual-journal.js";
+import { ContextualJournal, factKey } from "./contextual-journal.js";
 import { log } from "./log.js";
 import { SessionAttention, type SessionAttentionConfig } from "./session-attention.js";
 import type { ContextualEntry, ContextualFact, ContextualNamespace, ContextualQuery, ContextualSource } from "./contextual-types.js";
@@ -30,6 +30,36 @@ function failureCode(error: unknown): string {
 /** Session lifetime, dormant until owner explicitly adds an allowed entry. No turn hooks/timers/wake. */
 export class ContextualRecall {
   private flight?: Promise<void>;
+  private phase: "idle" | "preparing" | "searching" | "failed" = "idle";
+  private selectionMode: "off" | "semantic" | "fallback" = "off";
+  private queryTooLarge = false;
+  private observedNamespace?: string;
+  private namespaceKey(): string { return JSON.stringify([this.config.namespace.backendContextIdentity, this.config.namespace.bankId]); }
+  /** Observer only: no open, search, retry, flush or content-bearing errors. */
+  inspectRecall(): {
+    phase: "idle" | "preparing" | "searching" | "failed";
+    attention: "off" | "semantic" | "fallback";
+    latestQuery?: ContextualQuery;
+    latestOutcome?: "pending" | "incomplete" | "empty" | "results" | "duplicates" | "delivered";
+    storedFacts?: number; pendingFacts: number; deliveredFacts: number;
+    failureCode?: "timeout" | "aborted" | "failed" | "query_too_large";
+  } {
+    const state = this.journal.state;
+    const searches = [...state.searches.values()].filter(search => search.namespace.backendContextIdentity === this.config.namespace.backendContextIdentity && search.namespace.bankId === this.config.namespace.bankId);
+    const latest = searches.at(-1), pending = state.pending.filter(result => result.namespace.backendContextIdentity === this.config.namespace.backendContextIdentity && result.namespace.bankId === this.config.namespace.bankId);
+    const currentPending = pending.find(result => result.searchId === latest?.searchId);
+    const uniquePending = new Set(pending.flatMap(result => result.facts.filter(fact => !state.delivered.has(factKey(result.namespace, fact.id))).map(fact => factKey(result.namespace, fact.id))));
+    const admitted = [...state.delivered].filter(key => { try { const ns = JSON.parse(key); return ns[0] === this.config.namespace.backendContextIdentity && ns[1] === this.config.namespace.bankId; } catch { return false; } }).length;
+    const receipt = latest ? this.journal.resultCounts(latest.searchId) : undefined;
+    const count = receipt?.received;
+    const freshPending = currentPending?.facts.filter(fact => !state.delivered.has(factKey(currentPending.namespace, fact.id))).length ?? 0;
+    const observed = this.observedNamespace === this.namespaceKey();
+    return { phase: observed ? this.phase : "idle", attention: observed ? this.selectionMode : "off",
+      ...(latest ? { latestQuery: structuredClone(latest.query), latestOutcome: !state.successes.has(latest.searchId) ? observed && this.phase === "searching" ? "pending" as const : "incomplete" as const : count === 0 ? "empty" as const : freshPending ? "results" as const : receipt?.admitted ? "delivered" as const : "duplicates" as const } : {}),
+      ...(count !== undefined ? { storedFacts: count } : {}), pendingFacts: uniquePending.size, deliveredFacts: admitted,
+      ...(observed && this.queryTooLarge ? { failureCode: "query_too_large" as const } : observed && this.failure ? { failureCode: failureCode(this.failure) as "timeout" | "aborted" | "failed" } : {}),
+    };
+  }
   private reasons = new Set<ContextualTrigger>();
   private attention?: SessionAttention;
   private revision = 0;
@@ -55,6 +85,13 @@ export class ContextualRecall {
     // Host resolution republishes equivalent policy before every event. Only a real
     // policy change invalidates pending embedding preparation.
     if (JSON.stringify(this.config) !== JSON.stringify(c) || this.config?.bounds.compatibility?.cost !== c.bounds.compatibility?.cost) this.revision++;
+    const namespaceChanged = this.config.namespace.backendContextIdentity !== c.namespace.backendContextIdentity || this.config.namespace.bankId !== c.namespace.bankId;
+    if (namespaceChanged || (!!this.config.attention && !c.attention)) {
+      this.selectionMode = "off";
+      if (!this.flight) this.phase = "idle";
+      this.failure = undefined;
+      this.queryTooLarge = false;
+    }
     this.config = Object.freeze({ ...c, triggers: Object.freeze({ ...c.triggers }), allowed: Object.freeze([...c.allowed]), namespace: Object.freeze({ ...c.namespace }), bounds: Object.freeze({ ...c.bounds, ...(c.bounds.compatibility ? { compatibility: Object.freeze({ ...c.bounds.compatibility }) } : {}) }) });
   } // never itself triggers retrieval
   window(): ContextualEntry[] {
@@ -97,6 +134,8 @@ export class ContextualRecall {
       if (!reasons.length) return;
       if (this.attention && !prepared) {
         const revision = this.revision, attention = this.attention;
+        this.observedNamespace = this.namespaceKey();
+        this.phase = "preparing";
         const candidates = this.journal.state.entries.filter(e => this.config.allowed.includes(e.kind) && !!e.text.trim());
         const preparation = (async () => {
           let entries = W, semantic = false;
@@ -106,12 +145,15 @@ export class ContextualRecall {
           // event can recheck under the new policy; configure/resume never triggers itself.
           if (revision !== this.revision || this.stopped || this.suspended || !this.config.enabled) return;
           this.flight = undefined;
+          this.selectionMode = semantic ? "semantic" : "fallback";
+          this.phase = "idle";
           this.check({ entries, reasons, semantic });
           // If this snapshot produced no fresh query, queued natural events still own a recheck.
           if (!this.flight && this.reasons.size) this.check();
         })().finally(() => {
           if (this.flight === preparation) {
             this.flight = undefined;
+            this.phase = "idle";
             if (this.reasons.size) this.check();
           }
         });
@@ -122,6 +164,8 @@ export class ContextualRecall {
       const P = successes.at(-1)?.query.I ?? [];
       const searched = new Set(successes.flatMap(s => s.query.I));
       const query = prepared?.semantic ? buildAttentionQuery(prepared.entries, this.config.bounds) : buildContextualQuery(W, this.config.bounds);
+      if (!prepared) this.selectionMode = "off";
+      this.queryTooLarge = !!prepared?.semantic && !query.I.length && prepared.entries.some(entry => entry.kind === "user_text");
       const fresh = query.I.filter(id => !searched.has(id));
       if (!query.I.length || !fresh.length) return;
       const qualifying = reasons.filter(reason => {
@@ -142,10 +186,12 @@ export class ContextualRecall {
       // possible fact plus escaped IDs. Conservative, explicit, no unbounded bypass.
       const release = this.journal.reserve(7 * max + Math.ceil(max / 21) * 8192 + Buffer.byteLength(JSON.stringify(query)) + 2048);
 
+      this.observedNamespace = this.namespaceKey();
+      this.phase = "searching";
       this.flight = (async () => {
         try {
           await this.journal.append({ type: "started", searchId, namespace, budget, query: { wireQuery: query.wireQuery, I: [...query.I], provenanceSpans: query.provenanceSpans.map(s => ({ ...s })) } });
-          if (this.stopped || this.suspended || !this.config.enabled) { this.flight = undefined; return; }
+          if (this.stopped || this.suspended || !this.config.enabled) { this.phase = "idle"; this.flight = undefined; return; }
           const facts = await transport(Object.freeze({ query, namespace, budget, maxResultBytes: max }));
           if (this.stopped) { this.flight = undefined; return; } // a disposed generation cannot commit late response
           // max_tokens is an upstream estimate, not a byte guarantee (Unicode, escaping and
@@ -163,10 +209,12 @@ export class ContextualRecall {
           }
           await this.journal.append({ type: "success", searchId, facts: selected }, release);
           this.failure = undefined;
+          this.phase = "idle";
           this.flight = undefined;
           if (this.reasons.size) this.check();
         } catch (error) {
           this.failure = error;
+          this.phase = "failed";
           diagnostic("search failed", { code: failureCode(error), maxResultBytes: max });
           this.flight = undefined;
           // Only previously queued natural events may re-evaluate; never self-retry.
@@ -174,7 +222,8 @@ export class ContextualRecall {
         } finally { release(); }
       })();
     } catch (error) {
-      this.failure = error; this.reasons.clear();
+      this.observedNamespace = this.namespaceKey();
+      this.failure = error; this.phase = "failed"; this.reasons.clear();
       diagnostic("search failed", { code: failureCode(error) });
     }
   }

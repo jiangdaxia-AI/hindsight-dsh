@@ -54,35 +54,68 @@ export function buildContextualQuery(entries: readonly ContextualEntry[], bounds
   return Object.freeze({ wireQuery: wire(), I: Object.freeze(blocks.map(b => b.entryId)), provenanceSpans: Object.freeze(provenanceSpans) });
 }
 
-/** Share the final wire budget across semantic selections rather than evicting every old
- * match before a long recent focus. Excerpts preserve both ends, with an explicit omission.
- * The common final builder remains the only producer of identities and wire offsets. */
+/** Preserve the latest user's whole intent; add only complete source entries or sentence/line
+ * units that fit. Never manufacture head/tail joins whose identity hides a missing middle.
+ * The common final builder still owns wire identities and offsets. Oversized user intent
+ * abstains rather than sending a query with its negation or subject silently removed. */
 export function buildAttentionQuery(entries: readonly ContextualEntry[], bounds: ContextualQueryBounds): ContextualQuery {
-  if (!entries.length) return buildContextualQuery(entries, bounds);
-  const marker = "\n[…]\n";
-  const excerpt = (text: string, quota: number) => {
-    const chars = [...text];
-    if (chars.length <= quota) return text;
-    if (quota < 9) return chars.slice(0, quota).join("");
-    const room = quota - [...marker].length, head = Math.ceil(room / 2);
-    return chars.slice(0, head).join("") + marker + chars.slice(-(room - head)).join("");
-  };
-  // If labels alone exhaust the budget, keep the newest subset that can carry content.
-  let selected = [...entries];
-  const overhead = () => selected.reduce((n, e) => n + [...labels[e.kind]].length + 1, -1);
-  while (selected.length > 1 && overhead() + selected.length > bounds.maxCodePoints) selected.shift();
-  const build = (quota: number) => buildContextualQuery(selected.map(e => ({ ...e, text: excerpt(e.text, quota) })), bounds);
-  const maxQuota = Math.max(1, Math.floor((bounds.maxCodePoints - overhead()) / selected.length));
-  // Compatibility may further reduce available text. Only accept quotas whose final result
-  // retained every candidate; otherwise search smaller fair shares before giving up.
-  let lo = 1, hi = maxQuota, best: ContextualQuery | undefined;
-  while (lo <= hi) {
-    const quota = Math.floor((lo + hi) / 2);
-    try {
-      const query = build(quota);
-      if (query.I.length === selected.length) { best = query; lo = quota + 1; }
-      else hi = quota - 1;
-    } catch { hi = quota - 1; }
+  // Validate bounds independently: an oversized secondary label must not reject a
+  // fitting user anchor before admission. Identity/source checks remain deterministic.
+  buildContextualQuery([], bounds);
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.entryId || ids.has(entry.entryId) || !Object.hasOwn(labels, entry.kind)) throw new Error("Invalid contextual entry identity/source");
+    ids.add(entry.entryId);
   }
-  return best ?? buildContextualQuery(selected, bounds);
+  if (!entries.length) return buildContextualQuery(entries, bounds);
+  const user = [...entries].reverse().find(entry => entry.kind === "user_text" && !!entry.text.trim());
+  const chosen = new Map<string, ContextualEntry>();
+  const ordered = () => entries.filter(entry => chosen.has(entry.entryId)).map(entry => chosen.get(entry.entryId)!);
+  let total = 0, secondaryTotal = 0;
+  const costOf = (entry: ContextualEntry) => [...labels[entry.kind]].length + [...entry.text].length + 1;
+  const exact = (candidate: ContextualEntry) => {
+    const previous = chosen.get(candidate.entryId);
+    const oldCost = previous ? costOf(previous) : 0, newCost = costOf(candidate);
+    const nextTotal = total - oldCost + newCost;
+    const nextSecondary = secondaryTotal - (previous && previous.kind !== "user_text" ? oldCost : 0) + (candidate.kind !== "user_text" ? newCost : 0);
+    if (nextTotal - 1 > bounds.maxCodePoints || (user && nextSecondary > Math.floor(bounds.maxCodePoints / 2))) return false;
+    chosen.set(candidate.entryId, candidate);
+    let fits = true;
+    if (bounds.compatibility) {
+      try {
+        const values = ordered(), q = buildContextualQuery(values, bounds);
+        fits = q.I.length === values.length && q.provenanceSpans.every((span, i) => span.end - span.start === [...values[i]!.text].length);
+      } catch { fits = false; }
+    }
+    if (!fits) { if (previous) chosen.set(candidate.entryId, previous); else chosen.delete(candidate.entryId); }
+    else { total = nextTotal; secondaryTotal = nextSecondary; }
+    return fits;
+  };
+  if (user && !exact(user)) return buildContextualQuery([], bounds);
+  const terms = new Set((user?.text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? []));
+  // Human context precedes assistant context in admission priority, while final wire order
+  // remains chronological and role-labelled. This prevents a long assistant tail taking
+  // the entire budget before the request it is supposed to clarify.
+  const candidates = [...entries].reverse().filter(entry => entry !== user && !!entry.text.trim())
+    .sort((a, b) => {
+      const human = Number(b.kind === "user_text") - Number(a.kind === "user_text");
+      const overlap = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? []).filter(term => terms.has(term)).length / Math.max(1, [...text].length);
+      return human || overlap(b.text) - overlap(a.text);
+    });
+  for (const entry of candidates) {
+    if (exact(entry)) continue;
+    if (entry.kind === "user_text") continue; // never partially rewrite another human instruction
+    const units = entry.text.split(/(?<=[.!?。！？])\s+|\n+/u).map(text => text.trim()).filter(Boolean);
+    const ranked = units.map((text, index) => ({ text, index, overlap: (text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? []).filter(term => terms.has(term)).length }))
+      .sort((a, b) => b.overlap - a.overlap || a.index - b.index);
+    const accepted: typeof ranked = [];
+    // Bound synchronous packing independently of transcript size or punctuation density.
+    // Selection may inspect a long entry, but at most 32 complete units are considered.
+    for (const unit of ranked.slice(0, 32)) {
+      const trial = [...accepted, unit].sort((a, b) => a.index - b.index);
+      if (exact({ ...entry, text: trial.map(item => item.text).join("\n") })) accepted.push(unit);
+
+    }
+  }
+  return buildContextualQuery(ordered(), bounds);
 }

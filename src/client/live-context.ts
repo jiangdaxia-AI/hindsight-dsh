@@ -59,6 +59,17 @@ export function observeLiveContext(sessionId: string, publish: (state: LiveState
         if (!Array.isArray(view.entries) || !Array.isArray(view.selectedEntryIds) || !["ready", "empty", "no-session", "not-initialized", "unavailable", "error"].includes(view.status)) throw new Error("Invalid context view");
         if (!view.entries.every(entry => entry && typeof entry.entryId === "string" && typeof entry.text === "string" && ["user_text", "assistant_text", "tool_title"].includes(entry.kind)) || !view.selectedEntryIds.every(id => typeof id === "string")) throw new Error("Invalid entries");
         if (view.policy && (!Array.isArray(view.policy.allowed) || !view.policy.allowed.every(kind => typeof kind === "string"))) throw new Error("Invalid policy");
+        if (view.recall) {
+          const r = view.recall;
+          const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+          const query = r.latestQuery;
+          if (!["idle", "preparing", "searching", "failed"].includes(r.phase) || !["off", "semantic", "fallback"].includes(r.attention) ||
+            !count(r.pendingFacts) || !count(r.deliveredFacts) || (r.storedFacts !== undefined && !count(r.storedFacts)) ||
+            (r.latestOutcome !== undefined && !["pending", "incomplete", "empty", "results", "duplicates", "delivered"].includes(r.latestOutcome)) ||
+            (r.failureCode !== undefined && !["timeout", "aborted", "failed", "query_too_large"].includes(r.failureCode)) ||
+            (query && (typeof query.wireQuery !== "string" || !Array.isArray(query.I) || !query.I.every(id => typeof id === "string") ||
+              !Array.isArray(query.provenanceSpans) || !query.provenanceSpans.every(s => typeof s.entryId === "string" && count(s.start) && count(s.end) && s.end >= s.start)))) throw new Error("Invalid recall status");
+        }
         const safeStages = ["authorization", "request", "availability", "snapshot", "presentation"];
         publish({ sessionId, status: view.status, ...(view.status === "ready" || view.status === "empty" ? { view } : {}),
           ...(view.status === "error" ? { diagnostic: safeStages.includes(view.diagnostic ?? "") ? `host-${view.diagnostic}` : "host-error" } : {}) });

@@ -53,10 +53,34 @@ const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve()
 afterEach(() => { hooks.reset(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("live buffer lifecycle", () => {
+  it.each(["incomplete", "empty", "results", "duplicates", "delivered"])("renders actual %s outcome distinctly from the hypothetical last-N buffer", async latestOutcome => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ status: "ready", sessionId: "a", entries: [], selectedEntryIds: [], truncated: false, totalEntries: 0,
+      query: { wireQuery: "hypothetical last-N", I: [], provenanceSpans: [] },
+      recall: { phase: "idle", attention: "semantic", latestOutcome, storedFacts: 2, pendingFacts: 1, deliveredFacts: 3,
+        latestQuery: { wireQuery: "actual semantic query", I: ["old", "new"], provenanceSpans: [] } } })));
+    start("a"); await flush(); const rendered = draw("a");
+    expect(rendered.text).toContain(`live.recallOutcome.${latestOutcome}`);
+    expect(rendered.text).toContain("actual semantic query");
+    expect(rendered.text).not.toContain("hypothetical last-N");
+    expect(rendered.text).toContain("live.pendingFacts1");
+    expect(rendered.text).toContain("live.deliveredFacts3");
+    expect(draw("b").text).not.toContain("actual semantic query");
+  });
+  it("reports failed pending attempts without claiming a search is running or empty", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ status: "ready", sessionId: "a", entries: [], selectedEntryIds: [], truncated: false, totalEntries: 0,
+      recall: { phase: "failed", attention: "fallback", latestOutcome: "pending", pendingFacts: 0, deliveredFacts: 0, failureCode: "query_too_large", queryTruncated: true } })));
+    start("a"); await flush(); const rendered = draw("a");
+    expect(rendered.text).toContain("live.recallPhase.failed");
+    expect(rendered.text).toContain("live.recallFailure.query_too_large");
+    expect(rendered.text).toContain("live.actualQueryTruncated");
+    expect(rendered.text).not.toContain("live.recallPhase.searching");
+    expect(rendered.text).not.toContain("live.recallOutcome.empty");
+  });
   it("provides all live viewer labels in English, Russian and Chinese", () => {
     const source = readFileSync(new URL("./LiveContextBuffer.tsx", import.meta.url), "utf8");
     const keys = new Set([...source.matchAll(/label\("([^"]+)"\)/g)].map(match => `live.${match[1]}`));
     for (const key of ["ready", "empty", "noSession", "notInitialized", "unavailable", "error", "loading", "forbidden", "stopViewer", "startViewer", "enabled", "disabled", "collapseText", "fullText", "kind.user_text", "kind.assistant_text", "kind.tool_title"]) keys.add(`live.${key}`);
+    for (const prefix of ["recallPhase.idle", "recallPhase.preparing", "recallPhase.searching", "recallPhase.failed", "attentionMode.off", "attentionMode.semantic", "attentionMode.fallback", "attentionMode.unobserved", "recallOutcome.incomplete", "recallOutcome.empty", "recallOutcome.results", "recallOutcome.duplicates", "recallOutcome.delivered", "recallFailure.timeout", "recallFailure.aborted", "recallFailure.failed", "recallFailure.query_too_large"]) keys.add(`live.${prefix}`);
     for (const dictionary of Object.values(DICTIONARIES)) {
       for (const key of keys) expect((dictionary as Record<string, string>)[key]?.trim(), key).toBeTruthy();
       expect(dictionary["live.selected"]).toBe(dictionary["live.selectedCount"]);

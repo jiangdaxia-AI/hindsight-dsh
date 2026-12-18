@@ -45,13 +45,17 @@ algorithm constants, not tuning controls.
 Selection combines cosine similarity to recent focus (cross attention), bounded
 one-hop semantic neighbor propagation (self attention), and journal-order recency
 (temporal attention). Short references also use recent topic messages as bridge
-seeds. The newest focus entries are retained, selected original text is ordered
-chronologically, and the existing labelled query builder applies final query
-limits. Participants and trigger renewal are computed from the **final bounded
-query**, not from all embedded candidates. The wire budget is shared across
-selected entries; long text uses explicitly marked head/tail excerpts. Selection
-is heuristic, not entity
-resolution: it does not invent an expanded question or guarantee the right topic.
+seeds. The latest permitted user request is always an anchor, even after a long
+assistant-only tail; with a one-entry cap that request wins. Assistant/tool progress
+is secondary context rather than a replacement for human intent. Final text stays
+chronological and role-labelled. The latest user entry is included whole; when it
+cannot fit, semantic recall abstains instead of silently removing its middle or
+negation. Other human entries are whole, while assistant context uses complete
+sentence/line units (at most 32 packing candidates per entry) and at most half the
+code-point envelope. Decimal/model identifiers are not split at internal dots.
+Participants and trigger renewal are computed from the **final bounded query**,
+not all embedded candidates. Selection remains heuristic, not entity resolution:
+it does not invent an expanded question or guarantee the right topic.
 
 Embedding preparation and recall share the session's single-flight lifecycle;
 updates coalesce and late work never wakes the model. Vectors are cached in memory
@@ -63,6 +67,15 @@ content-free `attention fallback` diagnostic and use the unchanged last-N query.
 No automatic embedding retry runs without a new natural recall event. The current
 query bound can still remove older selected text; inspect actual query provenance
 rather than assuming every selected/embedded entry reached Recall.
+
+The read-only live viewer separates the last-N buffer from the actual latest
+dispatched query and shows preparation/search/error state, empty versus stored
+results, pending unique facts and durable admitted IDs. A started search with no
+recorded success after restart is incomplete, not an actively running request.
+Stored counts reflect the 4 KiB whole-fact result envelope, not raw server rows.
+No fact text or embedding credentials enter these diagnostics; opening the viewer
+never triggers retrieval, flushes storage or wakes the model. Inactive attention
+settings remain editable so an invalid draft does not trap disabled controls.
 
 The MVP does not alter durable result admission, fact-ID deduplication, manual
 memory tools or existing banks. Semantic relevance and end-to-end answer quality

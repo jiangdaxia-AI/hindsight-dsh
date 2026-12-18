@@ -60,6 +60,28 @@ export function LiveContextBuffer({ sessionId, t = key => key, selectedEntryId, 
       {!enabled ? label("viewerOff") : !active || hidden ? label("hidden") : label(statusKeys[current.status])}
     </div>
     {enabled && active && !hidden && current.diagnostic && <code className="hd-live-meta" data-live-diagnostic>{current.diagnostic}</code>}
+    {view && <section className="hd-group" aria-label={label("recallTitle")} data-live-recall={view.recall?.phase ?? "unavailable"}>
+      <h4>{label("recallTitle")}</h4>
+      {view.recall ? <>
+        <p role="status">{label(`recallPhase.${view.recall.phase}`)} · {label(view.recall.attention === "off" && view.policy?.attention?.enabled ? "attentionMode.unobserved" : `attentionMode.${view.recall.attention}`)}</p>
+        {view.recall.failureCode && <p className="hd-warning" role="alert">{label(`recallFailure.${view.recall.failureCode}`)}</p>}
+        {view.recall.latestOutcome && view.recall.latestOutcome !== "pending" && <p>{label(`recallOutcome.${view.recall.latestOutcome}`)}</p>}
+        {!view.recall.latestQuery && !view.recall.queryTruncated && view.recall.phase === "idle" && <p>{label("noActualQuery")}</p>}
+        <dl className="hd-live-policy">
+          {view.recall.storedFacts !== undefined && <><dt>{label("storedFacts")}</dt><dd>{view.recall.storedFacts}</dd></>}
+          <dt>{label("pendingFacts")}</dt><dd>{view.recall.pendingFacts}</dd>
+          <dt>{label("deliveredFacts")}</dt><dd>{view.recall.deliveredFacts}</dd>
+        </dl>
+        <p className="hd-live-note">{label("deliveryNote")}</p>
+        {view.recall.queryTruncated && <p className="hd-live-note">{label("actualQueryTruncated")}</p>}
+        {view.recall.latestQuery && <details className="hd-live-technical" data-actual-query>
+          <summary>{label("actualQuery")}</summary>
+          <p className="hd-live-meta">{label("actualQueryEntries")}: {view.recall.latestQuery.I.length} · {label("actualQueryChars")}: {[...view.recall.latestQuery.wireQuery].length}</p>
+          <pre className="hd-live-text" tabIndex={0}>{view.recall.latestQuery.wireQuery}</pre>
+          <p className="hd-live-meta">{label("actualQueryIds")}: {view.recall.latestQuery.I.join(", ")}</p>
+        </details>}
+      </> : <p>{label("recallUnavailable")}</p>}
+    </section>}
     {view && <div className="hd-live-metrics" aria-label={label("counts")}>
       <span>{label("entries")}: <strong>{visibleEntries.length}</strong></span>
       <span>{label("selectedCount")}: <strong>{selectedIds.size}</strong></span>
@@ -73,6 +95,9 @@ export function LiveContextBuffer({ sessionId, t = key => key, selectedEntryId, 
           <dt>{label("window")}</dt><dd>{view.policy.windowSize}</dd>
           <dt>{label("allowed")}</dt><dd>{view.policy.allowed.map(kind => label(`kind.${kind}`)).join(", ") || "—"}</dd>
           <dt>{label("limit")}</dt><dd>{view.policy.maxCodePoints}</dd>
+          {view.policy.maxResultBytes !== undefined && <><dt>{label("resultBytes")}</dt><dd>{view.policy.maxResultBytes}</dd></>}
+          {view.policy.attention && <><dt>{label("appliedAttention")}</dt><dd>{label(view.policy.attention.enabled ? "enabled" : "disabled")}
+            {view.policy.attention.enabled && <> · {label("focusEntries")}: {view.policy.attention.focusEntries} · {label("selectedEntries")}: {view.policy.attention.selectedEntries} · {label("candidateEntries")}: {view.policy.attention.maxEntries}</>}</dd></>}
         </dl>
         <p className="hd-live-note">{label("draftNote")}</p>
       </div>}

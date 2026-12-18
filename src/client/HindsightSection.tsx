@@ -1411,11 +1411,11 @@ function AutorecallView({ t, state, sessionId, active, disabled, onStage, onRese
           {fields.map(field => {
             const value = state[field];
             return value && valueFieldOf({ t, state, field, value, numeric: field !== "contextualAttentionEndpoint" && field !== "contextualAttentionModel",
-              disabled: disabled || !state.contextualEnabled || !state.contextualAttentionEnabled, onEdit, onReset: onResetField });
+              disabled, onEdit, onReset: onResetField });
           })}
           {key === "attention.connection" && state.contextualAttentionApiKey && <div data-attention-secret="true">
             <SettingsSecretField id="hindsight-attention-api-key" label={t("contextualAttentionApiKey")} hint={t("contextualAttentionApiKeyHint")}
-              disabled={disabled || !state.contextualEnabled || !state.contextualAttentionEnabled}
+              disabled={disabled}
               text={state.contextualAttentionApiKey.text} configured={state.contextualAttentionApiKeyConfigured === true}
               stateLabel={t(!state.contextualAttentionApiKeyKnown ? "apiTokenUnknown" : state.contextualAttentionApiKeyConfigured ? "apiTokenSet" : "apiTokenUnset")}
               onEdit={text => onEdit(ATTENTION_SECRET_FIELD, text)} />

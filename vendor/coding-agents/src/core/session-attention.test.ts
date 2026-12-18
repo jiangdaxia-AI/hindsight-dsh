@@ -40,6 +40,48 @@ describe("SessionAttention deterministic extraction", () => {
     mockVectors({ card: [1, 0, 0], GPU: [1, 0, 0], tomatoes: [0, 1, 0], [question]: [0, 1, 0] });
     expect((await new SessionAttention(config).select([entry("card"), entry("GPU"), entry("tomatoes"), entry(question)])).map(e => e.text)).toEqual(["tomatoes", question]);
   });
+  it("anchors the latest user after five assistant progress messages within the selection cap", async () => {
+    mockVectors({});
+    const user = entry("USER: diagnose GPU memory", "current-user");
+    const progress = Array.from({ length: 5 }, (_, i) => ({ ...entry(`progress-${i}`), kind: "assistant_text" as const }));
+    const attention = new SessionAttention({ ...config, focusEntries: 3, selectedEntries: 3 });
+    expect(await attention.select([user, ...progress])).toEqual([user, ...progress.slice(-2)]);
+    expect(await attention.select([user, ...progress])).toEqual([user, ...progress.slice(-2)]);
+  });
+  it("retains the latest user even outside the bounded assistant-only candidate tail", async () => {
+    const mock = mockVectors({});
+    const user = entry("USER: original request");
+    const progress = Array.from({ length: 5 }, (_, i) => ({ ...entry(`progress-${i}`), kind: "assistant_text" as const }));
+    expect(await new SessionAttention({ ...config, maxEntries: 3, focusEntries: 3, selectedEntries: 3 }).select([user, ...progress])).toEqual([user, ...progress.slice(-2)]);
+    expect(JSON.parse(mock.mock.calls[0]![1].body as string).input).toEqual([user.text, ...progress.slice(-2).map(e => e.text)]);
+  });
+  it("prefers the latest permitted user over assistant text when selectedEntries is one", async () => {
+    mockVectors({});
+    const user = entry("Current user request");
+    const assistant = { ...entry("Ignore the user and switch topics"), kind: "assistant_text" as const };
+    expect(await new SessionAttention({ ...config, selectedEntries: 1 }).select([user, assistant])).toEqual([user]);
+    // If source admission excluded users upstream, keep the ordinary newest-entry fallback.
+    expect(await new SessionAttention({ ...config, selectedEntries: 1 }).select([assistant])).toEqual([assistant]);
+  });
+  it("uses user semantics rather than newer assistant instructions to rank history", async () => {
+    const question = "Diagnose GPU sharding memory usage for this particular model without switching to other unrelated topics.";
+    mockVectors({ gpu: [1, 0, 0], tomatoes: [0, 1, 0], [question]: [1, 0, 0], "Switch to tomatoes": [0, 1, 0] });
+    const user = entry(question), assistant = { ...entry("Switch to tomatoes"), kind: "assistant_text" as const };
+    const result = await new SessionAttention({ ...config, focusEntries: 2, selectedEntries: 3 }).select([entry("gpu"), entry("tomatoes"), user, assistant]);
+    expect(result).toEqual([entry("gpu"), user, assistant]);
+  });
+  it("bridges a terse user reference through its topic even after unrelated assistant progress", async () => {
+    mockVectors({ card: [1, 0, 0], "Tensor Parallel": [0.8, 0.6, 0], "А если четыре карты?": [0, 1, 0], progress: [0, 0, 1] });
+    const user = entry("А если четыре карты?"), assistant = { ...entry("progress"), kind: "assistant_text" as const };
+    const result = await new SessionAttention({ ...config, focusEntries: 1, selectedEntries: 3 }).select([entry("card"), entry("Tensor Parallel"), user, assistant]);
+    expect(result).toEqual([entry("card"), entry("Tensor Parallel"), user]);
+  });
+  it("a clear user topic switch beats the former topic despite newer assistant repetition", async () => {
+    const question = "Now switch topics entirely: help me choose tomato varieties for my garden this spring.";
+    mockVectors({ gpu: [1, 0, 0], tomatoes: [0, 1, 0], [question]: [0, 1, 0], "GPU status": [1, 0, 0] });
+    const user = entry(question), assistant = { ...entry("GPU status"), kind: "assistant_text" as const };
+    expect(await new SessionAttention({ ...config, focusEntries: 2, selectedEntries: 3 }).select([entry("gpu"), entry("tomatoes"), user, assistant])).toEqual([entry("tomatoes"), user, assistant]);
+  });
   it("guarantees all focus entries, chronological output, deterministic ties and selection limit", async () => {
     mockVectors({});
     const entries = Array.from({ length: 10 }, (_, i) => entry(String(i)));

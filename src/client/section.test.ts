@@ -767,12 +767,14 @@ describe("Session Attention in the existing Recall panel", () => {
     expect(props.edit).toHaveBeenCalledWith("contextualAttentionApiKey", "new-key");
     (button(seen, "attention.removeKey")!.onClick as () => void)(); expect(removeAttentionKey).toHaveBeenCalledOnce();
   });
-  it.each([false, true])("disables dependent controls without erasing values when autorecall enabled=%s", contextualEnabled => {
+  it.each([false, true])("keeps inactive settings editable without erasing values when autorecall enabled=%s", contextualEnabled => {
     const state = attentionState(); state.contextualEnabled = contextualEnabled; state.contextualAttentionEnabled = false;
     const { html, seen } = page(state, {}, "recall");
     expect(html).toContain(contextualEnabled ? "attention.fallbackStatus" : "attention.autorecallOff");
     const timeout = seen.find(item => item.props.id === "hindsight-contextualAttentionTimeoutMs" && "onEdit" in item.props)!;
-    expect(timeout.props.disabled).toBe(true); expect(timeout.props.text).toBe("10000");
+    expect(timeout.props.disabled).toBe(false); expect(timeout.props.text).toBe("10000");
+    const secret = seen.find(item => item.props.id === "hindsight-attention-api-key" && "onEdit" in item.props)!;
+    expect(secret.props.disabled).toBe(false);
     const master = seen.find(item => item.props["data-switch-row"] === "contextualAttentionEnabled")!;
     expect(master).toBeDefined();
   });
