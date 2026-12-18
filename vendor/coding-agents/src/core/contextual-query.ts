@@ -53,3 +53,36 @@ export function buildContextualQuery(entries: readonly ContextualEntry[], bounds
   }
   return Object.freeze({ wireQuery: wire(), I: Object.freeze(blocks.map(b => b.entryId)), provenanceSpans: Object.freeze(provenanceSpans) });
 }
+
+/** Share the final wire budget across semantic selections rather than evicting every old
+ * match before a long recent focus. Excerpts preserve both ends, with an explicit omission.
+ * The common final builder remains the only producer of identities and wire offsets. */
+export function buildAttentionQuery(entries: readonly ContextualEntry[], bounds: ContextualQueryBounds): ContextualQuery {
+  if (!entries.length) return buildContextualQuery(entries, bounds);
+  const marker = "\n[…]\n";
+  const excerpt = (text: string, quota: number) => {
+    const chars = [...text];
+    if (chars.length <= quota) return text;
+    if (quota < 9) return chars.slice(0, quota).join("");
+    const room = quota - [...marker].length, head = Math.ceil(room / 2);
+    return chars.slice(0, head).join("") + marker + chars.slice(-(room - head)).join("");
+  };
+  // If labels alone exhaust the budget, keep the newest subset that can carry content.
+  let selected = [...entries];
+  const overhead = () => selected.reduce((n, e) => n + [...labels[e.kind]].length + 1, -1);
+  while (selected.length > 1 && overhead() + selected.length > bounds.maxCodePoints) selected.shift();
+  const build = (quota: number) => buildContextualQuery(selected.map(e => ({ ...e, text: excerpt(e.text, quota) })), bounds);
+  const maxQuota = Math.max(1, Math.floor((bounds.maxCodePoints - overhead()) / selected.length));
+  // Compatibility may further reduce available text. Only accept quotas whose final result
+  // retained every candidate; otherwise search smaller fair shares before giving up.
+  let lo = 1, hi = maxQuota, best: ContextualQuery | undefined;
+  while (lo <= hi) {
+    const quota = Math.floor((lo + hi) / 2);
+    try {
+      const query = build(quota);
+      if (query.I.length === selected.length) { best = query; lo = quota + 1; }
+      else hi = quota - 1;
+    } catch { hi = quota - 1; }
+  }
+  return best ?? buildContextualQuery(selected, bounds);
+}

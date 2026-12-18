@@ -64,6 +64,7 @@ const VIEWS: readonly View[] = ["overview", "recall", "retain", "tools", "connec
 
 /** The free-text and numeric settings fields this page renders through the library's field control. */
 type ValueFieldName =
+  | "contextualAttentionEndpoint" | "contextualAttentionModel" | "contextualAttentionMaxEntries"
   | (typeof AUTORECALL_NUMBERS)[number]
   | "apiUrl"
   | "apiPort"
@@ -1386,6 +1387,16 @@ function AutorecallView({ t, state, sessionId, active, disabled, onStage, onRese
         <h4 id="hindsight-limits-heading">{t("policy.limits")}</h4>
         {numberRow("contextualWindow")}
         {numberRow("contextualQueryChars")}
+      </section>
+      <section className="hd-group" aria-labelledby="hindsight-attention-heading">
+        <h4 id="hindsight-attention-heading">{t("attention.heading")}</h4>
+        <SwitchRow t={t} state={state} field="contextualAttentionEnabled" label={t("contextualAttentionEnabled")}
+          hint={t("contextualAttentionEnabledHint")} checked={state.contextualAttentionEnabled === true} disabled={disabled}
+          onChange={value => onStage("contextualAttentionEnabled", value)} onReset={() => onResetStaged("contextualAttentionEnabled")} />
+        {(["contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries"] as const).map(field => {
+          const value = state[field];
+          return value && valueFieldOf({ t, state, field, value, numeric: field === "contextualAttentionMaxEntries", disabled, onEdit, onReset: onResetField });
+        })}
       </section>
       <section className="hd-group" aria-labelledby="hindsight-triggers-heading">
         <h4 id="hindsight-triggers-heading">{t("policy.triggers")}</h4>

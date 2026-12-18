@@ -1,3 +1,4 @@
+import { attentionSettingsOf, type AttentionSettings } from "../vendor/coding-agents/src/core/session-attention-config";
 import { normalizeToolDefaults, validToolDefaults, type ToolDefaults } from "./tool-settings";
 import { normalizeDisabledTools, HINDSIGHT_TOOL_IDS, type HindsightToolId } from "./tool-settings";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
@@ -38,7 +39,7 @@ export interface TargetFallback {
   dynamicBankId?: boolean;
 }
 
-export interface EffectiveConfig extends AutorecallSettings {
+export interface EffectiveConfig extends AutorecallSettings, Partial<Omit<AttentionSettings, "contextualAttentionApiKey">> {
   /** Values this build cannot faithfully represent; controls must not claim these on save. */
   missing?: string[];
   source: ConfigSource;
@@ -176,6 +177,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     recallToolBudget: text("recallToolBudget") || "mid",
     recallToolMaxTokens: finite(raw.recallToolMaxTokens, 0),
     ...autorecallOf(raw),
+    ...publicAttentionOf(raw),
     retainSessions: bool("retainSessions"),
     compactionAware: bool("compactionAware"),
     autoSeed: bool("autoSeed"),
@@ -185,4 +187,13 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     logLevel: text("logLevel") || "info",
     apiPort: finite(raw.apiPort, 9077),
   };
+}
+
+/** Secret-free attention projection; older hosts may omit it entirely. */
+export function publicAttentionOf(raw: Partial<Record<keyof AttentionSettings, unknown>>): Partial<Omit<AttentionSettings, "contextualAttentionApiKey">> {
+  if (raw.contextualAttentionEnabled === undefined) return {};
+  try {
+    const { contextualAttentionApiKey: _secret, ...safe } = attentionSettingsOf({ ...raw, contextualAttentionApiKey: "" });
+    return safe;
+  } catch { return {}; }
 }

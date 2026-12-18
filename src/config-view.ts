@@ -1,3 +1,5 @@
+import type { AttentionSettings } from "../vendor/coding-agents/src/core/session-attention-config";
+import { publicAttentionOf } from "./config-contract";
 import { normalizeToolDefaults, normalizeDisabledTools } from "./tool-settings";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
@@ -21,7 +23,7 @@ import {
 import { type ConfigSource, type EffectiveConfig, type EffectiveConfigPayload, type TargetFallback } from "./config-contract";
 
 /** The resolved values, as the page reads them. */
-export type ConfigView = AutorecallSettings & Pick<
+export type ConfigView = AutorecallSettings & Partial<AttentionSettings> & Pick<
   Config,
   | "toolDefaults"
   | "serverMode"
@@ -69,6 +71,7 @@ export function effectiveConfigOf(
     source,
     toolDefaults: normalizeToolDefaults(cfg.toolDefaults),
     ...autorecallOf(cfg),
+    ...publicAttentionOf(cfg),
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
     apiUrl: publicEndpoint(cfg.apiUrl),
@@ -107,7 +110,7 @@ function publicEndpoint(value: string): string {
 /** Name resolved page-owned values from the actual projected layer, never from defaults or truthiness. */
 export function pageFieldsOf(raw: RawConfig): string[] {
   return RUNTIME_KEYS.filter((key) => {
-    if (key === "apiToken") return false;
+    if (key === "apiToken" || key === "contextualAttentionApiKey") return false;
     if (key === "apiUrl" && raw.serverMode === "daemon") return false;
     if (key === "enabled") return Object.hasOwn(raw, "disabled");
     return Object.hasOwn(raw, key);

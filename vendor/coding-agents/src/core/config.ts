@@ -1,3 +1,4 @@
+import { attentionSettingsOf, type AttentionSettings } from "./session-attention-config";
 import { normalizeToolDefaults, type ToolDefaults } from "./tool-defaults";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 /**
@@ -53,7 +54,7 @@ export const DEFAULT_DAEMON_PROFILE = "coding-agent";
 
 /** Incremental git-sync settings (see core/sync.ts). */
 /** The config file's shape — every field optional; omitted fields take the documented default. */
-export interface RawConfig extends Partial<AutorecallSettings> {
+export interface RawConfig extends Partial<AutorecallSettings>, Partial<AttentionSettings> {
 
   /** Where memory lives. All three modes speak the same HTTP API; they differ only in who runs it:
    *   "cloud"       — Hindsight Cloud (the default `apiUrl`)
@@ -444,7 +445,7 @@ export interface RawConfig extends Partial<AutorecallSettings> {
 }
 
 /** Fully-resolved config: every field present. */
-export interface Config extends AutorecallSettings {
+export interface Config extends AutorecallSettings, AttentionSettings {
 
   serverMode: "cloud" | "self-hosted" | "daemon";
   /** The EFFECTIVE base URL. In daemon mode this is already 127.0.0.1:{apiPort}, so every caller
@@ -981,6 +982,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     autoInject: resolveAutoInject(raw),
     autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
     ...autorecallOf(raw),
+    ...attentionSettingsOf(raw),
     recallOmit,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
     // Same shape as retainMetadata: an object, or nothing. An array would spread into numeric

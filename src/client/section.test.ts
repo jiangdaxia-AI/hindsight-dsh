@@ -162,6 +162,7 @@ const ROW = {
 function cardState(libraries: Partial<LibrariesState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
+    contextualAttentionEnabled: false, contextualAttentionEndpoint: field(), contextualAttentionModel: field(), contextualAttentionMaxEntries: field(),
     ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     disabledTools: [],
     toolDefaults: {},
@@ -623,7 +624,7 @@ describe("Autorecall tab and preserved manual policy", () => {
   it("places every existing setting once in its intended view", () => {
     const expected = {
       overview: ["enabled", "optInOnly"],
-      recall: [...AUTORECALL_KEYS, "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "compactionAware", "rehydrateMode"],
+      recall: ["contextualAttentionEnabled", "contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries", ...AUTORECALL_KEYS, "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "compactionAware", "rehydrateMode"],
       retain: ["retainSessions", "autoSeed", "codeFactEnabled"],
       tools: ["recallToolBudget", "recallToolMaxTokens", "disabledTools"],
       connection: ["serverMode", "bankId", "bankIdTemplate", "uvDir", "apiPort", "logLevel", "llmChoice"],
@@ -674,6 +675,7 @@ describe("Autorecall tab and preserved manual policy", () => {
       expect(rendered.props.save).not.toHaveBeenCalled();
     }
     expect([...covered].sort()).toEqual([
+      "contextualAttentionEnabled", "contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries",
       ...AUTORECALL_KEYS, "enabled", "optInOnly", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs",
       "compactionAware", "rehydrateMode", "retainSessions", "autoSeed", "codeFactEnabled", "recallToolBudget",
       "recallToolMaxTokens", "serverMode", "bankId", "bankIdTemplate", "uvDir", "apiPort", "logLevel", "llmChoice",

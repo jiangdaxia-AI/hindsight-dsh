@@ -1,0 +1,66 @@
+import { describe, it, expect, vi } from "vitest";
+import { ContextualRecall, type ContextualConfig } from "./contextual-recall";
+import { ContextualJournal } from "./contextual-journal";
+import { SessionAttention } from "./session-attention";
+const config: ContextualConfig = {
+  enabled:true, triggers:{newUser:"low",newAssistant:"off",toolTitle:"off",firstNonempty:"low",windowRenewal:"low",newEntries:"off",stepEnd:"off",turnEnd:"off"},
+  renewalPercent:100,newEntries:3,windowSize:2,allowed:["user_text"],bounds:{maxCodePoints:1000},namespace:{backendContextIdentity:"test",bankId:"test"},budget:"low",maxResultBytes:100,maxStagedEntries:64,
+  attention:{endpoint:"http://localhost:8891/v1",model:"test",timeoutMs:1000,maxEntries:64,focusEntries:1,selectedEntries:3},
+};
+const entry=(id:string)=>({entryId:id,kind:"user_text" as const,text:id});
+async function setup(){
+ const j=await ContextualJournal.open({async load(){return [];},async append(){},async close(){}},1000000);
+ const transport=vi.fn(async()=>[]);
+ return {j,transport,engine:new ContextualRecall(j,config,transport)};
+}
+describe("attention scheduler integration",()=>{
+ it("selects from persisted history beyond last-N and records only final query identities",async()=>{
+  const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(async entries=>[entries[0]!,entries.at(-1)!].filter((e,i,a)=>a.findIndex(x=>x.entryId===e.entryId)===i));
+  try {const {engine,j,transport}=await setup();
+   for(const id of ["gpu","unrelated","tensor","four"]){await engine.add(entry(id));await engine.settle();}
+   expect(select.mock.calls.at(-1)![0].map(e=>e.entryId)).toEqual(["gpu","unrelated","tensor","four"]);
+   expect(transport).toHaveBeenCalledTimes(4);
+   expect([...j.state.searches.values()].at(-1)!.query.I).toEqual(["gpu","four"]);
+   expect(engine.window().map(e=>e.entryId)).toEqual(["tensor","four"]);
+  } finally {select.mockRestore();}
+ });
+ it("falls back to existing last-N query on embedding failure",async()=>{
+  const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("private credential"));
+  try {const {engine,j}=await setup();await engine.add(entry("a"));await engine.settle();expect(j.state.P).toEqual(["a"]);expect(engine.failure).toBeUndefined();}finally{select.mockRestore();}
+ });
+ it("serializes preparation, coalesces events and drains physical recall",async()=>{
+  let release!:(v:ReturnType<typeof entry>[])=>void;
+  const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementationOnce(()=>new Promise(r=>{release=r;})).mockImplementation(async entries=>[...entries]);
+  try {const {engine,transport}=await setup();await engine.add(entry("a"));await engine.add(entry("b"));expect(select).toHaveBeenCalledTimes(1);expect(transport).not.toHaveBeenCalled();
+   release([entry("a")]);await engine.settle();expect(select).toHaveBeenCalledTimes(2);expect(transport).toHaveBeenCalledTimes(2);expect(engine.inFlight).toBe(false);
+  } finally {select.mockRestore();}
+ });
+ it("does not dispatch prepared work after suspension or configuration change",async()=>{
+  let release!:(v:ReturnType<typeof entry>[])=>void;
+  const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(()=>new Promise(r=>{release=r;}));
+  try{const {engine,transport}=await setup();await engine.add(entry("a"));engine.suspend(true);release([entry("a")]);await engine.settle();expect(transport).not.toHaveBeenCalled();
+   engine.suspend(false);await engine.add(entry("b"));engine.configure({...config,attention:undefined});release([entry("b")]);await engine.settle();expect(transport).not.toHaveBeenCalled();
+  }finally{select.mockRestore();}
+ });
+ it("does not embed when every trigger is disabled",async()=>{
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockResolvedValue([]);
+ try{const {engine}=await setup();engine.configure({...config,triggers:Object.fromEntries(Object.keys(config.triggers).map(k=>[k,"off"])) as ContextualConfig["triggers"]});await engine.add(entry("a"));await engine.settle();expect(select).not.toHaveBeenCalled();}finally{select.mockRestore();}
+ });
+ it("rechecks queued natural events even when prepared identities were already searched",async()=>{
+ let release!:(v:ReturnType<typeof entry>[])=>void;
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(async entries=>[...entries]);
+ try{const {engine,transport}=await setup();engine.configure({...config,triggers:{...config.triggers,turnEnd:"low"}});await engine.add(entry("a"));await engine.settle();select.mockImplementationOnce(()=>new Promise(r=>{release=r;}));await engine.boundary("turnEnd");await engine.add(entry("b"));release([entry("a")]);await engine.settle();expect(transport).toHaveBeenCalledTimes(2);expect(select).toHaveBeenCalledTimes(3);}finally{select.mockRestore();}
+ });
+ it("invalidates a prepared snapshot across suspend then resume",async()=>{
+ let release!:(v:ReturnType<typeof entry>[])=>void;
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(()=>new Promise(r=>{release=r;}));
+ try{const {engine,transport}=await setup();await engine.add(entry("a"));engine.suspend(true);engine.suspend(false);release([entry("a")]);await engine.settle();expect(transport).not.toHaveBeenCalled();}finally{select.mockRestore();}
+ });
+
+ it("keeps preparation alive across equivalent host policy refreshes",async()=>{
+ let release!:(v:ReturnType<typeof entry>[])=>void;
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(()=>new Promise(r=>{release=r;}));
+ try{const {engine,transport}=await setup();await engine.add(entry("a"));engine.configure({...config,attention:{...config.attention!}});release([entry("a")]);await engine.settle();expect(transport).toHaveBeenCalledTimes(1);}finally{select.mockRestore();}
+ });
+
+});

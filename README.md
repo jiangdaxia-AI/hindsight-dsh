@@ -2,6 +2,59 @@
 
 ## Contextual automatic recall (opt-in)
 
+### Session Attention MVP (opt-in)
+
+`contextualAttentionEnabled: true` replaces last-N query selection with a bounded
+semantic selection over the retained, permitted session journal. The journal and
+its last-N viewer remain intact across turns. No extra LLM, learned attention
+model, Hindsight bank, model deployment or memory post-filter is introduced.
+
+The existing OpenAI-compatible embedding service is used directly. Defaults:
+
+```json
+{
+  "contextualAttentionEnabled": false,
+  "contextualAttentionEndpoint": "http://127.0.0.1:8891/v1",
+  "contextualAttentionModel": "qwen3-embedding-0.6b-q8",
+  "contextualAttentionTimeoutMs": 10000,
+  "contextualAttentionMaxEntries": 256,
+  "contextualAttentionFocusEntries": 3,
+  "contextualAttentionSelectedEntries": 12
+}
+```
+
+Optional `contextualAttentionApiKey` authenticates only to that endpoint. Configure
+only a trusted endpoint: permitted dialogue text is sent there for embeddings.
+The configured endpoint must be an HTTP(S) `/v1` base; redirects are rejected.
+Enabling attention alone does not enable autorecall or its independent triggers.
+
+Selection combines cosine similarity to recent focus (cross attention), bounded
+one-hop semantic neighbor propagation (self attention), and journal-order recency
+(temporal attention). Short references also use recent topic messages as bridge
+seeds. The newest focus entries are retained, selected original text is ordered
+chronologically, and the existing labelled query builder applies final query
+limits. Participants and trigger renewal are computed from the **final bounded
+query**, not from all embedded candidates. The wire budget is shared across
+selected entries; long text uses explicitly marked head/tail excerpts. Selection
+is heuristic, not entity
+resolution: it does not invent an expanded question or guarantee the right topic.
+
+Embedding preparation and recall share the session's single-flight lifecycle;
+updates coalesce and late work never wakes the model. Vectors are cached in memory
+per session engine and rebuilt after restart; original text remains in the durable
+journal. At most 512 candidate entries, 16 focus entries, 4096 dimensions, 32 inputs
+per HTTP batch and an 8 MiB streamed response are accepted. Selection has one total
+timeout. Oversized input, invalid vectors, HTTP errors or timeouts produce a
+content-free `attention fallback` diagnostic and use the unchanged last-N query.
+No automatic embedding retry runs without a new natural recall event. The current
+query bound can still remove older selected text; inspect actual query provenance
+rather than assuming every selected/embedded entry reached Recall.
+
+The MVP does not alter durable result admission, fact-ID deduplication, manual
+memory tools or existing banks. Semantic relevance and end-to-end answer quality
+are not established by unit tests alone. Rollback: disable
+`contextualAttentionEnabled`; no journal migration is required.
+
 ### Optional minimum reranker score
 
 The Autorecall tab exposes `contextualMinRerankerScoreEnabled` (default `false`)

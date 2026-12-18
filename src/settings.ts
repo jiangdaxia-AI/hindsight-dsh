@@ -1,3 +1,4 @@
+import { ATTENTION_DEFAULTS, ATTENTION_KEYS, ATTENTION_LIMITS, attentionSettingsOf } from "../vendor/coding-agents/src/core/session-attention-config";
 import { TOOL_DEFAULT_FIELDS, normalizeToolDefaults, type ToolDefaultField } from "./tool-settings";
 import { HINDSIGHT_TOOL_IDS, normalizeDisabledTools } from "./tool-settings";
 import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SWITCHES, AUTORECALL_TRIGGERS, AUTORECALL_DEPTHS, autorecallOf } from "./autorecall-fields";
@@ -53,6 +54,12 @@ export const ToolDefaultsSchema = z.object(Object.fromEntries(
 ));
 
 const Config = z.object({
+  contextualAttentionEnabled: z.boolean().default(false).volatile(),
+  contextualAttentionEndpoint: z.string().default(ATTENTION_DEFAULTS.contextualAttentionEndpoint).volatile(),
+  contextualAttentionModel: z.string().default(ATTENTION_DEFAULTS.contextualAttentionModel).volatile(),
+  contextualAttentionApiKey: z.string().role("secret").default("").volatile(),
+  ...Object.fromEntries(Object.entries(ATTENTION_LIMITS).map(([key, bounds]) => [key,
+    z.number().step(1).min(bounds.min).max(bounds.max).default(ATTENTION_DEFAULTS[key as keyof typeof ATTENTION_LIMITS]).volatile()])),
   ...Object.fromEntries(AUTORECALL_SWITCHES.map(key => [key, z.boolean().default(AUTORECALL_DEFAULTS[key]).volatile()])),
   ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, enumOf(AUTORECALL_DEPTHS).default("off").volatile()])),
   // Settings schemas cross JSON to the browser: transform callbacks serialize as strings and
@@ -273,6 +280,10 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   const owned = parseOwnedFields(value.ownedFields);
   /** Whether this document supplies `key` — the whole page for a legacy adopt, else the manifest. */
   const supplies = (key: RuntimeKey): boolean => adopted || owned.has(key);
+  // Only explicitly owned keys enter validation/projection: untouched defaults cannot replace file values.
+  const attentionLayer = Object.fromEntries(ATTENTION_KEYS.filter(key => owned.has(key) && value[key] !== undefined).map(key => [key, value[key]]));
+  const attention = attentionSettingsOf(attentionLayer);
+  for (const key of ATTENTION_KEYS) if (Object.hasOwn(attentionLayer, key)) (raw as Record<string, unknown>)[key] = attention[key];
   const contextual = autorecallOf(value);
   for (const key of AUTORECALL_KEYS) if (owned.has(key) && value[key] !== undefined) (raw as Record<string, unknown>)[key] = contextual[key];
   // Presence, not truthiness: `false` and `0` are real choices, and `enabled: false` has to be able

@@ -1,3 +1,4 @@
+import { ATTENTION_KEYS } from "../../vendor/coding-agents/src/core/session-attention-config";
 import { sameToolDefaults, validToolDefaults, type ToolDefaults } from "../tool-settings";
 import { normalizeDisabledTools, sameDisabledTools, type HindsightToolId } from "../tool-settings";
 import { AUTORECALL_KEYS, AUTORECALL_SWITCHES, AUTORECALL_NUMBERS, AUTORECALL_TRIGGERS, AUTORECALL_DEFAULTS, type AutorecallSettings } from "../autorecall-fields";
@@ -106,6 +107,8 @@ export interface CardContext {
 
 /** Everything the section component renders, in one snapshot. */
 export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinRerankerScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
+  contextualAttentionEnabled?: boolean;
+  contextualAttentionEndpoint?: FieldState; contextualAttentionModel?: FieldState; contextualAttentionMaxEntries?: FieldState;
   contextualMinRerankerScore: FieldState;
   contextualRenewalPercent: FieldState; contextualNewEntries: FieldState;
   serverMode: string;
@@ -253,6 +256,7 @@ export interface PendingSwitch {
 
 /** Booleans and enums, whose values are plain scalars this page stages itself. */
 const STAGED_FIELDS = [
+  "contextualAttentionEnabled",
   ...AUTORECALL_SWITCHES, ...Object.keys(AUTORECALL_TRIGGERS) as (keyof typeof AUTORECALL_TRIGGERS)[],
   "serverMode",
   "autoInject",
@@ -273,6 +277,7 @@ const STAGED_FIELDS = [
 
 /** Fields the host form model owns, in the order the page shows them. */
 const FORM_FIELDS = [
+  "contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries",
   ...AUTORECALL_NUMBERS,
   "apiUrl",
   "apiPort",
@@ -413,6 +418,7 @@ export class HindsightCardController {
     this.form = new SettingsFormModel(
       scope,
       [
+        settingsTextField("contextualAttentionEndpoint"), settingsTextField("contextualAttentionModel"), settingsNumberField("contextualAttentionMaxEntries"),
         settingsTextField("apiUrl"),
         ...AUTORECALL_NUMBERS.map(key => settingsNumberField(key)),
         settingsNumberField("apiPort"),
@@ -1266,7 +1272,7 @@ export class HindsightCardController {
       if (typeof key !== "string" || !isRuntimeKey(key)) continue;
       // A legacy whole-page document keeps deciding every key it predates; the later automatic
       // recall group and tool visibility need explicit ownership. Unrelated saves leave them alone.
-      if (adopted && key !== "disabledTools" && key !== "toolDefaults" && !(AUTORECALL_KEYS as readonly string[]).includes(key)) continue;
+      if (adopted && key !== "disabledTools" && key !== "toolDefaults" && !(AUTORECALL_KEYS as readonly string[]).includes(key) && !(ATTENTION_KEYS as readonly string[]).includes(key)) continue;
       if (op.op === "set") next.add(key);
       else next.delete(key);
     }
@@ -1321,7 +1327,8 @@ export class HindsightCardController {
       const text = this.form.field(field).text.trim();
       if (text === "") continue;
       if (!isNumericField(field)) continue;
-      const limit = field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
+      const limit = field === "contextualAttentionMaxEntries" ? { min: 1, max: 512, integer: true }
+        : field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
         : field === "apiPort" ? FIELD_LIMITS.apiPort
           : field === "contextualMinRerankerScore" ? { min: 0, max: 1, integer: false }
            : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
@@ -1572,7 +1579,7 @@ export class HindsightCardController {
   private pageOwns(field: string): boolean {
     const value = this.scope.getSnapshot().value;
     if (field === "disabledTools" || field === "toolDefaults") return parseOwnedFields(value?.ownedFields).has(field);
-    if ((AUTORECALL_KEYS as readonly string[]).includes(field)) {
+    if ((AUTORECALL_KEYS as readonly string[]).includes(field) || (ATTENTION_KEYS as readonly string[]).includes(field)) {
       return parseOwnedFields(value?.ownedFields).has(field as (typeof AUTORECALL_KEYS)[number]);
     }
     return value?.adopted === true || (isRuntimeKey(field) && parseOwnedFields(value?.ownedFields).has(field));
@@ -1632,6 +1639,10 @@ export class HindsightCardController {
       injectTimeoutMs: this.form.field("injectTimeoutMs"),
       recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
       recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
+      contextualAttentionEnabled: this.effective("contextualAttentionEnabled") === true,
+      contextualAttentionEndpoint: this.form.field("contextualAttentionEndpoint"),
+      contextualAttentionModel: this.form.field("contextualAttentionModel"),
+      contextualAttentionMaxEntries: this.form.field("contextualAttentionMaxEntries"),
       contextualMinRerankerScore: this.form.field("contextualMinRerankerScore"),
       contextualWindow: this.form.field("contextualWindow"), contextualQueryChars: this.form.field("contextualQueryChars"),
       effective: this.effectiveConfig,

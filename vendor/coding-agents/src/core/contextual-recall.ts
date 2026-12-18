@@ -1,6 +1,7 @@
-import { buildContextualQuery, type ContextualQueryBounds } from "./contextual-query.js";
+import { buildContextualQuery, buildAttentionQuery, type ContextualQueryBounds } from "./contextual-query.js";
 import { ContextualJournal } from "./contextual-journal.js";
 import { log } from "./log.js";
+import { SessionAttention, type SessionAttentionConfig } from "./session-attention.js";
 import type { ContextualEntry, ContextualFact, ContextualNamespace, ContextualQuery, ContextualSource } from "./contextual-types.js";
 export type ContextualDepth = "off" | "low" | "mid" | "high";
 export const CONTEXTUAL_TRIGGERS = ["newUser", "newAssistant", "toolTitle", "firstNonempty", "windowRenewal", "newEntries", "stepEnd", "turnEnd"] as const;
@@ -12,6 +13,8 @@ export interface ContextualConfig {
   readonly windowSize: number; readonly allowed: readonly ContextualSource[];
   readonly bounds: ContextualQueryBounds; readonly namespace: ContextualNamespace;
   readonly budget: "low" | "mid" | "high";
+  /** Opt-in selection over the retained session journal; failure falls back to last-N. */
+  readonly attention?: SessionAttentionConfig;
   /** Reserve space before dispatch; retain only whole facts within this UTF-8 JSON bound. */
   readonly maxResultBytes: number; readonly maxStagedEntries: number;
 }
@@ -28,10 +31,12 @@ function failureCode(error: unknown): string {
 export class ContextualRecall {
   private flight?: Promise<void>;
   private reasons = new Set<ContextualTrigger>();
+  private attention?: SessionAttention;
+  private revision = 0;
   private stopped = false;
   private paused = false;
   private suspended = false;
-  suspend(value: boolean): void { this.suspended = value; if (value) this.reasons.clear(); }
+  suspend(value: boolean): void { this.suspended = value; if (value) { this.revision++; this.reasons.clear(); } }
   private serial = 0;
   private staged = 0;
   private intake: Promise<unknown> = Promise.resolve();
@@ -44,6 +49,12 @@ export class ContextualRecall {
   configure(c: ContextualConfig, transport?: ContextualTransport): void {
     if (transport) this.transport = transport;
     this.validate(c);
+    if ((!this.attention && c.attention) || JSON.stringify(this.config?.attention) !== JSON.stringify(c.attention)) {
+      this.attention = c.attention ? new SessionAttention(c.attention) : undefined;
+    }
+    // Host resolution republishes equivalent policy before every event. Only a real
+    // policy change invalidates pending embedding preparation.
+    if (JSON.stringify(this.config) !== JSON.stringify(c) || this.config?.bounds.compatibility?.cost !== c.bounds.compatibility?.cost) this.revision++;
     this.config = Object.freeze({ ...c, triggers: Object.freeze({ ...c.triggers }), allowed: Object.freeze([...c.allowed]), namespace: Object.freeze({ ...c.namespace }), bounds: Object.freeze({ ...c.bounds, ...(c.bounds.compatibility ? { compatibility: Object.freeze({ ...c.bounds.compatibility }) } : {}) }) });
   } // never itself triggers retrieval
   window(): ContextualEntry[] {
@@ -77,15 +88,40 @@ export class ContextualRecall {
     for (const reason of reasons) if (this.config.triggers[reason] !== "off") this.reasons.add(reason);
     this.check();
   }
-  private check(): void {
+  private check(prepared?: { entries: ContextualEntry[]; reasons: ContextualTrigger[]; semantic: boolean }): void {
     if (this.stopped || this.paused || this.suspended || !this.config.enabled || this.flight) return;
     try {
       const W = this.window();
-      const reasons = [...this.reasons]; this.reasons.clear();
+      const reasons = prepared?.reasons ?? [...this.reasons];
+      if (!prepared) this.reasons.clear();
+      if (!reasons.length) return;
+      if (this.attention && !prepared) {
+        const revision = this.revision, attention = this.attention;
+        const candidates = this.journal.state.entries.filter(e => this.config.allowed.includes(e.kind) && !!e.text.trim());
+        const preparation = (async () => {
+          let entries = W, semantic = false;
+          try { entries = await attention.select(candidates); semantic = true; }
+          catch { diagnostic("attention fallback", { code: "embedding_failed" }); }
+          // Configuration changes invalidate preparation, not physical work. A queued natural
+          // event can recheck under the new policy; configure/resume never triggers itself.
+          if (revision !== this.revision || this.stopped || this.suspended || !this.config.enabled) return;
+          this.flight = undefined;
+          this.check({ entries, reasons, semantic });
+          // If this snapshot produced no fresh query, queued natural events still own a recheck.
+          if (!this.flight && this.reasons.size) this.check();
+        })().finally(() => {
+          if (this.flight === preparation) {
+            this.flight = undefined;
+            if (this.reasons.size) this.check();
+          }
+        });
+        this.flight = preparation;
+        return;
+      }
       const successes = [...this.journal.state.searches.values()].filter(s => this.journal.state.successes.has(s.searchId) && s.namespace.backendContextIdentity === this.config.namespace.backendContextIdentity && s.namespace.bankId === this.config.namespace.bankId);
       const P = successes.at(-1)?.query.I ?? [];
       const searched = new Set(successes.flatMap(s => s.query.I));
-      const query = buildContextualQuery(W, this.config.bounds);
+      const query = prepared?.semantic ? buildAttentionQuery(prepared.entries, this.config.bounds) : buildContextualQuery(W, this.config.bounds);
       const fresh = query.I.filter(id => !searched.has(id));
       if (!query.I.length || !fresh.length) return;
       const qualifying = reasons.filter(reason => {

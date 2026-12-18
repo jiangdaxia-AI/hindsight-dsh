@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildContextualQuery } from "./contextual-query";
+import { buildContextualQuery, buildAttentionQuery } from "./contextual-query";
 import type { ContextualEntry } from "./contextual-types";
 const entries: ContextualEntry[] = [
   { entryId: "u", kind: "user_text", text: "hello" },
@@ -40,4 +40,14 @@ describe("final contextual wire provenance", () => {
     expect(() => buildContextualQuery([entries[0]!, entries[0]!], { maxCodePoints: 200 })).toThrow();
     expect(() => buildContextualQuery([{ entryId: "x", kind: "wrong", text: "x" }] as never, { maxCodePoints: 200 })).toThrow();
   });
+});
+
+describe("attention budget",()=>{
+ it("retains old semantic matches under long focus while preserving bounded final provenance",()=>{
+ const entries: ContextualEntry[]=[{entryId:"gpu",kind:"user_text",text:"RTX 2080 Ti 22GB"},{entryId:"topic",kind:"assistant_text",text:"Tensor Parallel "+"long topic ".repeat(80)},{entryId:"question",kind:"user_text",text:"А если четыре карты?"}];
+ const q=buildAttentionQuery(entries,{maxCodePoints:140});expect(q.I).toEqual(["gpu","topic","question"]);expect([...q.wireQuery].length).toBeLessThanOrEqual(140);expect(q.wireQuery).toContain("RTX 2080 Ti 22GB");expect(q.wireQuery).toContain("[…]");expect(q.provenanceSpans.every(s=>s.end>s.start&&s.end<=[...q.wireQuery].length)).toBe(true);
+ });
+ it("applies compatibility limits after fair extraction",()=>{
+ const q=buildAttentionQuery(entries,{maxCodePoints:200,compatibility:{maxCost:100,cost:s=>Buffer.byteLength(s)}});expect(q.I).toEqual(["u","a","t"]);expect(Buffer.byteLength(q.wireQuery)).toBeLessThanOrEqual(100);
+ });
 });

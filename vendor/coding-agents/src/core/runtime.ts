@@ -358,6 +358,12 @@ export class RuntimeCore {
          renewalPercent: this.cfg.contextualRenewalPercent, newEntries: this.cfg.contextualNewEntries,
          windowSize: this.cfg.contextualWindow, allowed: [this.cfg.contextualUserText ? "user_text" : "", this.cfg.contextualAssistantText ? "assistant_text" : "", this.cfg.contextualToolTitle ? "tool_title" : ""].filter(Boolean) as import("./contextual-types").ContextualSource[],
          bounds: { maxCodePoints: this.cfg.contextualQueryChars }, budget: "low" as const,
+          ...(this.cfg.contextualAttentionEnabled ? { attention: {
+            endpoint: this.cfg.contextualAttentionEndpoint, model: this.cfg.contextualAttentionModel,
+            apiKey: this.cfg.contextualAttentionApiKey || undefined,
+            timeoutMs: this.cfg.contextualAttentionTimeoutMs, maxEntries: this.cfg.contextualAttentionMaxEntries,
+            focusEntries: this.cfg.contextualAttentionFocusEntries, selectedEntries: this.cfg.contextualAttentionSelectedEntries,
+          } } : {}),
          namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
       transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
         // Approximate four UTF-8 bytes per token; the scheduler enforces the byte envelope.

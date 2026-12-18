@@ -1,3 +1,4 @@
+import { ATTENTION_DEFAULTS, ATTENTION_KEYS, type AttentionSettings } from "../vendor/coding-agents/src/core/session-attention-config";
 import type { ToolDefaults } from "../vendor/coding-agents/src/core/tool-defaults";
 import type { HindsightToolId } from "./tool-settings";
 import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SWITCHES, AUTORECALL_TRIGGERS, AUTORECALL_DEPTHS, type AutorecallSettings } from "./autorecall-fields";
@@ -36,7 +37,7 @@ export type RecallBudget = (typeof RECALL_BUDGETS)[number];
 /** Engineering ceiling on the explicit cap — mirrors `MAX_RECALL_TOOL_TOKENS` in the runtime. */
 export const MAX_RECALL_TOOL_TOKENS = 1_000_000;
 /** Every value the settings page can write, as the page and the host schema both see it. */
-export interface DshSettings extends AutorecallSettings {
+export interface DshSettings extends AutorecallSettings, AttentionSettings {
   /**
    * Whether an OLDER build of this page saved the whole page at once.
    *
@@ -139,6 +140,7 @@ export interface DshSettings extends AutorecallSettings {
  */
 export const DEFAULT_SETTINGS: DshSettings = {
   ...AUTORECALL_DEFAULTS,
+  ...ATTENTION_DEFAULTS,
   adopted: false,
   ownedFields: "",
   enabled: true,
@@ -181,9 +183,10 @@ export const FIELD_LIMITS = {
 } as const;
 
 /** Fields the page reads and writes as free text. */
-export const TEXT_FIELDS = ["apiUrl", "uvDir", "bankId", "bankIdTemplate"] as const;
+export const TEXT_FIELDS = ["contextualAttentionEndpoint", "contextualAttentionModel", "apiUrl", "uvDir", "bankId", "bankIdTemplate"] as const;
 /** Fields the page reads and writes as numbers. */
 export const NUMBER_FIELDS = [
+  "contextualAttentionMaxEntries",
   ...AUTORECALL_NUMBERS,
   "apiPort",
   "injectTimeoutMs",
@@ -200,6 +203,7 @@ export const SELECT_FIELDS = {
 } as const;
 /** Fields written through a switch. */
 export const SWITCH_FIELDS = [
+  "contextualAttentionEnabled",
   ...AUTORECALL_SWITCHES,
   "enabled",
   "autoInjectEveryTurn",
@@ -257,6 +261,7 @@ export function parseLlmChoice(value: string | undefined): { route: string; mode
  * rather than written as "".
  */
 export const RUNTIME_KEYS = [
+  ...ATTENTION_KEYS,
   ...AUTORECALL_KEYS,
   "enabled",
   "disabledTools",

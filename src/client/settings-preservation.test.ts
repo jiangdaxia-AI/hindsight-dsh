@@ -32,6 +32,24 @@ afterEach(() => {
 });
 
 describe("independent settings-preservation audit", () => {
+  it.each([false, true])("preserves attention settings and ownership through unrelated saves on adopted=%s", async adopted => {
+    const scope = new AuditScope(adopted);
+    Object.assign(scope.value, { contextualAttentionEnabled: true, contextualAttentionEndpoint: "http://127.0.0.1:8891/v1", contextualAttentionModel: "local-model", contextualAttentionApiKey: "synthetic-secret", contextualAttentionTimeoutMs: 2000, ownedFields: '["contextualAttentionEnabled","contextualAttentionEndpoint","contextualAttentionModel","contextualAttentionApiKey","contextualAttentionTimeoutMs"]' });
+    const before = toRuntimeConfig(scope.value);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, ...DEFAULT_SETTINGS }), { headers: { "content-type": "application/json" } })));
+    const card = new HindsightCardController(scope, { configForms: { get: () => scope } } as never);
+    try {
+      const face = card.inject();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      card.stage("disabledTools", ["hindsight_reflect"]);
+      await face.save();
+      expect(toRuntimeConfig(scope.value)).toMatchObject(before);
+      card.stage("contextualAttentionEnabled", false);
+      face.edit("contextualAttentionMaxEntries", "42");
+      await face.save();
+      expect(toRuntimeConfig(scope.value)).toMatchObject({ contextualAttentionEnabled: false, contextualAttentionMaxEntries: 42, contextualAttentionApiKey: "synthetic-secret" });
+    } finally { card.dispose(); }
+  });
   it.each([false, true])("applies a saved tool choice on adopted=%s profiles", async adopted => {
     const scope = new AuditScope(adopted);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({

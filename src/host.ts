@@ -410,7 +410,7 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
      */
     const publishHostOverrides = (): void => {
       if (!live) return;
-      const { apiToken: _redacted, apiHeaders: _headers, ...layer } = source();
+      const { apiToken: _redacted, apiHeaders: _headers, contextualAttentionApiKey: _attentionSecret, ...layer } = source();
       ownedOverrides.set(JSON.stringify(layer));
       ownedCredentials.set(apiTokenOf(readSettings(config)), _headers);
     };
