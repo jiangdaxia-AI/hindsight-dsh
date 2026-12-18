@@ -1,5 +1,107 @@
 # hindsight-dsh
 
+## Verification snapshot (2026-12-18)
+
+The implementation tested here is commit `c7d80c1` on `feat/session-attention-mvp`.
+Subsequent documentation-only commits do not imply a new implementation run.
+[GitHub Actions passed for that commit](https://github.com/jiangdaxia-AI/hindsight-dsh/actions/runs/50354954439).
+
+| Layer | Observed result | What it establishes |
+|---|---|---|
+| Full regression suite | **1,548 tests / 135 files passed** | Current implementation regressions; not semantic quality |
+| TypeScript, runtime inventory, build, package contract | **Passed**, 113 runtime files | Type/build/import and packaging checks |
+| Bundled host boundary scenarios | Legacy **21/21**, semantic mock **22/22**, embedding-503 fallback **22/22** | Capture, single-flight, durable admission, recovery and ID dedup with intercepted HTTP |
+| Selected integrations | **205/205** in 10 files | Public session/storage/LLM-adapter paths and rendered settings; overlaps the full suite |
+| Fixed adversarial / seeded lifecycle checks | **9/9**, **90/90** episodes; 2,160 event operations | Query/depth repeat suppression, safe fallback, source/provenance bounds; physical concurrency stayed 1 |
+| Restored synthetic result receipts | **90 admissions, 0 duplicate delivered IDs** | Dedup at the actual durable-admission boundary, not uniqueness of per-search receipts |
+
+Do **not** add these different, overlapping units into a count of independent E2E
+or semantic tests. Host scenarios use synthetic sessions and intercepted HTTP;
+selected integration tests use public runtime classes and temporary storage with a
+fake model adapter. Two initial harness errors were preserved separately: an
+esbuild path-resolution error before execution, and an incorrect assumption that
+pending per-search receipts must have globally unique fact IDs. The corrected
+property test checks exactly-once durable admission instead; no production fix
+was made to satisfy either harness error.
+
+### Small fixed quality comparison
+
+A predeclared synthetic fixture was rerun on this exact implementation: last-10
+context versus Session Attention (`maxEntries=256`, `focusEntries=3`,
+`selectedEntries=12`), both with a 2,000-code-point query cap. The existing
+`qwen3-embedding-0.6b-q8` endpoint processed **10 calls / 140 texts**, all successful;
+no test facts were retained in a personal bank. Reranking remained **off**.
+
+| Measure | Last-10 baseline | Session Attention |
+|---|---:|---:|
+| Required context facets present | 13/25 | 25/25 |
+| Whole latest user retained | 9/10 cases | 10/10 cases |
+| Unrelated/superseded source occurrences admitted | 63/85 | 60/94 |
+| Complete answers on four fixed pairs | 2/4 | 4/4 |
+| Common factual answer facets, independently reviewed | 6/10 | 10/10 |
+
+Eight valid answers were generated in independent answer-only sessions using the
+same configured model route, with no observed hallucination, wrong-source
+citation, permission reversal or endorsement of unrelated facts. Two initial
+inputs exceeded a tool's per-line read limit; those outputs were preserved and
+excluded, then corrected with the same logical input in the same sessions. This
+is **eight model sessions plus two transport corrections**, not eight pristine
+single-request samples. Backend identity, temperature and exact provider request
+count were not controlled. The label-masked reviewer used a predeclared rubric;
+content differences can reveal the method, so this is not a robust blinded trial.
+
+The useful gains were recovery of distant GPU details and batch/context values
+after a long assistant tail. Topic-switch and late-correction answers tied.
+Late-correction answers in both arms correctly rejected the obsolete deployment
+approval. Both GPU answers correctly
+left framework feasibility unknown because the fixture did not establish it.
+
+**This is synthetic context-to-answer evidence, not native Hindsight retrieval
+accuracy, representative production quality, or isolated proof that embeddings
+caused the gain.** Policies differ in window size and packing. Contamination is
+still high: the current selector can include old approvals and former-topic
+content even when final answers ignore them. No universal cross-project,
+coreference, consent or supersession understanding is claimed.
+
+A separate 72-scenario design matrix received **526 offline integrity/design
+checks**, with ten design limitations recorded, including an invalid expanded
+permission-boundary gold, incomplete sweep budgets and provenance/metric caveats.
+**Zero of those 72 semantic scenarios were executed.** Optional extra train
+expansions were not run because their 418-text minimum exceeded the 400-text cap;
+they must not be reported as passed. Timeouts and HTTP/durability failures measure
+availability and remain separate from relevance scores.
+
+### Performance scope
+
+On the fixed ten-case current-code sample, cold selection median was about **253 ms**
+and warmed selection **0.57 ms**, with **zero extra embedding calls** on warm
+repeats. A separate current-selector CPU probe with mocked 1,024-dimensional
+vectors measured warm medians of **0.16 / 0.43 / 2.61 / 5.20 ms** for
+12 / 64 / 256 / 512 candidates. Those mock-vector CPU measurements are **not**
+embedding service latency, production p95 or a worst-case event-loop guarantee.
+An earlier real-embedding cold-cache benchmark belongs to an earlier selector
+revision and must not be presented as a fresh end-to-end measurement here.
+
+### Reproduce repository checks
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run check-runtime
+pnpm run typecheck
+# Isolate the shared per-user Hindsight config from test fixtures.
+TEST_DIR=$(mktemp -d)
+printf '{}' > "${TEST_DIR:?}/config.json"
+HINDSIGHT_CONFIG="${TEST_DIR:?}/config.json" pnpm test
+pnpm run build
+pnpm run check-contract
+git diff --check
+```
+
+The external quality, property and matrix runs above were evaluation artifacts,
+not extra fixtures silently bundled in the npm package. Reproducing semantic
+results additionally requires the same frozen inputs, model route/settings and
+source/provenance checks; the normal unit suite does not reproduce those numbers.
+
 ## Contextual automatic recall (opt-in)
 
 ### Session Attention MVP (opt-in)
