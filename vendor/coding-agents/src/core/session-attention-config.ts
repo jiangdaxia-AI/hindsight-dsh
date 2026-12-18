@@ -27,35 +27,40 @@ export const ATTENTION_LIMITS = {
 } as const;
 export const ATTENTION_KEYS = Object.keys(ATTENTION_DEFAULTS) as (keyof AttentionSettings)[];
 
-/** Reject malformed supplied values even while disabled; never silently expand a resource bound. */
-export function attentionSettingsOf(raw: Partial<Record<keyof AttentionSettings, unknown>>): AttentionSettings {
-  const result = { ...ATTENTION_DEFAULTS };
-  const fail = (key: string): never => { throw new Error(`Invalid Session Attention setting: ${key}`); };
-  if (raw.contextualAttentionEnabled !== undefined) {
-    if (typeof raw.contextualAttentionEnabled !== "boolean") fail("contextualAttentionEnabled");
-    result.contextualAttentionEnabled = raw.contextualAttentionEnabled as boolean;
-  }
+/** Safe field-level codes shared by form and runtime. Never include submitted values. */
+export function attentionValidationErrors(raw: Partial<Record<keyof AttentionSettings, unknown>>, validateRelations = true): Partial<Record<keyof AttentionSettings, string>> {
+  const errors: Partial<Record<keyof AttentionSettings, string>> = {};
+  const merged = { ...ATTENTION_DEFAULTS, ...Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== undefined)) };
+  if (typeof merged.contextualAttentionEnabled !== "boolean") errors.contextualAttentionEnabled = "invalid";
   for (const key of Object.keys(ATTENTION_LIMITS) as (keyof typeof ATTENTION_LIMITS)[]) {
-    const value = raw[key];
-    if (value === undefined) continue;
-    const { min, max } = ATTENTION_LIMITS[key];
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) fail(key);
-    result[key] = value as number;
+    const value = merged[key], { min, max } = ATTENTION_LIMITS[key];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) errors[key] = "invalid";
   }
   for (const key of ["contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionApiKey"] as const) {
-    const value = raw[key];
-    if (value === undefined) continue;
-    if (typeof value !== "string" || value.length > (key === "contextualAttentionModel" ? 256 : key === "contextualAttentionApiKey" ? 8192 : 2048)) fail(key);
-    if (/[\r\n]/.test(value as string)) fail(key);
-    result[key] = (value as string).trim();
+    const value = merged[key], max = key === "contextualAttentionModel" ? 256 : key === "contextualAttentionApiKey" ? 8192 : 2048;
+    if (typeof value !== "string" || value.length > max || /[\r\n]/.test(value)) errors[key] = "invalid";
   }
-  try {
-    const url = new URL(result.contextualAttentionEndpoint);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || !/^\/v1\/?$/.test(url.pathname)) fail("contextualAttentionEndpoint");
-  } catch { fail("contextualAttentionEndpoint"); }
-  if (!result.contextualAttentionModel || /[\r\n]/.test(result.contextualAttentionModel)) fail("contextualAttentionModel");
-  if (/[\r\n]/.test(result.contextualAttentionApiKey)) fail("contextualAttentionApiKey");
-  result.contextualAttentionFocusEntries = Math.min(result.contextualAttentionFocusEntries, result.contextualAttentionMaxEntries);
-  result.contextualAttentionSelectedEntries = Math.max(result.contextualAttentionFocusEntries, Math.min(result.contextualAttentionSelectedEntries, result.contextualAttentionMaxEntries));
+  if (!errors.contextualAttentionEndpoint) {
+    try {
+      const url = new URL(merged.contextualAttentionEndpoint.trim());
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || !/^\/v1\/?$/.test(url.pathname)) errors.contextualAttentionEndpoint = "invalid";
+    } catch { errors.contextualAttentionEndpoint = "invalid"; }
+  }
+  if (!errors.contextualAttentionModel && !merged.contextualAttentionModel.trim()) errors.contextualAttentionModel = "invalid";
+  if (validateRelations && !errors.contextualAttentionFocusEntries && !errors.contextualAttentionSelectedEntries && merged.contextualAttentionFocusEntries > merged.contextualAttentionSelectedEntries) errors.contextualAttentionFocusEntries = "focusExceedsSelected";
+  if (validateRelations && !errors.contextualAttentionSelectedEntries && !errors.contextualAttentionMaxEntries && merged.contextualAttentionSelectedEntries > merged.contextualAttentionMaxEntries) errors.contextualAttentionSelectedEntries = "selectedExceedsHistory";
+  return errors;
+}
+
+/** Reject malformed supplied values even while disabled; never silently rewrite entry bounds. */
+export function attentionSettingsOf(raw: Partial<Record<keyof AttentionSettings, unknown>>, validateRelations = true): AttentionSettings {
+  const errors = attentionValidationErrors(raw, validateRelations);
+  const invalid = Object.keys(errors)[0];
+  if (invalid) throw new Error(`Invalid Session Attention setting: ${invalid} (${errors[invalid as keyof AttentionSettings]})`);
+  const result = { ...ATTENTION_DEFAULTS };
+  for (const key of ATTENTION_KEYS) {
+    if (raw[key] === undefined) continue;
+    (result as unknown as Record<string, unknown>)[key] = typeof raw[key] === "string" ? (raw[key] as string).trim() : raw[key];
+  }
   return result;
 }

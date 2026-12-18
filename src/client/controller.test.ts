@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SettingsOp, SettingsScope, SettingsScopeSnapshot } from "@deepseek-ai/dsh-client-ui-primitives";
 import { HindsightCardController, SETUP_ANSWER_TIMEOUT_MS } from "./controller";
-import { DEFAULT_SETTINGS, NAMESPACE, SECRET_FIELD } from "../fields";
+import { DEFAULT_SETTINGS, NAMESPACE, SECRET_FIELD, ATTENTION_SECRET_FIELD } from "../fields";
 import { serializeSetupStatus } from "../setup-types";
 
 /** An in-memory stand-in for the shared settings form the browser would talk to the Host with. */
@@ -816,5 +816,129 @@ describe("optional contextual reranker floor controls", () => {
     const { card, face } = controllerFor(scope);
     card.resetField("contextualMinRerankerScore"); card.resetStagedField("contextualMinRerankerScoreEnabled"); await face.save();
     expect(scope.value).toMatchObject({ contextualMinRerankerScoreEnabled: false, contextualMinRerankerScore: 0, recallToolBudget: "high" });
+  });
+});
+
+
+describe("complete Session Attention settings", () => {
+  it.each([
+    ["contextualAttentionFocusEntries", "1"], ["contextualAttentionFocusEntries", "12"],
+    ["contextualAttentionSelectedEntries", "3"], ["contextualAttentionSelectedEntries", "64"],
+    ["contextualAttentionTimeoutMs", "100"], ["contextualAttentionTimeoutMs", "60000"],
+    ["contextualAttentionMaxEntries", "512"],
+  ])("saves and reopens %s=%s with only that field owned", async (field, text) => {
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    try {
+      face.edit(field, text); await face.save();
+      expect(scope.value[field]).toBe(Number(text));
+      expect(JSON.parse(String(scope.value.ownedFields))).toEqual([field]);
+      const reopened = controllerFor(scope);
+      try { expect((reopened.face.hooks.hindsightCard.getSnapshot() as unknown as Record<string, {text: string}>)[field].text).toBe(text); }
+      finally { reopened.card.dispose(); }
+    } finally { card.dispose(); }
+  });
+  it.each([
+    ["contextualAttentionFocusEntries", "0"], ["contextualAttentionFocusEntries", "17"],
+    ["contextualAttentionSelectedEntries", "65"], ["contextualAttentionSelectedEntries", "1.5"],
+    ["contextualAttentionMaxEntries", "513"], ["contextualAttentionMaxEntries", "NaN"],
+    ["contextualAttentionTimeoutMs", "99"], ["contextualAttentionTimeoutMs", "60001"],
+    ["contextualAttentionTimeoutMs", "100.5"], ["contextualAttentionTimeoutMs", ""],
+    ["contextualAttentionEndpoint", "ftp://localhost/v1"], ["contextualAttentionEndpoint", "http://user:pass@localhost/v1"],
+    ["contextualAttentionEndpoint", "http://localhost/v1?key=x"], ["contextualAttentionEndpoint", "http://localhost/v1#x"],
+    ["contextualAttentionEndpoint", "http://localhost/not-v1"], ["contextualAttentionEndpoint", "http://localhost/v1\n"],
+    ["contextualAttentionModel", " "], ["contextualAttentionModel", "two\nlines"],
+    ["contextualAttentionModel", "x".repeat(257)], [ATTENTION_SECRET_FIELD, "two\nlines"],
+  ])("blocks invalid %s before Save without normalization", async (field, text) => {
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    try {
+      face.edit(field, text);
+      expect(face.hooks.hindsightCard.getSnapshot().attentionErrors?.[field as keyof NonNullable<ReturnType<typeof face.hooks.hindsightCard.getSnapshot>["attentionErrors"]>]).toBe("invalid");
+      await face.save(); expect(scope.writes).toEqual([]);
+      expect(face.hooks.hindsightCard.getSnapshot().invalidFields).toContain(field);
+    } finally { card.dispose(); }
+  });
+  it("rejects focus > selected > history, then saves exact corrected values", async () => {
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    try {
+      face.edit("contextualAttentionMaxEntries", "8");
+      expect(face.hooks.hindsightCard.getSnapshot().attentionErrors).toMatchObject({ contextualAttentionSelectedEntries: "selectedExceedsHistory" });
+      await face.save(); expect(scope.writes).toEqual([]);
+      face.edit("contextualAttentionSelectedEntries", "2");
+      expect(face.hooks.hindsightCard.getSnapshot().attentionErrors).toMatchObject({ contextualAttentionFocusEntries: "focusExceedsSelected" });
+      await face.save(); expect(scope.writes).toEqual([]);
+      face.edit("contextualAttentionFocusEntries", "2");
+      expect(face.hooks.hindsightCard.getSnapshot().attentionErrors).toEqual({});
+      await face.save();
+      expect(scope.value).toMatchObject({ contextualAttentionMaxEntries: 8, contextualAttentionSelectedEntries: 2, contextualAttentionFocusEntries: 2 });
+      expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualAttentionFocusEntries", "contextualAttentionMaxEntries", "contextualAttentionSelectedEntries"]);
+    } finally { card.dispose(); }
+  });
+  it("shows and validates inherited values, and claims one factory reset without touching siblings", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ ok: true, source: "file", ...DEFAULT_SETTINGS,
+      contextualAttentionMaxEntries: 40, contextualAttentionSelectedEntries: 20, contextualAttentionFocusEntries: 9, contextualAttentionTimeoutMs: 2000 }));
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionFocusEntries?.text).toBe("9");
+      face.resetField("contextualAttentionFocusEntries");
+      expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(true);
+      await face.save();
+      expect(scope.writes[0]).toEqual([
+        { op: "set", path: ["contextualAttentionFocusEntries"], value: 3 },
+        { op: "set", path: ["ownedFields"], value: '["contextualAttentionFocusEntries"]' },
+      ]);
+    } finally { card.dispose(); vi.unstubAllGlobals(); }
+  });
+  it("preserves values when disabled and discards every attention edit", async () => {
+    const scope = new FakeScope({ contextualEnabled: true, contextualAttentionEnabled: true, contextualAttentionTimeoutMs: 1234,
+      ownedFields: '["contextualAttentionTimeoutMs","contextualAttentionEnabled"]' });
+    const { card, face } = controllerFor(scope);
+    try {
+      face.edit("contextualAttentionTimeoutMs", "900"); face.edit(ATTENTION_SECRET_FIELD, "unsaved"); face.stage("contextualAttentionEnabled", false);
+      face.discard();
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionTimeoutMs?.text).toBe("1234");
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKey?.text).toBe("");
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionEnabled).toBe(true);
+      face.stage("contextualEnabled", false); await face.save();
+      expect(scope.value.contextualAttentionTimeoutMs).toBe(1234); expect(scope.value.contextualAttentionEnabled).toBe(true);
+    } finally { card.dispose(); }
+  });
+  it("uses an independent blank-preserving secret field, and removal only clears its ownership", async () => {
+    const scope = new FakeScope({ apiToken: "main-token", contextualAttentionApiKey: "stored", ownedFields: '["apiToken","contextualAttentionApiKey"]' });
+    const { card, face } = controllerFor(scope, mirror([{ path: [ATTENTION_SECRET_FIELD], set: true }]));
+    try {
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKeyConfigured).toBe(true);
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKey?.text).toBe("");
+      face.edit(ATTENTION_SECRET_FIELD, "   "); await face.save(); expect(scope.writes).toEqual([]);
+      face.edit(ATTENTION_SECRET_FIELD, "replacement"); await face.save(); expect(scope.value.contextualAttentionApiKey).toBe("replacement");
+      expect(scope.value.apiToken).toBe("main-token");
+      await face.removeAttentionKey();
+      expect(scope.value.contextualAttentionApiKey).toBeUndefined();
+      expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["apiToken"]);
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKey?.text).toBe("");
+    } finally { card.dispose(); }
+  });
+});
+
+
+describe("embedding key removal metadata", () => {
+  it.each([false, true])("refreshes inherited presence=%s and clears a pending typed replacement", async inherited => {
+    let removed = false;
+    const request = vi.fn(async () => Response.json({ ok: true, source: "file", ...DEFAULT_SETTINGS,
+      contextualAttentionApiKeyConfigured: removed ? inherited : true }));
+    vi.stubGlobal("fetch", request);
+    const scope = new FakeScope({ contextualAttentionApiKey: "page-key", ownedFields: '["contextualAttentionApiKey"]' });
+    const { card, face } = controllerFor(scope, mirror([{ path: [ATTENTION_SECRET_FIELD], set: true }]));
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      face.edit(ATTENTION_SECRET_FIELD, "pending-replacement"); removed = true;
+      await face.removeAttentionKey(); await new Promise(resolve => setTimeout(resolve, 0));
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKey?.text).toBe("");
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKeyConfigured).toBe(inherited);
+      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKeyRemovable).toBe(false);
+      await face.save();
+      expect(scope.writes.flat().some(op => op.op === "set" && op.path[0] === ATTENTION_SECRET_FIELD)).toBe(false);
+    } finally { card.dispose(); vi.unstubAllGlobals(); }
   });
 });

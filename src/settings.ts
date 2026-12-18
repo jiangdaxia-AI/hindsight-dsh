@@ -282,7 +282,9 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   const supplies = (key: RuntimeKey): boolean => adopted || owned.has(key);
   // Only explicitly owned keys enter validation/projection: untouched defaults cannot replace file values.
   const attentionLayer = Object.fromEntries(ATTENTION_KEYS.filter(key => owned.has(key) && value[key] !== undefined).map(key => [key, value[key]]));
-  const attention = attentionSettingsOf(attentionLayer);
+  // This is a partial ownership layer; cross-field constraints are checked after
+  // merging file/env/page values in resolveConfig, not against unrelated defaults.
+  const attention = attentionSettingsOf(attentionLayer, false);
   for (const key of ATTENTION_KEYS) if (Object.hasOwn(attentionLayer, key)) (raw as Record<string, unknown>)[key] = attention[key];
   const contextual = autorecallOf(value);
   for (const key of AUTORECALL_KEYS) if (owned.has(key) && value[key] !== undefined) (raw as Record<string, unknown>)[key] = contextual[key];

@@ -44,6 +44,7 @@ import {
 import {
   RECALL_BUDGETS,
   SECRET_FIELD,
+  ATTENTION_SECRET_FIELD,
   appliedChoice,
   llmChoiceKey,
 } from "../fields";
@@ -65,6 +66,7 @@ const VIEWS: readonly View[] = ["overview", "recall", "retain", "tools", "connec
 /** The free-text and numeric settings fields this page renders through the library's field control. */
 type ValueFieldName =
   | "contextualAttentionEndpoint" | "contextualAttentionModel" | "contextualAttentionMaxEntries"
+  | "contextualAttentionFocusEntries" | "contextualAttentionSelectedEntries" | "contextualAttentionTimeoutMs"
   | (typeof AUTORECALL_NUMBERS)[number]
   | "apiUrl"
   | "apiPort"
@@ -88,6 +90,7 @@ export interface SectionProps {
   resetStagedField: (field: string) => void;
   /** Delete the stored token; a blank secret field never does that on its own. */
   removeToken: () => void;
+  removeAttentionKey?: () => void;
   /** Ask again after the effective read failed. */
   retryEffective: () => void;
   save: () => void;
@@ -1151,10 +1154,14 @@ function ValueField({
   const origin = fieldOriginOf(state, field);
   const reset = state.factoryResets.includes(field);
   const contextual = field.startsWith("contextual");
-  const invalid = value.invalid || (state.invalidFields.includes(field) && (!contextual || contextualOutOfRange(field, value.text)));
+  const attention = field.startsWith("contextualAttention");
+  const attentionError = state.attentionErrors?.[field as keyof NonNullable<CardState["attentionErrors"]>];
+  const invalid = value.invalid || (attention ? !!attentionError : state.invalidFields.includes(field) && (!contextual || contextualOutOfRange(field, value.text)));
   const draftText = formatFieldValue(t, field, value.text);
   const invalidKey = field === "apiPort" ? "invalid.apiPort" : field === "injectTimeoutMs" ? "invalid.injectTimeoutMs"
     : field.startsWith("contextual") ? `${field}Hint` : "invalid.tokens";
+  const errorLabel = attention ? t(attentionError === "focusExceedsSelected" || attentionError === "selectedExceedsHistory"
+    ? `attention.error.${attentionError}` : `attention.invalid.${field}`) : t(contextual ? invalidKey : "invalidNumber");
   return (
     <div data-value-field={field} key={field} {...describedCarrier(`hindsight-${field}-note`)}>
       <SettingsValueField
@@ -1166,7 +1173,7 @@ function ValueField({
         placeholder=""
         overriddenLabel={t("overridden")}
         resetLabel={`${t("resetToDefault")} (${factoryText})`}
-        invalidLabel={t(contextual ? invalidKey : "invalidNumber")}
+        invalidLabel={errorLabel}
         disabled={disabled}
         numeric={numeric}
         // Only the id this page renders: the host owns the hint element's id.
@@ -1185,9 +1192,9 @@ function ValueField({
       ) : null}
       {contextual && !value.overridden && <Button className="hd-reset-budget" type="button" size="sm" variant="ghost" onClick={onReset} disabled={disabled}
         aria-label={`${t(field)}: ${t("resetToDefault")} (${factoryText})`}>{t("resetShort")}</Button>}
-      {invalid && !contextual ? (
+      {invalid && (!contextual || attention) ? (
         <p style={{ ...hintStyle, color: "var(--dsw-alias-state-error-primary)", margin: "0 0 6px" }} role="alert">
-          {t(invalidKey)}
+          {attention ? errorLabel : t(invalidKey)}
         </p>
       ) : null}
     </div>
@@ -1343,10 +1350,10 @@ function contextualOutOfRange(field: string, text: string) {
 }
 
 /** Independent source admission and natural-event trigger controls share the existing host draft. */
-function AutorecallView({ t, state, sessionId, active, disabled, onStage, onResetStaged, onEdit, onResetField }: {
+function AutorecallView({ t, state, sessionId, active, disabled, onStage, onResetStaged, onEdit, onResetField, onRemoveAttentionKey }: {
   t: Translate; state: CardState; sessionId?: string | null; active?: boolean; disabled: boolean;
   onStage: (field: string, value: unknown) => void; onResetStaged: (field: string) => void;
-  onEdit: (field: string, text: string) => void; onResetField: (field: string) => void;
+  onEdit: (field: string, text: string) => void; onResetField: (field: string) => void; onRemoveAttentionKey?: () => void;
 }) {
   const allowed = { user_text: state.contextualUserText, assistant_text: state.contextualAssistantText, tool_title: state.contextualToolTitle };
   const sourceCount = Object.values(allowed).filter(Boolean).length;
@@ -1391,12 +1398,32 @@ function AutorecallView({ t, state, sessionId, active, disabled, onStage, onRese
       <section className="hd-group" aria-labelledby="hindsight-attention-heading">
         <h4 id="hindsight-attention-heading">{t("attention.heading")}</h4>
         <SwitchRow t={t} state={state} field="contextualAttentionEnabled" label={t("contextualAttentionEnabled")}
-          hint={t("contextualAttentionEnabledHint")} checked={state.contextualAttentionEnabled === true} disabled={disabled}
+          hint={t("contextualAttentionEnabledHint")} checked={state.contextualAttentionEnabled === true} disabled={disabled || !state.contextualEnabled}
           onChange={value => onStage("contextualAttentionEnabled", value)} onReset={() => onResetStaged("contextualAttentionEnabled")} />
-        {(["contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries"] as const).map(field => {
-          const value = state[field];
-          return value && valueFieldOf({ t, state, field, value, numeric: field === "contextualAttentionMaxEntries", disabled, onEdit, onReset: onResetField });
-        })}
+        <p className="hd-note" role="status" data-attention-status={!state.contextualEnabled ? "autorecall-off" : state.contextualAttentionEnabled ? "semantic" : "last-n"}>
+          {t(!state.contextualEnabled ? "attention.autorecallOff" : state.contextualAttentionEnabled ? "attention.semanticStatus" : "attention.fallbackStatus")}
+        </p>
+        {([
+          { key: "attention.selection", fields: ["contextualAttentionFocusEntries", "contextualAttentionSelectedEntries", "contextualAttentionMaxEntries"] },
+          { key: "attention.connection", fields: ["contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionTimeoutMs"] },
+        ] as const).map(({ key, fields }) => <section key={key} className="hd-trigger-group" aria-label={t(key)}>
+          <h5>{t(key)}</h5>
+          {fields.map(field => {
+            const value = state[field];
+            return value && valueFieldOf({ t, state, field, value, numeric: field !== "contextualAttentionEndpoint" && field !== "contextualAttentionModel",
+              disabled: disabled || !state.contextualEnabled || !state.contextualAttentionEnabled, onEdit, onReset: onResetField });
+          })}
+          {key === "attention.connection" && state.contextualAttentionApiKey && <div data-attention-secret="true">
+            <SettingsSecretField id="hindsight-attention-api-key" label={t("contextualAttentionApiKey")} hint={t("contextualAttentionApiKeyHint")}
+              disabled={disabled || !state.contextualEnabled || !state.contextualAttentionEnabled}
+              text={state.contextualAttentionApiKey.text} configured={state.contextualAttentionApiKeyConfigured === true}
+              stateLabel={t(!state.contextualAttentionApiKeyKnown ? "apiTokenUnknown" : state.contextualAttentionApiKeyConfigured ? "apiTokenSet" : "apiTokenUnset")}
+              onEdit={text => onEdit(ATTENTION_SECRET_FIELD, text)} />
+            {state.attentionErrors?.contextualAttentionApiKey && <p className="hd-warning" role="alert">{t("attention.invalid.contextualAttentionApiKey")}</p>}
+            {state.contextualAttentionApiKeyRemovable && <Button variant="outline" size="sm" type="button"
+              disabled={disabled || state.attentionSecretRemovalPending} onClick={onRemoveAttentionKey}>{t("attention.removeKey")}</Button>}
+          </div>}
+        </section>)}
       </section>
       <section className="hd-group" aria-labelledby="hindsight-triggers-heading">
         <h4 id="hindsight-triggers-heading">{t("policy.triggers")}</h4>
@@ -1447,6 +1474,7 @@ type BehaviorProps = {
   onResetStaged: (field: string) => void;
   onEdit: (field: string, text: string) => void;
   onResetField: (field: string) => void;
+  onRemoveAttentionKey?: () => void;
 };
 function RecallView(props: BehaviorProps & { allOff: boolean | undefined }) {
   const { t, state, disabled, onStage, onResetStaged, onEdit, onResetField, allOff } = props;
@@ -2088,6 +2116,7 @@ export function HindsightSection(props: SectionProps) {
             Hidden panels cannot paint/focus; their read-only observer is explicitly inactive. */}
         <div key="recall-panel" data-recall-panel="true" hidden={view !== "recall"}>
           {(recallVisited || view === "recall") && <RecallView
+            onRemoveAttentionKey={props.removeAttentionKey}
             t={t} state={state} allOff={allOff} sessionId={sessionId} active={view === "recall"}
             disabled={disabled} onStage={props.stage} onResetStaged={props.resetStagedField}
             onEdit={props.edit} onResetField={props.resetField}

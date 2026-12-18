@@ -739,3 +739,50 @@ describe("Autorecall tab and preserved manual policy", () => {
     const { html, seen } = page(state, {}, "recall"); expect(html).toContain('role="status"'); expect(seen.filter(e => e.type === "input" && e.props.type === "radio" && !e.props.disabled)).toHaveLength(32);
   });
 });
+
+
+describe("Session Attention in the existing Recall panel", () => {
+  const attentionState = (): CardState => {
+    const field = (text: string) => ({ text, invalid: false, overridden: false });
+    return { ...cardState(), contextualEnabled: true, contextualAttentionEnabled: true,
+      contextualAttentionEndpoint: field("http://127.0.0.1:8891/v1"), contextualAttentionModel: field("local"),
+      contextualAttentionFocusEntries: field("3"), contextualAttentionSelectedEntries: field("12"),
+      contextualAttentionMaxEntries: field("256"), contextualAttentionTimeoutMs: field("10000"),
+      contextualAttentionApiKey: field(""), contextualAttentionApiKeyConfigured: true, contextualAttentionApiKeyRemovable: true,
+      contextualAttentionApiKeyKnown: true, attentionErrors: {} };
+  };
+  it("renders all public controls, connection/selection groups, and existing secret primitive", () => {
+    const state = attentionState(); const removeAttentionKey = vi.fn();
+    const { html, seen, props } = page(state, { removeAttentionKey }, "recall");
+    expect(html).toContain("attention.selection"); expect(html).toContain("attention.connection");
+    for (const field of ["Endpoint", "Model", "FocusEntries", "SelectedEntries", "MaxEntries", "TimeoutMs"]) {
+      const name = `contextualAttention${field}`;
+      expect(seen.some(item => item.props["data-value-field"] === name)).toBe(true);
+    }
+    const timeout = seen.find(item => item.props.id === "hindsight-contextualAttentionTimeoutMs" && "onEdit" in item.props)!;
+    (timeout.props.onEdit as (text: string) => void)("60000");
+    expect(props.edit).toHaveBeenCalledWith("contextualAttentionTimeoutMs", "60000");
+    const secret = seen.find(item => item.props.id === "hindsight-attention-api-key" && "onEdit" in item.props)!;
+    (secret.props.onEdit as (text: string) => void)("new-key");
+    expect(props.edit).toHaveBeenCalledWith("contextualAttentionApiKey", "new-key");
+    (button(seen, "attention.removeKey")!.onClick as () => void)(); expect(removeAttentionKey).toHaveBeenCalledOnce();
+  });
+  it.each([false, true])("disables dependent controls without erasing values when autorecall enabled=%s", contextualEnabled => {
+    const state = attentionState(); state.contextualEnabled = contextualEnabled; state.contextualAttentionEnabled = false;
+    const { html, seen } = page(state, {}, "recall");
+    expect(html).toContain(contextualEnabled ? "attention.fallbackStatus" : "attention.autorecallOff");
+    const timeout = seen.find(item => item.props.id === "hindsight-contextualAttentionTimeoutMs" && "onEdit" in item.props)!;
+    expect(timeout.props.disabled).toBe(true); expect(timeout.props.text).toBe("10000");
+    const master = seen.find(item => item.props["data-switch-row"] === "contextualAttentionEnabled")!;
+    expect(master).toBeDefined();
+  });
+  it("renders actionable cross-field errors and removes them after correction", () => {
+    const state = attentionState(); state.attentionErrors = { contextualAttentionFocusEntries: "focusExceedsSelected" };
+    const rendered = page(state, {}, "recall");
+    expect(rendered.html).toContain("attention.error.focusExceedsSelected");
+    const focus = rendered.seen.find(item => item.props.id === "hindsight-contextualAttentionFocusEntries" && "onEdit" in item.props)!;
+    expect(focus.props.invalid).toBe(true);
+    state.attentionErrors = {};
+    expect(rendered.redraw().html).not.toContain("attention.error.focusExceedsSelected");
+  });
+});

@@ -367,3 +367,29 @@ describe("the leave guard belongs to the page, not the panel", () => {
     expect(guardListeners.size).toBe(0);
   });
 });
+
+
+describe("attention draft lifecycle", () => {
+  it("restores all public attention fields but never restores an embedding credential", () => {
+    const storage = new MemoryStorage(); vi.stubGlobal("sessionStorage", storage); stubNoConfigRoute();
+    const first = controllerFor(new FakeScope());
+    first.face.edit("contextualAttentionFocusEntries", "4");
+    first.face.edit("contextualAttentionSelectedEntries", "20");
+    first.face.edit("contextualAttentionMaxEntries", "200");
+    first.face.edit("contextualAttentionTimeoutMs", "2500");
+    first.face.edit("contextualAttentionEndpoint", "https://embedding.example/v1");
+    first.face.edit("contextualAttentionModel", "custom-model");
+    first.face.edit("contextualAttentionApiKey", "never-restore-embedding-secret");
+    first.face.stage("contextualAttentionEnabled", true);
+    expect(storage.values().join("")).not.toContain("never-restore-embedding-secret"); first.card.dispose();
+    const second = controllerFor(new FakeScope());
+    try {
+      const state = second.face.hooks.hindsightCard.getSnapshot();
+      expect(state.contextualAttentionFocusEntries?.text).toBe("4"); expect(state.contextualAttentionSelectedEntries?.text).toBe("20");
+      expect(state.contextualAttentionMaxEntries?.text).toBe("200"); expect(state.contextualAttentionTimeoutMs?.text).toBe("2500");
+      expect(state.contextualAttentionEndpoint?.text).toBe("https://embedding.example/v1"); expect(state.contextualAttentionModel?.text).toBe("custom-model");
+      expect(state.contextualAttentionEnabled).toBe(true); expect(state.contextualAttentionApiKey?.text).toBe("");
+      second.face.discard(); expect(storage.length).toBe(0);
+    } finally { second.card.dispose(); }
+  });
+});

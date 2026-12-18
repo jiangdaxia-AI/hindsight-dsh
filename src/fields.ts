@@ -187,6 +187,9 @@ export const TEXT_FIELDS = ["contextualAttentionEndpoint", "contextualAttentionM
 /** Fields the page reads and writes as numbers. */
 export const NUMBER_FIELDS = [
   "contextualAttentionMaxEntries",
+  "contextualAttentionFocusEntries",
+  "contextualAttentionSelectedEntries",
+  "contextualAttentionTimeoutMs",
   ...AUTORECALL_NUMBERS,
   "apiPort",
   "injectTimeoutMs",
@@ -215,6 +218,9 @@ export const SWITCH_FIELDS = [
 ] as const;
 /** The Hindsight bearer token, written through a secret control. */
 export const SECRET_FIELD = "apiToken";
+/** Embedding credential, staged and redacted through the same secret-field mechanism. */
+export const ATTENTION_SECRET_FIELD = "contextualAttentionApiKey";
+export const SECRET_FIELDS = [SECRET_FIELD, ATTENTION_SECRET_FIELD] as const;
 
 /** Serialize one offered model the way llmChoice spells it. */
 export function llmChoiceKey(choice: { route: string; model?: string }): string {

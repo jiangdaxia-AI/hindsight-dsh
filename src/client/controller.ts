@@ -1,4 +1,4 @@
-import { ATTENTION_KEYS } from "../../vendor/coding-agents/src/core/session-attention-config";
+import { ATTENTION_KEYS, ATTENTION_LIMITS, attentionValidationErrors, type AttentionSettings } from "../../vendor/coding-agents/src/core/session-attention-config";
 import { sameToolDefaults, validToolDefaults, type ToolDefaults } from "../tool-settings";
 import { normalizeDisabledTools, sameDisabledTools, type HindsightToolId } from "../tool-settings";
 import { AUTORECALL_KEYS, AUTORECALL_SWITCHES, AUTORECALL_NUMBERS, AUTORECALL_TRIGGERS, AUTORECALL_DEFAULTS, type AutorecallSettings } from "../autorecall-fields";
@@ -31,6 +31,8 @@ import {
   NAMESPACE,
   parseOwnedFields,
   SECRET_FIELD,
+  ATTENTION_SECRET_FIELD,
+  SECRET_FIELDS,
   isRuntimeKey,
   llmChoiceKey,
   parseLlmChoice,
@@ -109,6 +111,13 @@ export interface CardContext {
 export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinRerankerScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
   contextualAttentionEnabled?: boolean;
   contextualAttentionEndpoint?: FieldState; contextualAttentionModel?: FieldState; contextualAttentionMaxEntries?: FieldState;
+  contextualAttentionFocusEntries?: FieldState; contextualAttentionSelectedEntries?: FieldState; contextualAttentionTimeoutMs?: FieldState;
+  contextualAttentionApiKey?: FieldState;
+  contextualAttentionApiKeyConfigured?: boolean;
+  contextualAttentionApiKeyKnown?: boolean;
+  contextualAttentionApiKeyRemovable?: boolean;
+  attentionSecretRemovalPending?: boolean;
+  attentionErrors?: Partial<Record<keyof AttentionSettings, string>>;
   contextualMinRerankerScore: FieldState;
   contextualRenewalPercent: FieldState; contextualNewEntries: FieldState;
   serverMode: string;
@@ -278,6 +287,7 @@ const STAGED_FIELDS = [
 /** Fields the host form model owns, in the order the page shows them. */
 const FORM_FIELDS = [
   "contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries",
+  "contextualAttentionFocusEntries", "contextualAttentionSelectedEntries", "contextualAttentionTimeoutMs",
   ...AUTORECALL_NUMBERS,
   "apiUrl",
   "apiPort",
@@ -395,6 +405,7 @@ export class HindsightCardController {
   private adoptedNow = false;
   /** A token removal is in flight. */
   private tokenRemovalPending = false;
+  private attentionSecretRemovalPending = false;
   // Raw signatures are private and never persisted or projected in the confirmation.
   private confirmedTarget: string | undefined;
   private pendingTarget: string | undefined;
@@ -419,6 +430,7 @@ export class HindsightCardController {
       scope,
       [
         settingsTextField("contextualAttentionEndpoint"), settingsTextField("contextualAttentionModel"), settingsNumberField("contextualAttentionMaxEntries"),
+        settingsNumberField("contextualAttentionFocusEntries"), settingsNumberField("contextualAttentionSelectedEntries"), settingsNumberField("contextualAttentionTimeoutMs"),
         settingsTextField("apiUrl"),
         ...AUTORECALL_NUMBERS.map(key => settingsNumberField(key)),
         settingsNumberField("apiPort"),
@@ -431,7 +443,7 @@ export class HindsightCardController {
       // The token is never read back to a browser, so it is written through its own callback rather
       // than riding the section write. A blank draft plans no write at all (see the form model's
       // plan), which is exactly "leave the stored token alone".
-      [{ field: SECRET_FIELD, write: (text) => this.scope.set(SECRET_FIELD, text) }]
+      SECRET_FIELDS.map(field => ({ field, write: (text: string) => this.scope.set(field, text) }))
     );
     this.store = this.form.bind(() => this.projection());
     // A reload keeps the tab's unsaved edits. Restoring AFTER the store exists means each restored
@@ -672,18 +684,22 @@ export class HindsightCardController {
    * credential. This unsets the key in one mutation, and the presence marker is re-read from the
    * host instead of being assumed.
    */
-  async removeToken(): Promise<void> {
-    this.tokenRemovalPending = true;
+  async removeToken(field: typeof SECRET_FIELDS[number] = SECRET_FIELD): Promise<void> {
+    if (field === ATTENTION_SECRET_FIELD) this.attentionSecretRemovalPending = true;
+    else this.tokenRemovalPending = true;
     this.publish();
     try {
       // The value and its manifest entry go together: a page that no longer supplies a token must
       // not keep claiming it does, and the projection then lets the file's token (if any) back in.
-      const ops: SettingsOp[] = [{ op: "unset", path: [SECRET_FIELD] }];
+      const ops: SettingsOp[] = [{ op: "unset", path: [field] }];
       const ownership = this.ownershipOp(ops);
       if (ownership.op !== undefined) ops.push(ownership.op);
       const landed = await this.scope.mutate(ops);
       if (landed) {
-        this.secretConfigured.set(SECRET_FIELD, false);
+        this.secretConfigured.set(field, false);
+        this.form.actions().edit(field, "");
+        this.effectiveRequested = false;
+        void this.loadEffective();
         this.savedAt = Date.now();
         this.saveNote = "saved";
       } else {
@@ -692,7 +708,8 @@ export class HindsightCardController {
     } catch {
       this.failed = true;
     } finally {
-      this.tokenRemovalPending = false;
+      if (field === ATTENTION_SECRET_FIELD) this.attentionSecretRemovalPending = false;
+      else this.tokenRemovalPending = false;
       this.publish();
     }
   }
@@ -877,6 +894,7 @@ export class HindsightCardController {
         this.resetStagedField(field);
       },
       removeToken: (): Promise<void> => this.removeToken(),
+      removeAttentionKey: (): Promise<void> => this.removeToken(ATTENTION_SECRET_FIELD),
       retryEffective: () => {
         this.retryEffective();
       },
@@ -1228,8 +1246,10 @@ export class HindsightCardController {
     // The token rides the same mutation as everything else, so one Save is one write. A blank secret
     // field plans nothing: blank has always meant "leave the stored token alone", and deletion is
     // its own explicit action (`removeToken`).
-    const token = this.form.field(SECRET_FIELD).text.trim();
-    if (token !== "") user.push({ op: "set", path: [SECRET_FIELD], value: token });
+    for (const field of SECRET_FIELDS) {
+      const token = this.form.field(field).text.trim();
+      if (token !== "") user.push({ op: "set", path: [field], value: token });
+    }
     // Nothing the user changed means NO ops at all — including the manifest. Pressing Save on an
     // untouched page must not claim anything for this page; that was a silent first-save adoption,
     // and it also made "Saved" a lie (G-04, G-11).
@@ -1306,7 +1326,7 @@ export class HindsightCardController {
         if (!Number.isFinite(parsed)) continue; // out of bounds; `save` refused before this ran
         // An explicitly edited score must claim its value even when it equals the schema's
         // default: an unowned zero can otherwise leave a nonzero shared-file floor in force.
-        if (parsed !== current || (field === "contextualMinRerankerScore" && !this.pageOwns(field))) {
+        if (parsed !== current || ((field === "contextualMinRerankerScore" || (ATTENTION_KEYS as readonly string[]).includes(field)) && !this.pageOwns(field))) {
           ops.push({ op: "set", path: [field], value: parsed });
         }
         continue;
@@ -1315,7 +1335,7 @@ export class HindsightCardController {
         if (typeof current === "string" && current !== "") ops.push({ op: "unset", path: [field] });
         continue;
       }
-      if (text !== String(current ?? "")) ops.push({ op: "set", path: [field], value: text });
+      if (text !== String(current ?? "") || ((ATTENTION_KEYS as readonly string[]).includes(field) && !this.pageOwns(field))) ops.push({ op: "set", path: [field], value: text });
     }
     return ops;
   }
@@ -1327,7 +1347,7 @@ export class HindsightCardController {
       const text = this.form.field(field).text.trim();
       if (text === "") continue;
       if (!isNumericField(field)) continue;
-      const limit = field === "contextualAttentionMaxEntries" ? { min: 1, max: 512, integer: true }
+      const limit = field in ATTENTION_LIMITS ? { ...ATTENTION_LIMITS[field as keyof typeof ATTENTION_LIMITS], integer: true }
         : field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
         : field === "apiPort" ? FIELD_LIMITS.apiPort
           : field === "contextualMinRerankerScore" ? { min: 0, max: 1, integer: false }
@@ -1340,7 +1360,28 @@ export class HindsightCardController {
       if (!Number.isFinite(value) || (limit.integer && !Number.isInteger(value)) ||
           value < limit.min || (field !== "injectTimeoutMs" && value > limit.max)) bad.push(field);
     }
-    return bad;
+    return [...new Set([...bad, ...Object.keys(this.attentionErrors())])];
+  }
+
+  /** Validate the values actually being saved, not the schema-filled settings document. */
+  private attentionErrors(): Partial<Record<keyof AttentionSettings, string>> {
+    const values: Partial<Record<keyof AttentionSettings, unknown>> = {};
+    for (const field of ATTENTION_KEYS) {
+      if (field === ATTENTION_SECRET_FIELD) {
+        // Stored credentials are redacted; blank means preserve, not an empty replacement.
+        values[field] = this.form.field(field).text || "";
+      } else if (this.draftEdits.has(field)) {
+        const text = this.draftEdits.get(field)!;
+        values[field] = isNumericField(field) && text.trim() !== "" ? Number(text) : text;
+      } else values[field] = this.effective(field);
+    }
+    return attentionValidationErrors(values);
+  }
+
+  /** Show effective attention values until this page explicitly edits a field. */
+  private attentionField(field: typeof FORM_FIELDS[number]): FieldState {
+    const value = this.form.field(field);
+    return this.draftEdits.has(field) ? value : { ...value, text: String(this.inForce(field) ?? "") };
   }
 
   /**
@@ -1547,7 +1588,7 @@ export class HindsightCardController {
         return;
       }
       this.secretKnown = true;
-      for (const field of [SECRET_FIELD]) {
+      for (const field of SECRET_FIELDS) {
         this.secretConfigured.set(
           field,
           row.secrets.some(
@@ -1629,7 +1670,7 @@ export class HindsightCardController {
       available: shell.available,
       writable: shell.writable,
       invalid: shell.invalid,
-      dirty: shell.dirty || stagedDirty,
+      dirty: shell.dirty || stagedDirty || this.formFieldOps().some(op => (ATTENTION_KEYS as readonly string[]).includes(String(op.path[0]))),
       saving: this.saving,
       failed: this.failed || shell.failed,
       serverMode: String(this.effective("serverMode") ?? DEFAULT_SETTINGS.serverMode),
@@ -1640,9 +1681,18 @@ export class HindsightCardController {
       recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
       recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
       contextualAttentionEnabled: this.effective("contextualAttentionEnabled") === true,
-      contextualAttentionEndpoint: this.form.field("contextualAttentionEndpoint"),
-      contextualAttentionModel: this.form.field("contextualAttentionModel"),
-      contextualAttentionMaxEntries: this.form.field("contextualAttentionMaxEntries"),
+      contextualAttentionEndpoint: this.attentionField("contextualAttentionEndpoint"),
+      contextualAttentionModel: this.attentionField("contextualAttentionModel"),
+      contextualAttentionMaxEntries: this.attentionField("contextualAttentionMaxEntries"),
+      contextualAttentionFocusEntries: this.attentionField("contextualAttentionFocusEntries"),
+      contextualAttentionSelectedEntries: this.attentionField("contextualAttentionSelectedEntries"),
+      contextualAttentionTimeoutMs: this.attentionField("contextualAttentionTimeoutMs"),
+      contextualAttentionApiKey: this.form.field(ATTENTION_SECRET_FIELD),
+      contextualAttentionApiKeyConfigured: this.secretConfigured.get(ATTENTION_SECRET_FIELD) === true || this.effectiveConfig?.contextualAttentionApiKeyConfigured === true,
+      contextualAttentionApiKeyRemovable: this.secretConfigured.get(ATTENTION_SECRET_FIELD) === true,
+      contextualAttentionApiKeyKnown: this.secretKnown || typeof this.effectiveConfig?.contextualAttentionApiKeyConfigured === "boolean",
+      attentionSecretRemovalPending: this.attentionSecretRemovalPending,
+      attentionErrors: this.attentionErrors(),
       contextualMinRerankerScore: this.form.field("contextualMinRerankerScore"),
       contextualWindow: this.form.field("contextualWindow"), contextualQueryChars: this.form.field("contextualQueryChars"),
       effective: this.effectiveConfig,

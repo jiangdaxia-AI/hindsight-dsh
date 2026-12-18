@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ATTENTION_DEFAULTS, ATTENTION_KEYS, ATTENTION_LIMITS, attentionSettingsOf } from "../vendor/coding-agents/src/core/session-attention-config";
+import { ATTENTION_DEFAULTS, ATTENTION_KEYS, ATTENTION_LIMITS, attentionSettingsOf, attentionValidationErrors } from "../vendor/coding-agents/src/core/session-attention-config";
 import { resolveConfig } from "../vendor/coding-agents/src/core/config";
 import { DEFAULT_SETTINGS, parseOwnedFields, serializeOwnedFields } from "./fields";
 import { Config, toRuntimeConfig } from "./settings";
@@ -27,6 +27,8 @@ describe("opt-in bounded Session Attention configuration", () => {
     expect(parsed).toMatchObject({ contextualAttentionEnabled: true, contextualAttentionMaxEntries: 128 });
     expect(JSON.stringify(effective)).not.toContain("synthetic-secret");
     expect(effective).not.toHaveProperty("contextualAttentionApiKey");
+    expect(effective.contextualAttentionApiKeyConfigured).toBe(true);
+    expect(parsed?.contextualAttentionApiKeyConfigured).toBe(true);
     expect(parsed).not.toHaveProperty("contextualAttentionApiKey");
     expect(pageFieldsOf(raw)).not.toContain("contextualAttentionApiKey");
     expect([...parseOwnedFields(serializeOwnedFields(ATTENTION_KEYS))].sort()).toEqual([...ATTENTION_KEYS].sort());
@@ -42,7 +44,7 @@ describe("opt-in bounded Session Attention configuration", () => {
     });
     it.each([bounds.min, bounds.max])(`accepts inclusive ${key}=%s in schema and resolver`, value => {
       expect(() => schema({ [key]: value })).not.toThrow();
-      expect(resolveConfig({ [key]: value, contextualAttentionFocusEntries: key === "contextualAttentionFocusEntries" ? value : 1 })).toHaveProperty(key, value);
+      expect(resolveConfig({ [key]: value, contextualAttentionFocusEntries: key === "contextualAttentionFocusEntries" ? value : 1, contextualAttentionSelectedEntries: key === "contextualAttentionSelectedEntries" ? value : key === "contextualAttentionMaxEntries" ? Math.min(value, 16) : 16 })).toHaveProperty(key, value);
     });
     it.each([bounds.min - 1, bounds.max + 1, Infinity, 1.5])(`rejects schema ${key}=%s`, value => {
       expect(() => schema({ [key]: value })).toThrow();
@@ -58,8 +60,17 @@ describe("opt-in bounded Session Attention configuration", () => {
     expect(attentionSettingsOf({ contextualAttentionApiKey: "x".repeat(8192) }).contextualAttentionApiKey).toHaveLength(8192);
     expect(() => attentionSettingsOf({ contextualAttentionApiKey: "x".repeat(8193) })).toThrow("contextualAttentionApiKey");
   });
-  it("normalizes cross-field entry bounds", () => {
-    expect(attentionSettingsOf({ contextualAttentionMaxEntries: 2, contextualAttentionFocusEntries: 16, contextualAttentionSelectedEntries: 1 })).toMatchObject({ contextualAttentionFocusEntries: 2, contextualAttentionSelectedEntries: 2 });
+  it("rejects contradictory entry bounds instead of silently rewriting them", () => {
+    const raw = { contextualAttentionMaxEntries: 2, contextualAttentionFocusEntries: 16, contextualAttentionSelectedEntries: 1 };
+    expect(attentionValidationErrors(raw)).toMatchObject({ contextualAttentionFocusEntries: "focusExceedsSelected" });
+    expect(() => attentionSettingsOf(raw)).toThrow("focusExceedsSelected");
+    expect(() => attentionSettingsOf({contextualAttentionMaxEntries:2})).toThrow("selectedExceedsHistory");
+    expect(attentionSettingsOf({contextualAttentionMaxEntries:2,contextualAttentionFocusEntries:1,contextualAttentionSelectedEntries:2})).toMatchObject({contextualAttentionMaxEntries:2,contextualAttentionFocusEntries:1,contextualAttentionSelectedEntries:2});
+  });
+  it("does not validate a partial page ownership layer against unrelated defaults",()=>{
+    const raw=toRuntimeConfig({contextualAttentionMaxEntries:2,ownedFields:'["contextualAttentionMaxEntries"]'});
+    expect(raw).toEqual({contextualAttentionMaxEntries:2});
+    expect(resolveConfig({...raw,contextualAttentionFocusEntries:1,contextualAttentionSelectedEntries:2})).toMatchObject({contextualAttentionMaxEntries:2,contextualAttentionSelectedEntries:2});
   });
   it("rejects malformed types, unbounded strings and header injection without leaking values", () => {
     expect(() => attentionSettingsOf({ contextualAttentionEnabled: "yes" })).toThrow("contextualAttentionEnabled");

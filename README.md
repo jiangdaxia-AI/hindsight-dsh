@@ -28,6 +28,20 @@ only a trusted endpoint: permitted dialogue text is sent there for embeddings.
 The configured endpoint must be an HTTP(S) `/v1` base; redirects are rejected.
 Enabling attention alone does not enable autorecall or its independent triggers.
 
+All these settings are available in **Hindsight → Recall → Session Attention**:
+selection controls (focus entries, selected entries, candidate history), followed by
+connection controls (endpoint, model, timeout in milliseconds, optional secret API
+key). The effective key's presence is shown without returning its value; leaving
+the credential input blank preserves it. A stored profile key can be removed
+explicitly. Disabled controls retain their settings.
+
+The form and runtime share validation: `focus ≤ selected ≤ candidate history`.
+Contradictory values are rejected, not silently clamped. A partial page override
+is merged with file configuration before runtime cross-field validation. Saving
+or resetting controls never starts a search. The existing last-N viewer is labelled
+as the fallback buffer, not a preview of semantic selection. Score weights remain
+algorithm constants, not tuning controls.
+
 Selection combines cosine similarity to recent focus (cross attention), bounded
 one-hop semantic neighbor propagation (self attention), and journal-order recency
 (temporal attention). Short references also use recent topic messages as bridge

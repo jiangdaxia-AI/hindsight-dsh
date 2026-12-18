@@ -72,6 +72,7 @@ export function effectiveConfigOf(
     toolDefaults: normalizeToolDefaults(cfg.toolDefaults),
     ...autorecallOf(cfg),
     ...publicAttentionOf(cfg),
+    contextualAttentionApiKeyConfigured: !!cfg.contextualAttentionApiKey?.trim(),
     serverMode: cfg.serverMode,
     enabled: cfg.disabled !== true,
     apiUrl: publicEndpoint(cfg.apiUrl),

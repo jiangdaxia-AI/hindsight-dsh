@@ -42,6 +42,8 @@ export interface TargetFallback {
 export interface EffectiveConfig extends AutorecallSettings, Partial<Omit<AttentionSettings, "contextualAttentionApiKey">> {
   /** Values this build cannot faithfully represent; controls must not claim these on save. */
   missing?: string[];
+  /** Presence only; never the embedding credential itself. */
+  contextualAttentionApiKeyConfigured?: boolean;
   source: ConfigSource;
   /** Keys supplied by the actual settings projection, not by comparing values to defaults. */
   pageFields?: string[];
@@ -178,6 +180,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     recallToolMaxTokens: finite(raw.recallToolMaxTokens, 0),
     ...autorecallOf(raw),
     ...publicAttentionOf(raw),
+    ...(typeof raw.contextualAttentionApiKeyConfigured === "boolean" ? { contextualAttentionApiKeyConfigured: raw.contextualAttentionApiKeyConfigured } : {}),
     retainSessions: bool("retainSessions"),
     compactionAware: bool("compactionAware"),
     autoSeed: bool("autoSeed"),
