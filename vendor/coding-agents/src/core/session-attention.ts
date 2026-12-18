@@ -19,6 +19,9 @@ const MAX_TOTAL_TEXT = 262_144;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const SEEDS = 16;
 const NEIGHBORS = 8;
+// Reuse the graph's cosine floor as a conservative admission heuristic, not a
+// calibrated relevance probability. Recency must never manufacture evidence.
+const MIN_RELEVANCE = 0.2;
 
 function integer(value: number, min: number, max: number, name: string): void {
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`Invalid session attention ${name}`);
@@ -32,7 +35,8 @@ function dot(a: readonly number[], b: readonly number[]): number {
 /** Extractive, session-local selection. Errors intentionally escape to the caller's explicit fallback.
  * No entry is rewritten, and order refers to journal position, never wall-clock timestamps.
  * Only a bounded seed set builds top-k semantic edges: O(n * (focus + SEEDS) * dimensions),
- * rather than an all-pairs history graph. Propagation uses original scores, exactly one hop.
+ * rather than an all-pairs history graph. Graph propagation uses original semantic evidence,
+ * exactly one hop; neither propagated values nor recency become graph seed strength.
  */
 export class SessionAttention {
   private readonly config: Readonly<SessionAttentionConfig>;
@@ -98,45 +102,45 @@ export class SessionAttention {
     const n = candidates.length;
     let user = -1;
     for (let i = n - 1; i >= 0; i--) if (candidates[i]!.kind === "user_text") { user = i; break; }
-    // Assistant progress can outnumber focusEntries without a new user request. Keep the
-    // latest permitted user as the primary anchor, not an assistant's status/instructions.
-    // With a one-entry selection cap the user wins; otherwise keep the newest focus entries
-    // within the existing cap, replacing only the oldest focus slot when necessary.
-    const focus = Array.from({ length: Math.min(n, this.config.focusEntries) }, (_, i) => Math.max(0, n - this.config.focusEntries) + i);
-    if (user >= 0 && !focus.includes(user)) { focus.shift(); focus.unshift(user); }
-    const base = complete.map((vector, i) => {
-      let cross = 0;
-      for (const j of focus) {
-        const weight = user < 0 ? Math.pow(0.7, n - 1 - j)
-          : j === user ? 1
-          : candidates[j]!.kind === "user_text" ? Math.pow(0.7, user - j)
-          : 0.35 * Math.pow(0.7, n - 1 - j);
-        cross = Math.max(cross, dot(vector, complete[j]!) * weight);
-      }
-      return 0.9 * cross + 0.1 * (i + 1) / n;
-    });
-    // A terse USER reference may itself have a generic embedding. Its preceding topic
-    // messages can seed a bridge even after later assistant progress; those later messages
-    // must not redefine which question owns this bridge. Without a user, retain fallback.
+    // The latest permitted user is the sole invariant, even after an assistant-only
+    // tail. With no permitted user, use the newest entry as the sole fallback anchor.
     const anchor = user >= 0 ? user : n - 1;
-    const seedStrength = base.map((score, i) => {
-      const distance = anchor - i;
-      const bridge = candidates[anchor]!.text.length <= 80 && distance > 0 && distance <= 3
-        ? 0.6 * Math.pow(0.7, distance - 1) : 0;
-      return Math.max(score, bridge);
+    const direct = complete.map(vector => dot(vector, complete[anchor]!));
+    const focus = Array.from({ length: Math.min(n, this.config.focusEntries) }, (_, i) => Math.max(0, n - this.config.focusEntries) + i);
+    if (!focus.includes(anchor)) { focus.shift(); focus.unshift(anchor); }
+    // A recent assistant/tool cannot make its own unrelated topic relevant by self-
+    // similarity. Each secondary focus needs anchor affinity, and its contribution
+    // is attenuated by that normalized cosine (and the source's secondary weight).
+    const relatedFocus = focus.filter(j => j !== anchor && direct[j]! >= MIN_RELEVANCE);
+    const evidence = complete.map((vector, i) => {
+      let cross = direct[i]!;
+      for (const j of relatedFocus) {
+        const weight = user < 0 ? 1 : candidates[j]!.kind === "user_text" ? 0.7 : 0.35;
+        cross = Math.max(cross, dot(vector, complete[j]!) * direct[j]! * weight);
+      }
+      return cross;
     });
+    // Only semantically rooted seeds can propagate. No text-length, predecessor or
+    // recency floors: a weak/generic reference needs a genuinely related bridge.
+    // This is bounded semantic association, not perfect coreference or detection of
+    // switches, corrections, negations or superseded instructions.
     const seeds = Array.from({ length: n }, (_, i) => i)
-      .sort((a, b) => seedStrength[b]! - seedStrength[a]! || b - a).slice(0, SEEDS);
+      .filter(i => evidence[i]! >= MIN_RELEVANCE)
+      .sort((a, b) => evidence[b]! - evidence[a]! || b - a).slice(0, SEEDS);
     const propagated = new Array<number>(n).fill(0);
     for (const seed of seeds) {
       const neighbors = complete.map((vector, i) => ({ i, similarity: i === seed ? 0 : dot(vector, complete[seed]!) }))
-        .filter(edge => edge.similarity >= 0.2)
+        .filter(edge => edge.similarity >= MIN_RELEVANCE)
         .sort((a, b) => b.similarity - a.similarity || b.i - a.i).slice(0, NEIGHBORS);
-      for (const edge of neighbors) propagated[edge.i] = Math.max(propagated[edge.i]!, seedStrength[seed]! * edge.similarity);
+      for (const edge of neighbors) propagated[edge.i] = Math.max(propagated[edge.i]!, evidence[seed]! * edge.similarity);
     }
-    const scores = base.map((score, i) => score + 0.45 * propagated[i]!);
-    const selected = new Set(focus);
-    const ranking = Array.from({ length: n }, (_, i) => i).filter(i => !selected.has(i)).sort((a, b) => scores[b]! - scores[a]! || b - a);
+    const scores = evidence.map((cross, i) => 0.9 * cross + 0.1 * (i + 1) / n + 0.45 * propagated[i]!);
+    const selected = new Set([anchor]);
+    // selectedEntries is an upper bound, not a quota. Admission uses only semantic
+    // evidence, never the recency-augmented ranking score or focus membership.
+    const ranking = Array.from({ length: n }, (_, i) => i)
+      .filter(i => i !== anchor && Math.max(evidence[i]!, propagated[i]!) >= MIN_RELEVANCE)
+      .sort((a, b) => scores[b]! - scores[a]! || b - a);
     for (const i of ranking) {
       if (selected.size >= this.config.selectedEntries) break;
       selected.add(i);

@@ -40,6 +40,64 @@ describe("SessionAttention deterministic extraction", () => {
     mockVectors({ card: [1, 0, 0], GPU: [1, 0, 0], tomatoes: [0, 1, 0], [question]: [0, 1, 0] });
     expect((await new SessionAttention(config).select([entry("card"), entry("GPU"), entry("tomatoes"), entry(question)])).map(e => e.text)).toEqual(["tomatoes", question]);
   });
+  it("does not fill unused capacity or pin orthogonal recent assistant/tool focus", async () => {
+    const vectors: Record<string, number[]> = {};
+    const entries = Array.from({ length: 16 }, (_, i) => {
+      vectors[String(i)] = Array.from({ length: 16 }, (_, j) => i === j ? 1 : 0);
+      return { ...entry(String(i)), kind: i === 12 ? "user_text" as const : i % 2 ? "tool_title" as const : "assistant_text" as const };
+    });
+    mockVectors(vectors);
+    const attention = new SessionAttention({ ...config, focusEntries: 3, selectedEntries: 12 });
+    expect(await attention.select(entries)).toEqual([entries[12]]);
+    expect(await attention.select(entries)).toEqual([entries[12]]);
+  });
+  it.each(["Switch to tomatoes.", "Теперь про томаты.", "Ahora hablemos de tomates.", "トマトについて話そう。"])("does not give positional floors to short topic switch %s", async question => {
+    mockVectors({ card: [1, 0, 0], GPU: [1, 0, 0], tomatoes: [0, 0.2, Math.sqrt(0.96)], [question]: [0, 1, 0] });
+    expect((await new SessionAttention(config).select([entry("tomatoes"), entry("card"), entry("GPU"), entry(question)])).map(e => e.text)).toEqual(["tomatoes", question]);
+  });
+  it.each([false, true])("recovers GPU through semantic TP bridge regardless of intervening positional noise=%s", async intervening => {
+    mockVectors({ GPU: [1, 0, 0], gardening: [0, 0, 1], TP: [0.8, 0.6, 0], "А если четыре карты?": [0, 1, 0], progress: [0, 0, 1] });
+    const user = entry("А если четыре карты?");
+    const progress = { ...entry("progress"), kind: "assistant_text" as const };
+    const entries = [...(intervening ? [entry("GPU"), entry("gardening")] : [entry("gardening"), entry("GPU")]), entry("TP"), user, progress];
+    expect(await new SessionAttention({ ...config, selectedEntries: 3 }).select(entries)).toEqual([entry("GPU"), entry("TP"), user]);
+  });
+  it("does not propagate an unrelated recent topic or a below-floor semantic seed", async () => {
+    mockVectors({ old: [1, 0, 0], noise: [1, 0, 0], weak: [Math.sqrt(1 - 0.19 ** 2), 0.19, 0], question: [0, 1, 0] });
+    const user = entry("question");
+    expect(await new SessionAttention({ ...config, selectedEntries: 4 }).select([entry("old"), entry("noise"), entry("weak"), user])).toEqual([user]);
+  });
+  it("uses normalized cosine evidence and never recency to admit a below-floor entry", async () => {
+    mockVectors({ weak: [0.199 * 50, Math.sqrt(1 - 0.199 ** 2) * 50, 0], relevant: [0.3 * 20, 0, Math.sqrt(0.91) * 20], question: [10, 0, 0] });
+    const user = entry("question");
+    const weak = { ...entry("weak"), kind: "tool_title" as const };
+    expect(await new SessionAttention({ ...config, focusEntries: 2, selectedEntries: 3 }).select([entry("relevant"), user, weak])).toEqual([entry("relevant"), user]);
+  });
+  it("requires the propagated cosine product to reach the admission floor", async () => {
+    // bridge/question=.3, old/bridge=.3, old/question=0: path=.09 is insufficient.
+    mockVectors({ old: [1, 0, 0], bridge: [0.3, 0.3, Math.sqrt(0.82)], question: [0, 1, 0] });
+    expect(await new SessionAttention({ ...config, selectedEntries: 3 }).select([entry("old"), entry("bridge"), entry("question")])).toEqual([entry("bridge"), entry("question")]);
+  });
+  it("does not recursively amplify a second graph hop", async () => {
+    // A gets .6*.64=.384 through B, but must not reseed C with .384*.6.
+    // C has no direct edge to either the question or B.
+    mockVectors({ C: [0, 0, 1], A: [0, 0.8, 0.6], B: [0.6, 0.8, 0], question: [1, 0, 0] });
+    expect(await new SessionAttention({ ...config, selectedEntries: 4 }).select([entry("C"), entry("A"), entry("B"), entry("question")])).toEqual([entry("A"), entry("B"), entry("question")]);
+  });
+  it("with no permitted user pins only the newest fallback and rejects disconnected older focus", async () => {
+    mockVectors({ old: [1, 0, 0], recent: [1, 0, 0], newest: [0, 1, 0] });
+    const entries = ["old", "recent", "newest"].map(text => ({ ...entry(text), kind: "assistant_text" as const }));
+    expect(await new SessionAttention({ ...config, focusEntries: 3, selectedEntries: 3 }).select(entries)).toEqual([entries[2]]);
+  });
+  it("preserves whole numeric, timestamp and negated context without interpreting supersession", async () => {
+    const old = entry("At 2026-12-18T16:30Z capacity was 22.5 GB; migration approved.");
+    const correction = entry("At 2026-12-18T17:00Z migration NOT approved; do NOT deploy, retain 22.5 GB.");
+    const user = entry("What is the migration authorization and exact capacity?");
+    mockVectors({ [old.text]: [1, 0, 0], [correction.text]: [1, 0, 0], [user.text]: [1, 0, 0] });
+    const result = await new SessionAttention({ ...config, selectedEntries: 3 }).select([old, correction, user]);
+    expect(result).toEqual([old, correction, user]);
+    result.forEach((value, i) => expect(value).toBe([old, correction, user][i]));
+  });
   it("anchors the latest user after five assistant progress messages within the selection cap", async () => {
     mockVectors({});
     const user = entry("USER: diagnose GPU memory", "current-user");
@@ -55,6 +113,23 @@ describe("SessionAttention deterministic extraction", () => {
     expect(await new SessionAttention({ ...config, maxEntries: 3, focusEntries: 3, selectedEntries: 3 }).select([user, ...progress])).toEqual([user, ...progress.slice(-2)]);
     expect(JSON.parse(mock.mock.calls[0]![1].body as string).input).toEqual([user.text, ...progress.slice(-2).map(e => e.text)]);
   });
+  it("retains the whole long user outside a 512-entry unrelated assistant tail without filling capacity", async () => {
+    const user = Object.freeze(entry("Do NOT deploy at 2026-12-18T17:00Z; capacity is 22.5 GB. ".repeat(20), "request"));
+    const progress = Array.from({ length: 520 }, (_, i) => Object.freeze({ ...entry(`unrelated-${i}`), kind: "assistant_text" as const }));
+    const mock = mockVectors({ [user.text]: [1, 0, 0] });
+    const attention = new SessionAttention({ ...config, maxEntries: 512, focusEntries: 16, selectedEntries: 16 });
+    const entries = Object.freeze([user, ...progress]);
+    const selected = await attention.select(entries);
+    expect(selected).toEqual([user]);
+    expect(selected[0]).toBe(user);
+    expect(mock).toHaveBeenCalledTimes(16);
+    const inputs = mock.mock.calls.flatMap(([, init]) => JSON.parse(init.body as string).input as string[]);
+    expect(inputs).toHaveLength(512);
+    expect(inputs[0]).toBe(user.text);
+    expect(mock.mock.calls.every(([, init]) => JSON.parse(init.body as string).input.length <= 32)).toBe(true);
+    expect(await attention.select(entries)).toEqual([user]);
+    expect(mock).toHaveBeenCalledTimes(16);
+  });
   it("prefers the latest permitted user over assistant text when selectedEntries is one", async () => {
     mockVectors({});
     const user = entry("Current user request");
@@ -68,7 +143,7 @@ describe("SessionAttention deterministic extraction", () => {
     mockVectors({ gpu: [1, 0, 0], tomatoes: [0, 1, 0], [question]: [1, 0, 0], "Switch to tomatoes": [0, 1, 0] });
     const user = entry(question), assistant = { ...entry("Switch to tomatoes"), kind: "assistant_text" as const };
     const result = await new SessionAttention({ ...config, focusEntries: 2, selectedEntries: 3 }).select([entry("gpu"), entry("tomatoes"), user, assistant]);
-    expect(result).toEqual([entry("gpu"), user, assistant]);
+    expect(result).toEqual([entry("gpu"), user]);
   });
   it("bridges a terse user reference through its topic even after unrelated assistant progress", async () => {
     mockVectors({ card: [1, 0, 0], "Tensor Parallel": [0.8, 0.6, 0], "А если четыре карты?": [0, 1, 0], progress: [0, 0, 1] });
@@ -80,9 +155,9 @@ describe("SessionAttention deterministic extraction", () => {
     const question = "Now switch topics entirely: help me choose tomato varieties for my garden this spring.";
     mockVectors({ gpu: [1, 0, 0], tomatoes: [0, 1, 0], [question]: [0, 1, 0], "GPU status": [1, 0, 0] });
     const user = entry(question), assistant = { ...entry("GPU status"), kind: "assistant_text" as const };
-    expect(await new SessionAttention({ ...config, focusEntries: 2, selectedEntries: 3 }).select([entry("gpu"), entry("tomatoes"), user, assistant])).toEqual([entry("tomatoes"), user, assistant]);
+    expect(await new SessionAttention({ ...config, focusEntries: 2, selectedEntries: 3 }).select([entry("gpu"), entry("tomatoes"), user, assistant])).toEqual([entry("tomatoes"), user]);
   });
-  it("guarantees all focus entries, chronological output, deterministic ties and selection limit", async () => {
+  it("keeps chronological output, deterministic ties and selection limit when all entries are related", async () => {
     mockVectors({});
     const entries = Array.from({ length: 10 }, (_, i) => entry(String(i)));
     const attention = new SessionAttention({ ...config, focusEntries: 2, selectedEntries: 3 });

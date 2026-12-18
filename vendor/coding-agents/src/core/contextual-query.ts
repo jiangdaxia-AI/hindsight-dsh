@@ -54,6 +54,30 @@ export function buildContextualQuery(entries: readonly ContextualEntry[], bounds
   return Object.freeze({ wireQuery: wire(), I: Object.freeze(blocks.map(b => b.entryId)), provenanceSpans: Object.freeze(provenanceSpans) });
 }
 
+/** Safe semantic-failure fallback over a full chronological, already source-filtered journal.
+ * Keep last N entries, replacing the oldest tail entry with the latest nonempty human
+ * when that anchor lies outside the tail (including N=1). Source filtering belongs to
+ * the caller. No-user tails use the same complete-unit attention assembler, not legacy
+ * prefix truncation. Only the final assembler determines wire identities and spans. */
+export function buildFallbackQuery(entries: readonly ContextualEntry[], bounds: ContextualQueryBounds, windowSize: number): ContextualQuery {
+  if (!Number.isSafeInteger(windowSize) || windowSize <= 0) throw new Error("Contextual fallback window must be a positive safe integer");
+  const ids = new Set<string>();
+  let userIndex = -1;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (!entry.entryId || ids.has(entry.entryId) || !Object.hasOwn(labels, entry.kind)) throw new Error("Invalid contextual entry identity/source");
+    ids.add(entry.entryId);
+    if (entry.kind === "user_text" && entry.text.trim()) userIndex = i;
+  }
+  const start = Math.max(0, entries.length - windowSize);
+  const tail = entries.slice(start);
+  if (userIndex >= 0 && userIndex < start) {
+    tail.shift();
+    tail.unshift(entries[userIndex]!);
+  }
+  return buildAttentionQuery(tail, bounds);
+}
+
 /** Preserve the latest user's whole intent; add only complete source entries or sentence/line
  * units that fit. Never manufacture head/tail joins whose identity hides a missing middle.
  * The common final builder still owns wire identities and offsets. Oversized user intent

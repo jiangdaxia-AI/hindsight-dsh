@@ -24,7 +24,7 @@ describe("attention scheduler integration",()=>{
    expect(engine.window().map(e=>e.entryId)).toEqual(["tensor","four"]);
   } finally {select.mockRestore();}
  });
- it("falls back to existing last-N query on embedding failure",async()=>{
+ it("falls back to bounded user-preserving query on embedding failure",async()=>{
   const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("private credential"));
   try {const {engine,j}=await setup();await engine.add(entry("a"));await engine.settle();expect(j.state.P).toEqual(["a"]);expect(engine.failure).toBeUndefined();}finally{select.mockRestore();}
  });
@@ -79,6 +79,15 @@ describe("attention scheduler integration",()=>{
 
  it("keeps failure across equivalent legacy refresh but not another bank",async()=>{
  const {engine,transport}=await setup();engine.configure({...config,attention:undefined});transport.mockRejectedValueOnce(new DOMException("timeout","TimeoutError"));await engine.add(entry("a"));await engine.settle();expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config,attention:undefined});expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config,attention:undefined,namespace:{...config.namespace,bankId:"other"}});expect(engine.inspectRecall()).toMatchObject({phase:"idle",attention:"off"});expect(engine.inspectRecall().failureCode).toBeUndefined();
+ });
+
+ it("keeps user outside assistant tail after embedding overflow and respects final provenance",async()=>{
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("oversized history"));
+ try{const {engine,j,transport}=await setup();await engine.add({...entry("u"),text:"Do not change production. Inspect GPU only."},false);for(let i=0;i<5;i++)await engine.add({entryId:"a"+i,kind:"assistant_text",text:"progress ".repeat(100)},false);await engine.boundary("turnEnd");engine.configure({...config,triggers:{...config.triggers,turnEnd:"low"}});await engine.boundary("turnEnd");await engine.settle();const q=[...j.state.searches.values()].at(-1)!.query;expect(q.wireQuery).toContain("Do not change production. Inspect GPU only.");expect(q.I).toContain("u");expect(q.I.length).toBeLessThanOrEqual(2);expect(transport).toHaveBeenCalledTimes(1);expect(engine.inspectRecall().attention).toBe("fallback");}finally{select.mockRestore();}
+ });
+ it("does not search or mark oversized human intent on embedding failure",async()=>{
+ const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("endpoint unavailable"));
+ try{const {engine,j,transport}=await setup();engine.configure({...config,bounds:{maxCodePoints:25}});await engine.add({...entry("u"),text:"Do not alter the production bank or permissions."});await engine.settle();expect(transport).not.toHaveBeenCalled();expect(j.state.successes.size).toBe(0);expect(engine.inspectRecall()).toMatchObject({attention:"fallback",failureCode:"query_too_large"});}finally{select.mockRestore();}
  });
 
 });

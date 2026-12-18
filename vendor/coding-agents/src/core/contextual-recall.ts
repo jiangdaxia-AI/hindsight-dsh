@@ -1,4 +1,4 @@
-import { buildContextualQuery, buildAttentionQuery, type ContextualQueryBounds } from "./contextual-query.js";
+import { buildContextualQuery, buildAttentionQuery, buildFallbackQuery, type ContextualQueryBounds } from "./contextual-query.js";
 import { ContextualJournal, factKey } from "./contextual-journal.js";
 import { log } from "./log.js";
 import { SessionAttention, type SessionAttentionConfig } from "./session-attention.js";
@@ -163,11 +163,14 @@ export class ContextualRecall {
       const successes = [...this.journal.state.searches.values()].filter(s => this.journal.state.successes.has(s.searchId) && s.namespace.backendContextIdentity === this.config.namespace.backendContextIdentity && s.namespace.bankId === this.config.namespace.bankId);
       const P = successes.at(-1)?.query.I ?? [];
       const searched = new Set(successes.flatMap(s => s.query.I));
-      const query = prepared?.semantic ? buildAttentionQuery(prepared.entries, this.config.bounds) : buildContextualQuery(W, this.config.bounds);
+      const query = prepared?.semantic ? buildAttentionQuery(prepared.entries, this.config.bounds)
+        : prepared ? buildFallbackQuery(this.journal.state.entries.filter(entry => this.config.allowed.includes(entry.kind) && !!entry.text.trim()), this.config.bounds, this.config.windowSize)
+        : buildContextualQuery(W, this.config.bounds);
       if (!prepared) this.selectionMode = "off";
-      this.queryTooLarge = !!prepared?.semantic && !query.I.length && prepared.entries.some(entry => entry.kind === "user_text");
+      this.queryTooLarge = !!prepared && !query.I.length && this.journal.state.entries.some(entry => this.config.allowed.includes(entry.kind) && entry.kind === "user_text" && !!entry.text.trim());
+      // Entry participation controls threshold triggers, not query/depth coverage.
       const fresh = query.I.filter(id => !searched.has(id));
-      if (!query.I.length || !fresh.length) return;
+      if (!query.I.length) return;
       const qualifying = reasons.filter(reason => {
         if (this.config.triggers[reason] === "off") return false;
         if (reason === "firstNonempty") return successes.length === 0;
@@ -178,6 +181,13 @@ export class ContextualRecall {
       const budgets = qualifying.map(reason => this.config.triggers[reason]);
       if (!budgets.length) return;
       const budget = budgets.includes("high") ? "high" : budgets.includes("mid") ? "mid" : "low";
+      const depth = { low: 0, mid: 1, high: 2 };
+      // Compare FINAL wire snapshots, never embedding selection or just prior entry IDs.
+      // Unknown legacy budgets conservatively suppress exact repeats without inventing
+      // a recorded depth. Changed snapshots still require a qualifying natural event.
+      if (successes.some(search => search.query.wireQuery === query.wireQuery
+        && search.query.I.length === query.I.length && search.query.I.every((id, i) => id === query.I[i])
+        && (search.budget === undefined || depth[search.budget] >= depth[budget]))) return;
       // Freeze capture before the first await. Functions in verified bounds are consumed only above.
       const namespace = Object.freeze({ ...this.config.namespace });
       const max = this.config.maxResultBytes, transport = this.transport;

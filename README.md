@@ -44,17 +44,28 @@ algorithm constants, not tuning controls.
 
 Selection combines cosine similarity to recent focus (cross attention), bounded
 one-hop semantic neighbor propagation (self attention), and journal-order recency
-(temporal attention). Short references also use recent topic messages as bridge
-seeds. The latest permitted user request is always an anchor, even after a long
+(temporal attention). Only anchor-related semantic seeds may bridge to older
+context; short text alone no longer boosts arbitrary predecessor messages. The
+latest permitted user request is always an anchor, even after a long
 assistant-only tail; with a one-entry cap that request wins. Assistant/tool progress
-is secondary context rather than a replacement for human intent. Final text stays
+is secondary context rather than a replacement for human intent. Secondary focus
+is not pinned: it must have semantic evidence rooted in the current anchor. The
+selected-entry limit is an upper bound, not a quota; unrelated entries do not fill
+unused slots. The 0.2 cosine/evidence gate is an engineering heuristic reused from
+the graph-edge floor, not a calibrated relevance probability or scope detector. Final text stays
 chronological and role-labelled. The latest user entry is included whole; when it
 cannot fit, semantic recall abstains instead of silently removing its middle or
 negation. Other human entries are whole, while assistant context uses complete
 sentence/line units (at most 32 packing candidates per entry) and at most half the
 code-point envelope. Decimal/model identifiers are not split at internal dots.
 Participants and trigger renewal are computed from the **final bounded query**,
-not all embedded candidates. Selection remains heuristic, not entity resolution:
+not all embedded candidates. Entry participation drives `newEntries` and renewal
+thresholds; successful final wire snapshots plus ordered identities and effective
+low/mid/high budget suppress exact equal/lower-depth repeats. A genuine configured
+event can search a changed wire snapshot or upgrade low to high even with the same
+identities. Configuration, timers and success alone never trigger retrieval. Old
+journals without recorded depth conservatively suppress exact repeats without
+inventing a historical budget. Selection remains heuristic, not entity resolution:
 it does not invent an expanded question or guarantee the right topic.
 
 Embedding preparation and recall share the session's single-flight lifecycle;
@@ -63,8 +74,13 @@ per session engine and rebuilt after restart; original text remains in the durab
 journal. At most 512 candidate entries, 16 focus entries, 4096 dimensions, 32 inputs
 per HTTP batch and an 8 MiB streamed response are accepted. Selection has one total
 timeout. Oversized input, invalid vectors, HTTP errors or timeouts produce a
-content-free `attention fallback` diagnostic and use the unchanged last-N query.
-No automatic embedding retry runs without a new natural recall event. The current
+content-free `attention fallback` diagnostic and use a bounded, model-free fallback.
+This starts from last N permitted entries but replaces its oldest secondary entry
+with the latest user if necessary. The user stays whole under both query bounds;
+if it cannot fit, recall abstains. No-user fallback packs only whole entries or
+complete units, rather than prefix truncating. Attention-disabled legacy last-N
+behavior is unchanged. No automatic embedding retry runs without a new natural
+recall event. The current
 query bound can still remove older selected text; inspect actual query provenance
 rather than assuming every selected/embedded entry reached Recall.
 
