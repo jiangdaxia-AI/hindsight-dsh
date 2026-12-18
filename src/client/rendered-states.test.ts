@@ -132,7 +132,7 @@ const IN_FORCE: EffectiveConfigPayload = {
 function cardState(overrides: Partial<CardState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
-    ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualMinFinalScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     disabledTools: [],
     available: true,
     writable: true,

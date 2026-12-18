@@ -1346,7 +1346,8 @@ function contextualOutOfRange(field: string, text: string) {
   if (field === "contextualQueryChars") return demoLimit(text, undefined, 18, 100000) === undefined;
   if (field === "contextualWindow" || field === "contextualNewEntries") return demoLimit(text, undefined, 1, 1000) === undefined;
   const value = Number(text);
-  return !Number.isFinite(value) || (field === "contextualRenewalPercent" ? value < 1 || value > 100 : value < 0 || value > 1);
+  return !Number.isFinite(value) || (field === "contextualRenewalPercent" ? value < 1 || value > 100
+    : field === "contextualMinFinalScore" ? value < 0 : value < 0 || value > 1);
 }
 
 /** Independent source admission and natural-event trigger controls share the existing host draft. */

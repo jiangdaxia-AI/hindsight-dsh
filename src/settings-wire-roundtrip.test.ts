@@ -47,6 +47,12 @@ describe("settings schema browser wire contract", () => {
     for (const contextualMinRerankerScore of [-0.01, 1.01, Infinity, -Infinity]) {
       expect(() => browserSchema({ contextualMinRerankerScore })).toThrow();
     }
+    for (const contextualMinFinalScore of [0, 0.001, 0.3, 1 / 3, 1, 1.0999, 1000000]) {
+      expect(() => browserSchema({ contextualMinFinalScore })).not.toThrow();
+    }
+    for (const contextualMinFinalScore of [-0.01, -Infinity]) {
+      expect(() => browserSchema({ contextualMinFinalScore })).toThrow();
+    }
   });
 
   it("demonstrates why a host-valid transform cannot serve a browser form", () => {

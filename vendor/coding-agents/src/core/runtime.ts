@@ -368,8 +368,12 @@ export class RuntimeCore {
       transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
         // Approximate four UTF-8 bytes per token; the scheduler enforces the byte envelope.
         { budget: request.budget, max_tokens: Math.max(1, Math.floor(request.maxResultBytes / 4)),
-          ...(this.cfg.contextualMinRerankerScoreEnabled
-            ? { min_scores: { reranker: this.cfg.contextualMinRerankerScore } } : {}) },
+          ...(this.cfg.contextualMinRerankerScoreEnabled || this.cfg.contextualMinFinalScoreEnabled
+            ? { min_scores: {
+              ...(this.cfg.contextualMinRerankerScoreEnabled ? { reranker: this.cfg.contextualMinRerankerScore } : {}),
+              // Native final ranking score; RRF only when bank-level reranking is disabled.
+              ...(this.cfg.contextualMinFinalScoreEnabled ? { final: this.cfg.contextualMinFinalScore } : {}),
+            } } : {}) },
         // Contextual recall is session-background work, not the legacy turn injection deadline.
         { timeoutMs: this.cfg.recallTimeoutMs, signal: new AbortController().signal }) };
   }

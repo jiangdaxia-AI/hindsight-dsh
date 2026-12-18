@@ -942,3 +942,63 @@ describe("embedding key removal metadata", () => {
     } finally { card.dispose(); vi.unstubAllGlobals(); }
   });
 });
+
+describe("optional contextual final floor controls", () => {
+  it("saves and reopens the final pair without reusing or changing the reranker floor", async () => {
+    const scope = new FakeScope({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.35,
+      ownedFields: '["contextualMinRerankerScoreEnabled","contextualMinRerankerScore"]' });
+    const { card, face } = controllerFor(scope);
+    expect(face.hooks.hindsightCard.getSnapshot().contextualMinFinalScore.text).toBe("0");
+    card.stage("contextualMinFinalScoreEnabled", true); face.edit("contextualMinFinalScore", "1.0999");
+    await face.save();
+    const state = controllerFor(scope).face.hooks.hindsightCard.getSnapshot();
+    expect(state.contextualMinFinalScoreEnabled).toBe(true);
+    expect(state.contextualMinFinalScore.text).toBe("1.0999");
+    expect(scope.value).toMatchObject({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.35 });
+    expect(scope.writes.flat().some(op => String(op.path[0]).startsWith("contextualMinReranker"))).toBe(false);
+  });
+  it("enables zero without claiming the numeric field or manual policy", async () => {
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    card.stage("contextualMinFinalScoreEnabled", true); await face.save();
+    expect(scope.value.contextualMinFinalScoreEnabled).toBe(true);
+    expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualMinFinalScoreEnabled"]);
+    expect(scope.writes.flat().some(op => String(op.path[0]).startsWith("recallTool"))).toBe(false);
+  });
+  it.each(["0", "0.001", "1", "1.0999", "1000000"])("saves finite inclusive score %s independently", async text => {
+    const scope = new FakeScope(); const { face } = controllerFor(scope);
+    face.edit("contextualMinFinalScore", text); await face.save();
+    expect(scope.value.contextualMinFinalScore).toBe(Number(text));
+    expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualMinFinalScore"]);
+  });
+  it.each(["edit", "reset"] as const)("%s claims zero over an inherited nonzero floor without claiming other settings", async action => {
+    vi.stubGlobal("fetch", async () => Response.json({
+      ok: true, source: "file", contextualMinFinalScoreEnabled: true, contextualMinFinalScore: 0.3,
+    }));
+    try {
+      const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(face.hooks.hindsightCard.getSnapshot().effective?.contextualMinFinalScore).toBe(0.3);
+      if (action === "edit") face.edit("contextualMinFinalScore", "0");
+      else card.resetField("contextualMinFinalScore");
+      await face.save();
+      expect(scope.writes).toEqual([[
+        { op: "set", path: ["contextualMinFinalScore"], value: 0 },
+        { op: "set", path: ["ownedFields"], value: '["contextualMinFinalScore"]' },
+      ]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each(["-0.01", "NaN", "Infinity", "-Infinity"])("blocks invalid numeric draft %s", async text => {
+    const scope = new FakeScope(); const { face } = controllerFor(scope);
+    face.edit("contextualMinFinalScore", text); await face.save();
+    expect(scope.writes).toEqual([]);
+  });
+  it("resets both controls to disabled zero without changing manual policy", async () => {
+    const scope = new FakeScope({ contextualMinFinalScoreEnabled: true, contextualMinFinalScore: 0.3,
+      recallToolBudget: "high", ownedFields: '["contextualMinFinalScoreEnabled","contextualMinFinalScore"]' });
+    const { card, face } = controllerFor(scope);
+    card.resetField("contextualMinFinalScore"); card.resetStagedField("contextualMinFinalScoreEnabled"); await face.save();
+    expect(scope.value).toMatchObject({ contextualMinFinalScoreEnabled: false, contextualMinFinalScore: 0, recallToolBudget: "high" });
+  });
+});

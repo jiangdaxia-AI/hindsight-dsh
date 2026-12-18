@@ -8,7 +8,7 @@ import { effectiveConfigOf } from "./config-view";
 import { parseEffectiveConfig } from "./config-contract";
 describe("independent autorecall settings roundtrip", () => {
   it("roundtrips every new flat key through schema/runtime/effective parser", () => {
-    const values = { ...AUTORECALL_DEFAULTS, contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.001, contextualEnabled: true, contextualUserText: false, contextualWindow: 17, contextualQueryChars: 42, contextualRenewalPercent: 33.3, contextualNewEntries: 7, ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map((key, i) => [key, ["off", "low", "mid", "high"][i % 4]])) };
+    const values = { ...AUTORECALL_DEFAULTS, contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.001, contextualMinFinalScoreEnabled: true, contextualMinFinalScore: 0.025, contextualEnabled: true, contextualUserText: false, contextualWindow: 17, contextualQueryChars: 42, contextualRenewalPercent: 33.3, contextualNewEntries: 7, ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map((key, i) => [key, ["off", "low", "mid", "high"][i % 4]])) };
     const validated = readSettings((Config as unknown as (v: unknown) => unknown)({ ...DEFAULT_SETTINGS, ...values, ownedFields: JSON.stringify(AUTORECALL_KEYS) }));
     const raw = toRuntimeConfig(validated); const resolved = resolveConfig(raw);
     const eff = effectiveConfigOf(resolved, "page"); const parsed = parseEffectiveConfig({ ok: true, ...eff });
@@ -50,5 +50,30 @@ describe("optional contextual reranker floor", () => {
     expect(() => resolveConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore })).toThrow("must be finite");
     expect(() => toRuntimeConfig({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore,
       ownedFields: '["contextualMinRerankerScoreEnabled","contextualMinRerankerScore"]' })).toThrow("must be finite");
+  });
+});
+
+describe("optional contextual final floor", () => {
+  it("defaults disabled and leaves unsupplied/partial ownership independent", () => {
+    expect(resolveConfig({})).toMatchObject({ contextualMinFinalScoreEnabled: false, contextualMinFinalScore: 0 });
+    expect(toRuntimeConfig(DEFAULT_SETTINGS)).toEqual({});
+    expect(toRuntimeConfig({ contextualMinFinalScoreEnabled: true, contextualMinFinalScore: 0.25,
+      ownedFields: '["contextualMinFinalScore"]' })).toEqual({ contextualMinFinalScore: 0.25 });
+    expect(toRuntimeConfig({ contextualMinFinalScoreEnabled: true, contextualMinFinalScore: 0,
+      ownedFields: '["contextualMinFinalScoreEnabled"]' })).toEqual({ contextualMinFinalScoreEnabled: true });
+  });
+  it.each([0, 0.001, 0.5, 1, 1.0999, 1000000])("accepts inclusive finite floor %s", contextualMinFinalScore => {
+    expect(resolveConfig({ contextualMinFinalScore })).toHaveProperty("contextualMinFinalScore", contextualMinFinalScore);
+    expect(() => (Config as unknown as (v: unknown) => unknown)({ contextualMinFinalScore })).not.toThrow();
+  });
+  it.each([-0.01, -Infinity])("rejects invalid schema floor %s", contextualMinFinalScore => {
+    expect(() => (Config as unknown as (v: unknown) => unknown)({ contextualMinFinalScore })).toThrow();
+  });
+  // NaN cannot cross the JSON settings wire; programmatic callers still meet the runtime guard.
+  it.each([-0.01, NaN, Infinity, -Infinity])("rejects invalid enabled runtime floor %s", contextualMinFinalScore => {
+    expect(resolveConfig({ contextualMinFinalScore })).toHaveProperty("contextualMinFinalScore", 0);
+    expect(() => resolveConfig({ contextualMinFinalScoreEnabled: true, contextualMinFinalScore })).toThrow("must be finite");
+    expect(() => toRuntimeConfig({ contextualMinFinalScoreEnabled: true, contextualMinFinalScore,
+      ownedFields: '["contextualMinFinalScoreEnabled","contextualMinFinalScore"]' })).toThrow("must be finite");
   });
 });

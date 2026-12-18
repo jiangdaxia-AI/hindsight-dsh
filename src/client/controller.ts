@@ -108,7 +108,7 @@ export interface CardContext {
 }
 
 /** Everything the section component renders, in one snapshot. */
-export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinRerankerScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
+export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinRerankerScore" | "contextualMinFinalScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
   contextualAttentionEnabled?: boolean;
   contextualAttentionEndpoint?: FieldState; contextualAttentionModel?: FieldState; contextualAttentionMaxEntries?: FieldState;
   contextualAttentionFocusEntries?: FieldState; contextualAttentionSelectedEntries?: FieldState; contextualAttentionTimeoutMs?: FieldState;
@@ -118,7 +118,7 @@ export interface CardState extends FormShell, Omit<AutorecallSettings, "contextu
   contextualAttentionApiKeyRemovable?: boolean;
   attentionSecretRemovalPending?: boolean;
   attentionErrors?: Partial<Record<keyof AttentionSettings, string>>;
-  contextualMinRerankerScore: FieldState;
+  contextualMinRerankerScore: FieldState; contextualMinFinalScore: FieldState;
   contextualRenewalPercent: FieldState; contextualNewEntries: FieldState;
   serverMode: string;
   /** Mode in force, excluding the Connection draft. */
@@ -1326,7 +1326,7 @@ export class HindsightCardController {
         if (!Number.isFinite(parsed)) continue; // out of bounds; `save` refused before this ran
         // An explicitly edited score must claim its value even when it equals the schema's
         // default: an unowned zero can otherwise leave a nonzero shared-file floor in force.
-        if (parsed !== current || ((field === "contextualMinRerankerScore" || (ATTENTION_KEYS as readonly string[]).includes(field)) && !this.pageOwns(field))) {
+        if (parsed !== current || ((field === "contextualMinRerankerScore" || field === "contextualMinFinalScore" || (ATTENTION_KEYS as readonly string[]).includes(field)) && !this.pageOwns(field))) {
           ops.push({ op: "set", path: [field], value: parsed });
         }
         continue;
@@ -1351,6 +1351,7 @@ export class HindsightCardController {
         : field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
         : field === "apiPort" ? FIELD_LIMITS.apiPort
           : field === "contextualMinRerankerScore" ? { min: 0, max: 1, integer: false }
+          : field === "contextualMinFinalScore" ? { min: 0, max: Infinity, integer: false }
            : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
           : field === "contextualNewEntries" ? { min: 1, max: 1000, integer: true }
            : field === "contextualRenewalPercent" ? { min: 1, max: 100, integer: false }
@@ -1694,6 +1695,7 @@ export class HindsightCardController {
       attentionSecretRemovalPending: this.attentionSecretRemovalPending,
       attentionErrors: this.attentionErrors(),
       contextualMinRerankerScore: this.form.field("contextualMinRerankerScore"),
+      contextualMinFinalScore: this.form.field("contextualMinFinalScore"),
       contextualWindow: this.form.field("contextualWindow"), contextualQueryChars: this.form.field("contextualQueryChars"),
       effective: this.effectiveConfig,
       factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,

@@ -65,6 +65,7 @@ const Config = z.object({
   // Settings schemas cross JSON to the browser: transform callbacks serialize as strings and
   // cannot be rehydrated there. autorecallOf validates finiteness at the runtime boundary.
   contextualMinRerankerScore: z.number().min(0).max(1).default(0).volatile(),
+  contextualMinFinalScore: z.number().min(0).default(0).volatile(),
   contextualWindow: z.number().step(1).min(1).max(1000).default(12).volatile(),
   contextualQueryChars: z.number().step(1).min(18).max(100000).default(2000).volatile(),
   contextualRenewalPercent: z.number().min(1).max(100).default(100).volatile(),

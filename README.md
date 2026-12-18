@@ -82,6 +82,22 @@ memory tools or existing banks. Semantic relevance and end-to-end answer quality
 are not established by unit tests alone. Rollback: disable
 `contextualAttentionEnabled`; no journal migration is required.
 
+### Optional minimum final score (RRF trial)
+
+`contextualMinFinalScoreEnabled` (default `false`) and `contextualMinFinalScore`
+(default `0`, any finite nonnegative number) send native `min_scores.final` for
+contextual autorecall. Explicit zero is preserved. This floor is independent of
+`contextualMinRerankerScoreEnabled`; both can be combined, or omitted when off.
+It does not change manual recall tools or toggle the backend reranker.
+
+The final score reflects native ranking after fusion and any reranking/time
+adjustments. It is **not a probability or a universal 0–1 scale**. When bank-level
+reranking is disabled this is the native fused/final score; it is not guaranteed
+to equal a raw RRF formula. A high score can still occur on an unrelated query,
+so threshold tuning must use relevance-labelled positive and negative cases,
+not assume that a value such as 0.5 means 50% confidence. Reranker disabling is
+a separate native bank setting affecting every client of that shared bank.
+
 ### Optional minimum reranker score
 
 The Autorecall tab exposes `contextualMinRerankerScoreEnabled` (default `false`)
