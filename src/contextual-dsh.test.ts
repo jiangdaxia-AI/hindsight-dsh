@@ -2,9 +2,15 @@ import { SessionStore } from "@deepseek-ai/dsh-session";
 import { Context } from "@deepseek-ai/cordis";
 import { LlmRuntime, LlmAdapter, type GenerateOptions, type StreamChunk } from "@deepseek-ai/dsh-llm";
 import { apply as applyDsh } from "../vendor/coding-agents/src/dsh";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextualDsh, contextualToolSummary, contextualCompositionFromServices, type ContextualSession, type ContextualOptions, type ContextualEvent } from "./contextual-dsh";
 import { ContextualJournal } from "../vendor/coding-agents/src/core/contextual-journal";
+beforeEach(() => { vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url) !== "http://127.0.0.1:8891/v1/embeddings") throw Error("network prohibited");
+      const body = JSON.parse(String(init?.body)) as { input: string[] };
+      return new Response(JSON.stringify({ data: body.input.map((_, index) => ({ index, embedding: [1, 0] })) }), { headers: { "content-type": "application/json" } });
+    }); });
+afterEach(() => vi.restoreAllMocks());
 async function fixture(flush: () => Promise<boolean> = async () => true) {
   const records = new Map<string, unknown[]>();
   const live = new Map<string, ContextualJournal>();
@@ -16,7 +22,7 @@ async function fixture(flush: () => Promise<boolean> = async () => true) {
   }, async close(id: string) { await live.get(id)?.close(); live.delete(id); } };
   const session: ContextualSession = { header: { id: "s" }, events: [] };
   const durable: ContextualEvent[] = [];
-  const options: ContextualOptions = { storage: storage as never, sessionBytes: 100000, maxCaptureBytes: 1000, composition: { verifiedWriter: true, flush: async () => { const result = await flush(); if (result) durable.splice(0, durable.length, ...(session.events ?? [])); return result; }, durableEvents: async () => durable }, config: { enabled: true, triggers: { newUser: "low", newAssistant: "low", toolTitle: "low", firstNonempty: "low", windowRenewal: "low", newEntries: "off", stepEnd: "off", turnEnd: "off" } as const, renewalPercent: 100, newEntries: 3, windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 }, transport: vi.fn(async () => [{ id: "f1", text: "same" }, { id: "f2", text: "same" }]) };
+  const options: ContextualOptions = { storage: storage as never, sessionBytes: 100000, maxCaptureBytes: 1000, composition: { verifiedWriter: true, flush: async () => { const result = await flush(); if (result) durable.splice(0, durable.length, ...(session.events ?? [])); return result; }, durableEvents: async () => durable }, config: { enabled: true, attention: { endpoint: "http://127.0.0.1:8891/v1", model: "test", timeoutMs: 1000, maxEntries: 64, focusEntries: 1, selectedEntries: 3 }, triggers: { newUser: "low", newAssistant: "low", toolTitle: "low", firstNonempty: "low", windowRenewal: "low", newEntries: "off", stepEnd: "off", turnEnd: "off" } as const, renewalPercent: 100, newEntries: 3, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 }, transport: vi.fn(async () => [{ id: "f1", text: "same" }, { id: "f2", text: "same" }]) };
   return { adapter: new ContextualDsh(options), session, live, options, durable, fault, records };
 }
 function registered(adapter: ContextualDsh) {

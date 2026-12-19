@@ -12,7 +12,6 @@ import { describe, expect, it } from "vitest";
 import {
   applyBankConfig,
   DEFAULT_RECALL_TOOL_TIMEOUT_MS,
-  DEFAULT_REFLECT_TIMEOUT_MS,
   DEFAULT_REFLECT_TOOL_TIMEOUT_MS,
   loadConfig,
   readEnvConfig,
@@ -109,80 +108,25 @@ describe("a banks.<id> section's connection overrides", () => {
   });
 });
 
-/**
- * `autoInjectEveryTurn` — per-message recall. The dsh settings file puts it in `harnesses.dsh`, so
- * the property that matters is that the harness LAYER carries it, not just the top level.
- */
-describe("per-turn retrieval is off unless asked for", () => {
+describe("sole autorecall configuration", () => {
   const none = "/nonexistent-hs-config-test/coding-agent.json";
-
-  it("defaults to false, so an existing config keeps once-per-session behaviour", () => {
-    expect(loadConfig({ path: none, overrides: { autoInject: "pages" } }).autoInjectEveryTurn).toBe(false);
+  it("is off by default and enables only by an explicit master switch", () => {
+    expect(loadConfig({ path: none, overrides: {} }).contextualEnabled).toBe(false);
+    expect(loadConfig({ path: none, harness: "dsh", overrides: { harnesses: { dsh: { contextualEnabled: true } } } }).contextualEnabled).toBe(true);
   });
-
-  it("is read from the harnesses.<name> section dsh's settings file uses", () => {
-    const cfg = loadConfig({
-      path: none,
-      harness: "dsh",
-      overrides: { harnesses: { dsh: { autoInject: "pages", autoInjectEveryTurn: true } } },
-    });
-    expect(cfg.autoInject).toBe("pages");
-    expect(cfg.autoInjectEveryTurn).toBe(true);
-  });
-
-  it("stays false for a harness section that does not name it", () => {
-    const cfg = loadConfig({
-      path: none,
-      harness: "dsh",
-      overrides: { harnesses: { dsh: { autoInject: "pages" } } },
-    });
-    expect(cfg.autoInjectEveryTurn).toBe(false);
-  });
-
-  it("is not turned on by a non-boolean typo", () => {
-    const cfg = loadConfig({ path: none, overrides: { autoInjectEveryTurn: "yes" } as never });
-    expect(cfg.autoInjectEveryTurn).toBe(false);
+  it("does not publish removed automatic-source or reranker configuration", () => {
+    const cfg = loadConfig({ path: none, overrides: {} });
+    for (const key of ["autoInject", "autoReflect", "autoInjectEveryTurn", "autoInjectEveryTurns", "injectQueryMaxChars", "injectTimeoutMs", "reflectTimeoutMs", "reflectPatienceMs", "recallOptions", "recallOmit", "contextualAttentionEnabled", "contextualMinRerankerScoreEnabled", "contextualMinRerankerScore", "contextualWindow"]) expect(cfg).not.toHaveProperty(key);
   });
 });
 
-
-describe("the reflect deadlines", () => {
+describe("manual reflect deadline", () => {
   const none = "/nonexistent-hs-config-test/coding-agent.json";
-
-  it("takes an explicit value for the hook and for the tool", () => {
-    expect(loadConfig({ path: none, overrides: { reflectTimeoutMs: 300_000 } }).reflectTimeoutMs).toBe(300_000);
-    expect(loadConfig({ path: none, overrides: { reflectToolTimeoutMs: 90_000 } }).reflectToolTimeoutMs).toBe(90_000);
+  it("preserves the manual default and explicit override", () => {
+    expect(loadConfig({ path: none, overrides: {} }).reflectToolTimeoutMs).toBe(DEFAULT_REFLECT_TOOL_TIMEOUT_MS);
+    expect(loadConfig({ path: none, overrides: { reflectToolTimeoutMs: 90000 } }).reflectToolTimeoutMs).toBe(90000);
   });
-
-  it("falls back to the default when the hook deadline cannot be one", () => {
-    // `AbortSignal.timeout(-5)` throws, so a negative or infinite value must not reach it: a typo
-    // is a default, not a reflect that fails on every call.
-    for (const value of [-5, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(
-        loadConfig({ path: none, overrides: { reflectTimeoutMs: value } }).reflectTimeoutMs,
-        String(value),
-      ).toBe(DEFAULT_REFLECT_TIMEOUT_MS);
-    }
-  });
-
-  it("falls back to the default when the tool deadline cannot be one", () => {
-    // An invalid tool value inherits the ordinary rule: the raised hook deadline if it is above
-    // the tool's own default, otherwise that default.
-    for (const value of [-5, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(
-        loadConfig({ path: none, overrides: { reflectToolTimeoutMs: value, reflectTimeoutMs: 300_000 } }).reflectToolTimeoutMs,
-        String(value),
-      ).toBe(DEFAULT_REFLECT_TOOL_TIMEOUT_MS);
-      expect(
-        loadConfig({ path: none, overrides: { reflectToolTimeoutMs: value, reflectTimeoutMs: 900_000 } }).reflectToolTimeoutMs,
-        String(value),
-      ).toBe(900_000);
-    }
-  });
-
-  it("still never lowers the inherited tool deadline below its own default", () => {
-    const cfg = loadConfig({ path: none, overrides: { reflectTimeoutMs: 10_000 } });
-    expect(cfg.reflectTimeoutMs).toBe(10_000);
-    expect(cfg.reflectToolTimeoutMs).toBe(DEFAULT_REFLECT_TOOL_TIMEOUT_MS);
+  it("uses the manual default for unusable deadlines", () => {
+    for (const value of [-5, 0, NaN, Infinity]) expect(loadConfig({ path: none, overrides: { reflectToolTimeoutMs: value } }).reflectToolTimeoutMs).toBe(DEFAULT_REFLECT_TOOL_TIMEOUT_MS);
   });
 });

@@ -380,7 +380,7 @@ describe("attention draft lifecycle", () => {
     first.face.edit("contextualAttentionEndpoint", "https://embedding.example/v1");
     first.face.edit("contextualAttentionModel", "custom-model");
     first.face.edit("contextualAttentionApiKey", "never-restore-embedding-secret");
-    first.face.stage("contextualAttentionEnabled", true);
+    first.face.stage("contextualEnabled", true);
     expect(storage.values().join("")).not.toContain("never-restore-embedding-secret"); first.card.dispose();
     const second = controllerFor(new FakeScope());
     try {
@@ -388,7 +388,7 @@ describe("attention draft lifecycle", () => {
       expect(state.contextualAttentionFocusEntries?.text).toBe("4"); expect(state.contextualAttentionSelectedEntries?.text).toBe("20");
       expect(state.contextualAttentionMaxEntries?.text).toBe("200"); expect(state.contextualAttentionTimeoutMs?.text).toBe("2500");
       expect(state.contextualAttentionEndpoint?.text).toBe("https://embedding.example/v1"); expect(state.contextualAttentionModel?.text).toBe("custom-model");
-      expect(state.contextualAttentionEnabled).toBe(true); expect(state.contextualAttentionApiKey?.text).toBe("");
+      expect(state.contextualEnabled).toBe(true); expect(state.contextualAttentionApiKey?.text).toBe("");
       second.face.discard(); expect(storage.length).toBe(0);
     } finally { second.card.dispose(); }
   });

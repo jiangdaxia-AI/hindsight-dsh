@@ -98,6 +98,7 @@ vi.mock("react", async (importOriginal) => {
 interface Seen {
   type: unknown;
   props: Record<string, unknown>;
+  ancestors: Array<{ type: unknown; props: Record<string, unknown> }>;
 }
 
 /**
@@ -108,6 +109,7 @@ interface Seen {
  */
 function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
   const seen: Seen[] = [];
+  const ancestors: Seen["ancestors"] = [];
   // Hooks persist for navigation; page() resets them between scenarios.
 
   const walk = (node: ReactNode): string => {
@@ -117,7 +119,7 @@ function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
     const { type, props } = node as ReactElement<Record<string, unknown>>;
     if (typeof type === "function") {
       // Preserve the actual Switch contract: the host-element double omits onChange.
-      if ((type as { name?: string }).name === "Switch" || (type as { name?: string }).name === "SettingsValueField" || (type as { name?: string }).name === "SettingsSecretField") seen.push({ type, props });
+      if ((type as { name?: string }).name === "Switch" || (type as { name?: string }).name === "SettingsValueField" || (type as { name?: string }).name === "SettingsSecretField") seen.push({ type, props, ancestors: [...ancestors] });
       hooks.enter(type);
       let produced: ReactNode;
       try {
@@ -130,7 +132,7 @@ function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
     const { children, ...rest } = props ?? {};
     // The FULL props, children included: a test finds a control by its text as often as by its
     // accessible name, and the attributes below are only what gets written into the markup.
-    seen.push({ type, props: props ?? {} });
+    seen.push({ type, props: props ?? {}, ancestors: [...ancestors] });
     const attributes = Object.entries(rest)
       .filter(([key]) => key.startsWith("data-") || key === "aria-label" || key === "role" || key === "style")
       .map(([key, value]) =>
@@ -139,7 +141,10 @@ function renderTree(element: ReactNode): { html: string; seen: Seen[] } {
       )
       .join("");
     const tag = String(type);
-    return `<${tag}${attributes}>${walk(children as ReactNode)}</${tag}>`;
+    ancestors.push({ type, props: props ?? {} });
+    const inner = walk(children as ReactNode);
+    ancestors.pop();
+    return `<${tag}${attributes}>${inner}</${tag}>`;
   };
 
   return { html: walk(element), seen };
@@ -162,8 +167,9 @@ const ROW = {
 function cardState(libraries: Partial<LibrariesState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
-    contextualAttentionEnabled: false, contextualAttentionEndpoint: field(), contextualAttentionModel: field(), contextualAttentionMaxEntries: field(),
-    ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualMinFinalScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    contextualAttentionEndpoint: field(), contextualAttentionModel: field(), contextualAttentionMaxEntries: field(),
+    contextualAttentionFocusEntries: field(), contextualAttentionSelectedEntries: field(), contextualAttentionApiKey: field(),
+    ...AUTORECALL_DEFAULTS, contextualMinFinalScore: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     disabledTools: [],
     toolDefaults: {},
     available: true,
@@ -174,9 +180,7 @@ function cardState(libraries: Partial<LibrariesState> = {}): CardState {
     failed: false,
     serverMode: "daemon",
     serverModeInForce: "daemon",
-    autoInject: "reflect",
-    autoInjectEveryTurn: false,
-    injectTimeoutMs: field(),
+    contextualAttentionTimeoutMs: field(),
     recallToolBudget: "mid",
     recallToolMaxTokens: field(),
     effective: undefined,
@@ -490,11 +494,9 @@ describe("the settings page, rendered", () => {
       apiUrl: "http://127.0.0.1:8888",
       bankId: "hermes-personal",
       bankIdTemplate: "coding-agent::{gitProject}",
-      autoInject: "pages",
-      autoInjectEveryTurn: true,
       recallToolBudget: "mid",
       recallToolMaxTokens: 0,
-      injectTimeoutMs: 40000,
+      contextualAttentionTimeoutMs: 40000,
       retainSessions: true,
       compactionAware: true,
       autoSeed: false,
@@ -624,7 +626,7 @@ describe("Autorecall tab and preserved manual policy", () => {
   it("places every existing setting once in its intended view", () => {
     const expected = {
       overview: ["enabled", "optInOnly"],
-      recall: ["contextualAttentionEnabled", "contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries", ...AUTORECALL_KEYS, "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "compactionAware", "rehydrateMode"],
+      recall: ["contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries", "contextualAttentionFocusEntries", "contextualAttentionSelectedEntries", "contextualAttentionTimeoutMs", ...AUTORECALL_KEYS, "compactionAware", "rehydrateMode"],
       retain: ["retainSessions", "autoSeed", "codeFactEnabled"],
       tools: ["recallToolBudget", "recallToolMaxTokens", "disabledTools"],
       connection: ["serverMode", "bankId", "bankIdTemplate", "uvDir", "apiPort", "logLevel", "llmChoice"],
@@ -636,11 +638,50 @@ describe("Autorecall tab and preserved manual policy", () => {
       for (const field of fields) expect(notes.filter(name => name === field)).toHaveLength(1);
     }
     const recall = page(cardState(), {}, "recall");
-    const compatibility = recall.seen.find(e => e.props["data-compatibility"] === "true")!;
-    expect(compatibility.type).toBe("details");
-    expect(compatibility.props.open).not.toBe(true);
+    const advanced = recall.seen.find(e => e.props["data-autorecall-advanced"] === "true")!;
+    expect(advanced.type).toBe("details");
+    expect(advanced.props.open).not.toBe(true);
+    expect(recall.html).toContain("attention.required");
+    expect(recall.html).not.toContain("data-compatibility");
     const tools = page({ ...cardState(), writable: false }, {}, "tools");
     expect(tools.seen.filter(e => String(e.props.label ?? "").startsWith("toolsEnabled:")).every(e => e.props.disabled === true)).toBe(true);
+  });
+  it("keeps mandatory Attention, sources and triggers prominent with technical tuning collapsed", () => {
+    const { html, seen } = page(cardState(), {}, "recall");
+    const advanced = seen.find(e => e.props["data-autorecall-advanced"] === "true")!;
+    expect(advanced.type).toBe("details");
+    expect(advanced.props.open).not.toBe(true);
+    expect(html.indexOf("attention.required")).toBeLessThan(html.indexOf('data-autorecall-advanced="true"'));
+    expect(html.indexOf("hindsight-sources-heading")).toBeLessThan(html.indexOf('data-autorecall-advanced="true"'));
+    expect(html.indexOf("hindsight-triggers-heading")).toBeLessThan(html.indexOf('data-autorecall-advanced="true"'));
+    const triggerGroups = seen.filter(e => e.props.role === "radiogroup");
+    expect(triggerGroups).toHaveLength(8);
+    expect(triggerGroups.every(e => !e.ancestors.some(parent => parent.type === "details"))).toBe(true);
+    const technicalFields = seen.filter(e => ["contextualQueryChars", "contextualAttentionTimeoutMs", "contextualMinFinalScore"].includes(String(e.props["data-field"])));
+    expect(technicalFields).toHaveLength(3);
+    expect(technicalFields.every(e => e.ancestors.some(parent => parent.type === "details" && parent.props["data-autorecall-advanced"] === "true"))).toBe(true);
+    for (const section of ["policy.limits", "attention.selection", "attention.connection", "policy.extra"]) {
+      expect(html.indexOf(section)).toBeGreaterThan(html.indexOf('data-autorecall-advanced="true"'));
+    }
+    for (const field of ["contextualWindow", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "contextualAttentionEnabled",
+      "contextualMinRerankerScoreEnabled", "contextualMinRerankerScore"]) {
+      expect(seen.some(e => ["data-field", "data-field-note", "data-switch-row", "data-select-row"].some(key => e.props[key] === field))).toBe(false);
+    }
+    const rendered = page(cardState(), {}, "recall");
+    for (const action of ["stage", "edit", "save", "discard", "checkEndpoint"] as const) expect(rendered.props[action]).not.toHaveBeenCalled();
+  });
+  it("warns on enabled all-off draft triggers without confusing them with the saved effective policy", () => {
+    const state = { ...cardState(), contextualEnabled: true, effective: { ...AUTORECALL_DEFAULTS, contextualEnabled: false } } as CardState;
+    const allOff = page(state, {}, "recall");
+    const warning = allOff.seen.find(e => e.props["data-no-triggers"] === "true")!;
+    expect(warning.type).toBe("p");
+    expect(warning.props.role).toBe("status");
+    expect(warning.ancestors.some(parent => parent.type === "details")).toBe(false);
+    expect(allOff.html).toContain("policy.noTriggers");
+    expect(allOff.html).not.toContain('data-all-off="true"');
+    expect(page({ ...state, contextualTriggerNewUser: "low" }, {}, "recall").html).not.toContain('data-no-triggers="true"');
+    expect(page({ ...state, contextualEnabled: false }, {}, "recall").html).not.toContain('data-no-triggers="true"');
+    for (const action of ["stage", "edit", "save"] as const) expect(allOff.props[action]).not.toHaveBeenCalled();
   });
   it("keeps canonical staging, edits and reset handlers on every moved control", () => {
     const covered = new Set<string>();
@@ -675,8 +716,8 @@ describe("Autorecall tab and preserved manual policy", () => {
       expect(rendered.props.save).not.toHaveBeenCalled();
     }
     expect([...covered].sort()).toEqual([
-      "contextualAttentionEnabled", "contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries",
-      ...AUTORECALL_KEYS, "enabled", "optInOnly", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs",
+      "contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionMaxEntries", "contextualAttentionFocusEntries", "contextualAttentionSelectedEntries", "contextualAttentionTimeoutMs",
+      ...AUTORECALL_KEYS, "enabled", "optInOnly",
       "compactionAware", "rehydrateMode", "retainSessions", "autoSeed", "codeFactEnabled", "recallToolBudget",
       "recallToolMaxTokens", "serverMode", "bankId", "bankIdTemplate", "uvDir", "apiPort", "logLevel", "llmChoice",
     ].sort());
@@ -722,14 +763,14 @@ describe("Autorecall tab and preserved manual policy", () => {
     }
   });
   it("keeps one draft while navigating all five views without saving", () => {
-    const state = { ...cardState(), dirty: true, injectTimeoutMs: { text: "12345", overridden: true, invalid: false } };
+    const state = { ...cardState(), dirty: true, contextualAttentionTimeoutMs: { text: "12345", overridden: true, invalid: false } };
     const rendered = page(state, {}, "recall");
     for (const view of ["retain", "tools", "connection", "overview", "recall"]) {
       const nav = rendered.redraw().seen.find(e => e.props["data-view"] === view)!;
       (nav.props.onClick as () => void)();
     }
-    expect(rendered.redraw().seen.find(e => e.props["data-field"] === "injectTimeoutMs")?.props).toBeDefined();
-    expect(state.injectTimeoutMs.text).toBe("12345");
+    expect(rendered.redraw().seen.find(e => e.props["data-field"] === "contextualAttentionTimeoutMs")?.props).toBeDefined();
+    expect(state.contextualAttentionTimeoutMs.text).toBe("12345");
     expect(rendered.props.save).not.toHaveBeenCalled();
     expect(rendered.props.stage).not.toHaveBeenCalled();
     expect(rendered.props.discard).not.toHaveBeenCalled();
@@ -744,7 +785,7 @@ describe("Autorecall tab and preserved manual policy", () => {
 describe("Session Attention in the existing Recall panel", () => {
   const attentionState = (): CardState => {
     const field = (text: string) => ({ text, invalid: false, overridden: false });
-    return { ...cardState(), contextualEnabled: true, contextualAttentionEnabled: true,
+    return { ...cardState(), contextualEnabled: true,
       contextualAttentionEndpoint: field("http://127.0.0.1:8891/v1"), contextualAttentionModel: field("local"),
       contextualAttentionFocusEntries: field("3"), contextualAttentionSelectedEntries: field("12"),
       contextualAttentionMaxEntries: field("256"), contextualAttentionTimeoutMs: field("10000"),
@@ -768,15 +809,15 @@ describe("Session Attention in the existing Recall panel", () => {
     (button(seen, "attention.removeKey")!.onClick as () => void)(); expect(removeAttentionKey).toHaveBeenCalledOnce();
   });
   it.each([false, true])("keeps inactive settings editable without erasing values when autorecall enabled=%s", contextualEnabled => {
-    const state = attentionState(); state.contextualEnabled = contextualEnabled; state.contextualAttentionEnabled = false;
+    const state = attentionState(); state.contextualEnabled = contextualEnabled;
     const { html, seen } = page(state, {}, "recall");
-    expect(html).toContain(contextualEnabled ? "attention.fallbackStatus" : "attention.autorecallOff");
+    expect(html).toContain(contextualEnabled ? "attention.semanticStatus" : "attention.autorecallOff");
     const timeout = seen.find(item => item.props.id === "hindsight-contextualAttentionTimeoutMs" && "onEdit" in item.props)!;
     expect(timeout.props.disabled).toBe(false); expect(timeout.props.text).toBe("10000");
     const secret = seen.find(item => item.props.id === "hindsight-attention-api-key" && "onEdit" in item.props)!;
     expect(secret.props.disabled).toBe(false);
     const master = seen.find(item => item.props["data-switch-row"] === "contextualAttentionEnabled")!;
-    expect(master).toBeDefined();
+    expect(master).toBeUndefined();
   });
   it("renders actionable cross-field errors and removes them after correction", () => {
     const state = attentionState(); state.attentionErrors = { contextualAttentionFocusEntries: "focusExceedsSelected" };

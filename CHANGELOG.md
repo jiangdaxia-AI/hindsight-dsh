@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Attention-only Autorecall, explicitly enabled.** `contextualEnabled` is the
+  sole automatic-retrieval master and remains off by default; all eight existing
+  event triggers remain off by default. Session Attention is mandatory, not a
+  separate opt-in mode. Main settings show the master, source admission and all
+  event triggers/thresholds, including an enabled-with-no-triggers warning.
+  Collapsible advanced settings hold the query bound, selection/connection and
+  the existing optional native final-score floor. Policy summaries are labelled
+  Draft; Overview separately reports saved effective state, preserving unknowns.
+- **No legacy automatic retrieval or compatibility UI.** Removed AutoInject
+  automatic reflect/page searches, A/B/C channels and cadence without migration.
+  Removed `autoInject`, `autoInjectEveryTurn`, `autoInjectEveryTurns`,
+  `injectQueryMaxChars`, `reflectPatienceMs`, `reflectTimeoutMs`, `autoReflect`,
+  `recallOptions`, `recallOmit`, `injectTimeoutMs`, `contextualAttentionEnabled`
+  and the contextual reranker-floor options. `contextualWindow` and internal
+  `windowSize` are also removed: the observer keeps a fixed 12-entry cap; actual
+  semantic history uses `contextualAttentionMaxEntries` and renewal uses final
+  query participation IDs. Old values do not enable automation. Roster refresh
+  instead has an internal fixed 7000 ms deadline.
+- Manual recall/reflect (including `reflectToolTimeoutMs` and manual recall tags),
+  knowledge-page tools, automatic page roster/preamble refresh, explicit standing
+  `sessionContext`, retain, compaction, banks and connection/routing are preserved.
+  This does not change bank ranking, tune thresholds or deploy anything.
+
+### Fixed
+
+- Attention errors fall back **only** to the latest nonempty source-permitted
+  user question, whole within the final query bounds. Missing or oversized whole
+  user text means no search; assistant/tool history and last-N are not fallbacks.
+- Current READMEs no longer describe removed automatic modes as active. The
+  2026-12-18 verification snapshot is explicitly historical evidence for `c7d80c1`,
+  not current rework tests, performance or deployment evidence.
+
+## Historical released entries
+
+The entries below describe their named releases at the time. Removed settings,
+compatibility behavior and old automatic retrieval modes are historical, not the
+current configuration contract; see Unreleased and the current README.
+
 ## 0.5.0 — 2026-12-15
 
 ### Added

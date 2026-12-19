@@ -675,20 +675,14 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
 
       const messages = [...decision.messages];
 
-      // Memory answers "what does the bank know about this STEP". It runs on every step, not only on
-      // the ones carrying a prompt: the whole point of a bounded wait is that a synthesis which
-      // missed it is delivered later, and a later step is where that happens — this same turn's tool
-      // continuation, if it landed in between, or the next turn. A prompt-only gate left the late
-      // answer with nowhere to go, because on a continuation the block is NOT already in the history
-      // being sent (see core/auto-inject.ts).
+      // Page guidance/explicit standing context only; factual recall uses Session Attention below.
       const prompt = promptOf(decision.messages);
       const injection = await trackAutomatic(sessionId, () => workspace.core.stepContext(
         sessionId,
         prompt || undefined
       ));
-      // What this step will inject, if anything: the step's own context, unless assistant mode
-      // substitutes the completed assistant text this step is now able to claim (#18).
-      let injected = injection.context;
+      // This step's page guidance and any explicitly configured standing context.
+      const injected = injection.context;
       if (signal.aborted) return decision;
       const appendRecall = (block: string): "appended" | "duplicate" => {
         const remembered = injectedBlocks.get(sessionId);
@@ -740,8 +734,7 @@ export function createDshHooks(resolve: (agent: DshAgent) => Workspace | undefin
       // Everything it reads is already in memory: the ledger the watcher filled, and the paths of
       // the session's recent tool calls. Nothing in THIS block may go to the network, because
       // `agent/pre-step` is an awaited waterfall and every millisecond is on the user's critical
-      // path — the memory call above is the one thing on this path that talks to a server, and it is
-      // held to its own budgets for exactly that reason (see core/auto-inject.ts).
+      // path. The page-roster call above has its own unchanged 7000ms deadline.
       // The relevance signal costs a backward scan of the session log, and only `auto` reads it —
       // the default `handle` mode names spans without judging relevance — so a step that cannot use
       // it does not compute it.

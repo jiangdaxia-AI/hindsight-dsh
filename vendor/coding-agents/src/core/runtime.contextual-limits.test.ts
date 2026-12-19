@@ -5,9 +5,9 @@ import type { HindsightClient } from "./hindsight";
 import { buildContextualQuery } from "./contextual-query";
 
 describe("contextual background transport limits", () => {
-  it("uses recall timeout independently of the legacy turn deadline and budgets returned tokens", async () => {
+  it("uses recall timeout for background factual recall and budgets returned tokens", async () => {
     const recallStructured = vi.fn(async () => []);
-    const cfg = resolveConfig({ injectTimeoutMs: 40000, recallTimeoutMs: 120000 });
+    const cfg = resolveConfig({ recallTimeoutMs: 120000 });
     const runtime = new RuntimeCore({ apiUrl: "https://synthetic.invalid", recallStructured } as unknown as HindsightClient, "bank", cfg);
     const policy = runtime.contextualPolicy;
     const query = buildContextualQuery([{ entryId: "u", kind: "user_text", text: "question" }], { maxCodePoints: 100 });

@@ -18,10 +18,6 @@ export const NAMESPACE = "hindsight";
 export const SERVER_MODES = ["daemon", "self-hosted", "cloud"] as const;
 export type ServerMode = (typeof SERVER_MODES)[number];
 
-/** What the first prompt of a session receives. */
-export const AUTO_INJECT_MODES = ["reflect", "pages", "none"] as const;
-export type AutoInjectMode = (typeof AUTO_INJECT_MODES)[number];
-
 /** How detail removed by a context compaction is offered back. */
 export const REHYDRATE_MODES = ["off", "handle", "auto"] as const;
 export type RehydrateMode = (typeof REHYDRATE_MODES)[number];
@@ -100,23 +96,6 @@ export interface DshSettings extends AutorecallSettings, AttentionSettings {
   setupRequest: string;
   /** The host's answer to {@link DshSettings.setupRequest}: one JSON `SetupStatus`, or "". */
   setupStatus: string;
-  autoInject: AutoInjectMode;
-  /**
-   * Repeat the configured retrieval source (`autoInject: "recall"`/`"pages"`) on EVERY user turn.
-   *
-   * This is the runtime knob of the same name: retrieval only, no LLM, nothing cached. Presented
-   * because it is the setting that decides whether a conversation is remembered mid-flight or only
-   * on its first prompt; a page that cannot see it would silently save over it.
-   */
-  autoInjectEveryTurn: boolean;
-  /**
-   * How long one step may wait for retrieval, in milliseconds.
-   *
-   * The same budget the runtime holds pages+recall to. A populated bank can take tens of seconds to
-   * answer, so this is the knob that decides whether a slow bank returns memory or an empty block —
-   * and, like the two above, a page that does not carry it would replace the file's value.
-   */
-  injectTimeoutMs: number;
   /** Explicit `hindsight_recall_facts` depth — the runtime's `recallToolBudget`. */
   recallToolBudget: RecallBudget;
   /** Explicit cap in tokens — the runtime's `recallToolMaxTokens`. `0` = send none. */
@@ -157,14 +136,8 @@ export const DEFAULT_SETTINGS: DshSettings = {
   bankIdTemplate: "coding-agent::{gitProject}",
   setupRequest: "",
   setupStatus: "",
-  autoInject: "reflect",
-  autoInjectEveryTurn: false,
-  injectTimeoutMs: 7000,
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
-  // The channel defaults ARE 0.3.1: the synchronous recall low with the automatic 2000-token cap,
-  // and both background transports off (they were opt-in booleans). A document that never carries
-  // these keys projects none of them; these values describe what "inherit" means in the page.
   retainSessions: true,
   compactionAware: true,
   rehydrateMode: "handle",
@@ -178,8 +151,6 @@ export const DEFAULT_SETTINGS: DshSettings = {
 export const FIELD_LIMITS = {
   /** A listening port: an integer in the TCP range. */
   apiPort: { min: 1, max: 65_535, integer: true },
-  /** The schema's own floor (`settings.ts`): below it every retrieval would time out. */
-  injectTimeoutMs: { min: 500, max: Number.MAX_SAFE_INTEGER, integer: false },
 } as const;
 
 /** Fields the page reads and writes as free text. */
@@ -192,24 +163,20 @@ export const NUMBER_FIELDS = [
   "contextualAttentionTimeoutMs",
   ...AUTORECALL_NUMBERS,
   "apiPort",
-  "injectTimeoutMs",
   "recallToolMaxTokens",
 ] as const;
 /** Fields written through a select control, with the members they offer. */
 export const SELECT_FIELDS = {
   ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, AUTORECALL_DEPTHS])) as Record<keyof typeof AUTORECALL_TRIGGERS, typeof AUTORECALL_DEPTHS>,
   serverMode: SERVER_MODES,
-  autoInject: AUTO_INJECT_MODES,
   rehydrateMode: REHYDRATE_MODES,
   logLevel: LOG_LEVELS,
   recallToolBudget: RECALL_BUDGETS,
 } as const;
 /** Fields written through a switch. */
 export const SWITCH_FIELDS = [
-  "contextualAttentionEnabled",
   ...AUTORECALL_SWITCHES,
   "enabled",
-  "autoInjectEveryTurn",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",
@@ -278,9 +245,6 @@ export const RUNTIME_KEYS = [
   "apiPort",
   "bankId",
   "bankIdTemplate",
-  "autoInject",
-  "autoInjectEveryTurn",
-  "injectTimeoutMs",
   "recallToolBudget",
   "recallToolMaxTokens",
   "retainSessions",

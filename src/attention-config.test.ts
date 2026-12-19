@@ -8,15 +8,16 @@ import { parseEffectiveConfig } from "./config-contract";
 import { readSettings } from "./host";
 
 const schema = Config as unknown as (value: unknown) => unknown;
-describe("opt-in bounded Session Attention configuration", () => {
-  it("defaults disabled and never claims untouched or legacy adopted fields", () => {
-    expect(resolveConfig({})).toMatchObject(ATTENTION_DEFAULTS);
+describe("required bounded Session Attention configuration", () => {
+  it("keeps Autorecall disabled and never claims untouched or legacy adopted fields", () => {
+    expect(resolveConfig({})).toMatchObject({ ...ATTENTION_DEFAULTS, contextualEnabled: false });
+    expect(ATTENTION_KEYS).not.toContain("contextualAttentionEnabled");
     expect(toRuntimeConfig(DEFAULT_SETTINGS)).toEqual({});
     expect(toRuntimeConfig({ adopted: true })).not.toHaveProperty("contextualAttentionEnabled");
     expect(toRuntimeConfig({ ...DEFAULT_SETTINGS, adopted: true })).not.toHaveProperty("contextualAttentionEnabled");
   });
   it("roundtrips explicit ownership and secret-free effective settings", () => {
-    const values = { ...ATTENTION_DEFAULTS, contextualAttentionEnabled: true, contextualAttentionApiKey: "synthetic-secret", contextualAttentionMaxEntries: 128 };
+    const values = { ...ATTENTION_DEFAULTS, contextualAttentionApiKey: "synthetic-secret", contextualAttentionMaxEntries: 128 };
     const settings = readSettings(schema({ ...values, ownedFields: JSON.stringify(ATTENTION_KEYS) }));
     const raw = toRuntimeConfig(settings);
     expect(raw).toMatchObject(values);
@@ -24,7 +25,7 @@ describe("opt-in bounded Session Attention configuration", () => {
     expect(resolved).toMatchObject(values);
     const effective = effectiveConfigOf(resolved, "page");
     const parsed = parseEffectiveConfig({ ok: true, ...effective });
-    expect(parsed).toMatchObject({ contextualAttentionEnabled: true, contextualAttentionMaxEntries: 128 });
+    expect(parsed).toMatchObject({ contextualAttentionMaxEntries: 128 });
     expect(JSON.stringify(effective)).not.toContain("synthetic-secret");
     expect(effective).not.toHaveProperty("contextualAttentionApiKey");
     expect(effective.contextualAttentionApiKeyConfigured).toBe(true);
@@ -34,8 +35,8 @@ describe("opt-in bounded Session Attention configuration", () => {
     expect([...parseOwnedFields(serializeOwnedFields(ATTENTION_KEYS))].sort()).toEqual([...ATTENTION_KEYS].sort());
   });
   it("projects only explicitly named keys, including false and cleared secrets", () => {
-    expect(toRuntimeConfig({ contextualAttentionEnabled: false, contextualAttentionApiKey: "", contextualAttentionModel: "other",
-      ownedFields: '["contextualAttentionEnabled","contextualAttentionApiKey"]' })).toEqual({ contextualAttentionEnabled: false, contextualAttentionApiKey: "" });
+    expect(toRuntimeConfig({ contextualAttentionApiKey: "", contextualAttentionModel: "other",
+      ownedFields: '["contextualAttentionApiKey"]' })).toEqual({ contextualAttentionApiKey: "" });
   });
   for (const [key, bounds] of Object.entries(ATTENTION_LIMITS)) {
     it.each([bounds.min - 1, bounds.max + 1, NaN, Infinity, 1.5])(`rejects invalid ${key}=%s at runtime and settings projection`, value => {
@@ -73,7 +74,7 @@ describe("opt-in bounded Session Attention configuration", () => {
     expect(resolveConfig({...raw,contextualAttentionFocusEntries:1,contextualAttentionSelectedEntries:2})).toMatchObject({contextualAttentionMaxEntries:2,contextualAttentionSelectedEntries:2});
   });
   it("rejects malformed types, unbounded strings and header injection without leaking values", () => {
-    expect(() => attentionSettingsOf({ contextualAttentionEnabled: "yes" })).toThrow("contextualAttentionEnabled");
+    expect(attentionSettingsOf({ contextualAttentionEnabled: false } as never)).not.toHaveProperty("contextualAttentionEnabled");
     expect(() => attentionSettingsOf({ contextualAttentionModel: "" })).toThrow("contextualAttentionModel");
     expect(() => attentionSettingsOf({ contextualAttentionModel: "x".repeat(257) })).toThrow("contextualAttentionModel");
     expect(() => attentionSettingsOf({ contextualAttentionApiKey: "secret\r\nAuthorization: other" })).toThrow("contextualAttentionApiKey");

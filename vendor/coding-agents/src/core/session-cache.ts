@@ -10,15 +10,6 @@ import type { UsageCursorStore } from "./usage";
  * bank state. */
 export interface SessionCache {
   turns?: number;
-  injectionUserTurns?: number;
-  reflectAnswer?: string; // present (even "") = reflect already resolved this session
-  /** How many times auto-inject has been ATTEMPTED this session — every source, not just reflect.
-   *  A failure leaves `reflectAnswer` unset so a later turn can retry; this bounds that retry (see
-   *  `SYNTHESIS_FAILED_ATTEMPTS`/`RETRIEVAL_EMPTY_ATTEMPTS` in core/auto-inject.ts). Named for
-   *  reflect like `reflectAnswer` above, whose name also predates the other two sources. */
-  reflectAttempts?: number;
-  /** SessionStart saw a new/empty bank; consume this on prompt one, then allow reflect. */
-  deferInitialReflect?: boolean;
   pages?: { atTurn: number; list: PageRef[] };
 }
 
@@ -43,7 +34,7 @@ export function readSessionCache(cacheFile: string): SessionCache {
  * measured this class on the per-agent plugin; its Python state writes already had os.replace()).
  */
 function writeFileAtomic(path: string, body: string): void {
-  // The session cache carries `reflectAnswer` — the whole injected memory body — in a predictable
+  // The session cache carries session-local page metadata in a predictable
   // shared-temp path, so it gets this project's posture for that content class: a private
   // directory and a 0600 file, chmod'ed on every write so an atomic replace cannot downgrade a
   // file an operator already hardened (the spawn-credential file does the same in host.ts).

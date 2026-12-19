@@ -1,6 +1,5 @@
-/** Flat opt-in settings for bounded, session-local embedding attention. No network activity. */
+/** Settings for bounded, session-local embedding attention. No network activity. */
 export interface AttentionSettings {
-  contextualAttentionEnabled: boolean;
   contextualAttentionEndpoint: string;
   contextualAttentionModel: string;
   contextualAttentionApiKey: string;
@@ -10,7 +9,6 @@ export interface AttentionSettings {
   contextualAttentionSelectedEntries: number;
 }
 export const ATTENTION_DEFAULTS: AttentionSettings = {
-  contextualAttentionEnabled: false,
   contextualAttentionEndpoint: "http://127.0.0.1:8891/v1",
   contextualAttentionModel: "qwen3-embedding-0.6b-q8",
   contextualAttentionApiKey: "",
@@ -31,7 +29,6 @@ export const ATTENTION_KEYS = Object.keys(ATTENTION_DEFAULTS) as (keyof Attentio
 export function attentionValidationErrors(raw: Partial<Record<keyof AttentionSettings, unknown>>, validateRelations = true): Partial<Record<keyof AttentionSettings, string>> {
   const errors: Partial<Record<keyof AttentionSettings, string>> = {};
   const merged = { ...ATTENTION_DEFAULTS, ...Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== undefined)) };
-  if (typeof merged.contextualAttentionEnabled !== "boolean") errors.contextualAttentionEnabled = "invalid";
   for (const key of Object.keys(ATTENTION_LIMITS) as (keyof typeof ATTENTION_LIMITS)[]) {
     const value = merged[key], { min, max } = ATTENTION_LIMITS[key];
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) errors[key] = "invalid";

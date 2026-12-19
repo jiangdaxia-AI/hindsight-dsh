@@ -39,10 +39,8 @@ import { buildRetainStamp } from "./retain-stamp";
 import { detectLegacyClaudePlugin, legacyClaudePluginWarning } from "./legacy";
 import { HindsightClient } from "./hindsight";
 import {
-  sessionCacheFile,
   sessionRootDir,
   stashPendingContext,
-  writeSessionCache,
 } from "./session-cache";
 
 /** Minimal client shape `buildSessionStartContext` needs. */
@@ -52,9 +50,6 @@ interface SeedContextClient {
   // (gitLogIsCurrent). The minimal test clients omit it and keep the exact-HEAD check.
   documentTags?(documentId: string): Promise<string[] | undefined>;
   listPages(): Promise<unknown>;
-  // Optional: whether the bank holds any document at all. Without it the first-prompt reflect is
-  // never deferred — only a confirmed-empty bank is.
-  hasDocuments?(): Promise<boolean>;
   knowledgePagesSupported?: boolean;
   // Optional: used to write the survey-baseline marker (Option A). HindsightClient has it; the
   // minimal test clients omit it, and the baseline write guards on its presence.
@@ -131,8 +126,6 @@ async function gitSyncNote(args: {
 export interface SessionStartOutput {
   systemMessage?: string;
   additionalContext?: string;
-  /** Internal lifecycle signal: defer one auto-reflect while a new bank gains useful content. */
-  deferInitialReflect?: boolean;
 }
 
 /** Host-specific adapter for the shared SessionStart core. Claude and Codex use the
@@ -182,7 +175,6 @@ export async function buildSessionStartContext(args: {
   const t0 = Date.now();
   let cold: boolean | undefined; // undefined = not checked (autoSeed off / non-git / unreachable)
   let gitDocIds: Set<string> | undefined; // the cold-check's doc set, reused by the banner's git note
-  let bankEmpty = false; // true only when the server confirmed the bank holds no documents
   const harness = args.harness ?? "claude-code";
   const hasGit = args.hasGit ?? hasGitHistory;
   const startSeed = args.startSeed ?? startBackgroundSeed;
@@ -254,16 +246,6 @@ export async function buildSessionStartContext(args: {
         }
         cold = docIds !== undefined ? docIds.size === 0 && !baselines?.size : undefined;
         gitDocIds = docIds;
-        // Only a CONFIRMED-empty bank defers the first-prompt reflect. A cold repo can sit in a
-        // bank that already holds memories (a shared bank, imported conversations), and a failed
-        // or missing probe proves nothing (#5209). Probed before the seed and the survey baseline
-        // below write their first documents.
-        if (cold === true && client.hasDocuments) {
-          bankEmpty = await client.hasDocuments().then(
-            (has) => !has,
-            () => false
-          );
-        }
         if (docIds !== undefined) {
           // ALWAYS fire the background deepen engine when the server is reachable — it is
           // idempotent (per-bank lock, dedup by document id) and each run does only the missing
@@ -350,14 +332,10 @@ export async function buildSessionStartContext(args: {
     /* fail-open preamble */
   }
   const additionalContext = buildKnowledgePreamble(pages, {
-    reflectOnNewGoals: cfg.autoInject !== "reflect",
+    reflectOnNewGoals: true,
     extra: cfg.toolGuideExtra,
     harness,
   });
-  // An empty page roster is NOT an empty bank: a bank with memories and no pages still answers a
-  // reflect (#5209), so only the confirmed-empty probe above defers it.
-  const deferInitialReflect = bankEmpty;
-
   // The banner shows on EVERY session — Hindsight's presence is part of the product, not a
   // one-time setup note. Wording tracks the bank state: cold = "learning", else "remembering";
   // warm banners also condense the syncStatus contract into a git-sync phrase.
@@ -386,7 +364,7 @@ export async function buildSessionStartContext(args: {
   // ALWAYS record the session start (warm sessions used to log nothing — undebuggable).
   diag(harness, "session_start", { bank: bankId, cold, pages: pages.length, ms: Date.now() - t0 });
 
-  return { systemMessage, additionalContext, deferInitialReflect };
+  return { systemMessage, additionalContext };
 }
 
 /** Run one SessionStart hook invocation: stdin event in, (maybe) an additionalContext object on stdout. */
@@ -453,9 +431,6 @@ export async function runSessionStartHook(
     // user-facing message as the legacy-plugin warning — the banner is the only visible channel.
     if (mcpHint)
       out.systemMessage = out.systemMessage ? `${out.systemMessage}\n${mcpHint}` : mcpHint;
-    if (out.deferInitialReflect && sessionId) {
-      writeSessionCache(sessionCacheFile(harness, sessionId), { deferInitialReflect: true });
-    }
     if (spec.deferContextToToolHook && out.additionalContext && sessionId) {
       stashPendingContext(harness, sessionId, out.additionalContext);
       out.additionalContext = undefined;

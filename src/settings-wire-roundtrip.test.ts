@@ -41,12 +41,10 @@ describe("settings schema browser wire contract", () => {
   it("rehydrates the whole namespace without executable transform callbacks", () => {
     const browserSchema = wireSchema(Config);
     expect(() => browserSchema({})).not.toThrow();
-    for (const contextualMinRerankerScore of [0, 0.001, 0.3, 1 / 3, 1]) {
-      expect(() => browserSchema({ contextualMinRerankerScore })).not.toThrow();
-    }
-    for (const contextualMinRerankerScore of [-0.01, 1.01, Infinity, -Infinity]) {
-      expect(() => browserSchema({ contextualMinRerankerScore })).toThrow();
-    }
+    const fields = Object.keys(browserSchema.dict ?? {});
+    expect(fields).not.toContain("contextualAttentionEnabled");
+    expect(fields).not.toContain("contextualMinRerankerScore");
+    expect(fields).not.toContain("injectTimeoutMs");
     for (const contextualMinFinalScore of [0, 0.001, 0.3, 1 / 3, 1, 1.0999, 1000000]) {
       expect(() => browserSchema({ contextualMinFinalScore })).not.toThrow();
     }

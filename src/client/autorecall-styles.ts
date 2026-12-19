@@ -45,15 +45,14 @@ export const AUTORECALL_CSS = `
 [data-hindsight-autorecall] .hd-layout { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:20px }
 [data-hindsight-autorecall] .hd-policy { background:var(--hd-frame) }
 [data-hindsight-autorecall] .hd-preview { background:var(--hd-surface) }
-[data-hindsight-autorecall] :is(.hd-pane-bar,.hd-preview-bar,.hd-inspect-head,.hd-query-meter) { display:flex; align-items:center; justify-content:space-between; gap:6px 12px; flex-wrap:wrap }
-[data-hindsight-autorecall] :is(.hd-pane-bar,.hd-preview-bar) { border-bottom:1px solid var(--hd-line); padding-bottom:8px; margin-bottom:12px; font-size:12px; font-weight:500; color:var(--hd-muted) }
+[data-hindsight-autorecall] .hd-pane-bar { display:flex; align-items:center; justify-content:space-between; gap:6px 12px; flex-wrap:wrap }
+[data-hindsight-autorecall] .hd-pane-bar { border-bottom:1px solid var(--hd-line); padding-bottom:8px; margin-bottom:12px; font-size:12px; font-weight:500; color:var(--hd-muted) }
 [data-hindsight-autorecall] :is(h3,h4,h5,p,pre) { margin:0 }
 [data-hindsight-autorecall] h3 { font-size:16px; font-weight:500; line-height:1.5; color:var(--hd-strong) }
 [data-hindsight-autorecall] h4 { font-size:14px; font-weight:500; line-height:1.5; color:var(--hd-strong) }
 [data-hindsight-autorecall] h5 { font-size:12px; font-weight:500; color:var(--hd-muted); margin:12px 0 0 }
 [data-hindsight-autorecall] .hd-note { font-size:12.5px; line-height:1.5; color:var(--hd-muted); margin:4px 0 0 }
 [data-hindsight-autorecall] .hd-intro { margin-bottom:12px }
-[data-hindsight-autorecall] .hd-jump { min-height:44px; margin-block:-6px; border:0; background:none; color:var(--hd-on-selected); font-family:inherit; font-size:12px; font-weight:550; line-height:1.4; cursor:pointer; padding:0 6px; text-decoration:underline; text-underline-offset:2px }
 [data-hindsight-autorecall] .hd-master { padding-inline:12px; background:var(--hd-surface); border:1px solid var(--hd-line); border-radius:var(--dsw-radius-md) }
 [data-hindsight-autorecall] .hd-master [data-switch-row] > div:first-child > div:first-child { font-size:14px !important; font-weight:500 !important }
 [data-hindsight-autorecall] .hd-group { margin:16px 0 0 }
@@ -82,40 +81,6 @@ export const AUTORECALL_CSS = `
 [data-hindsight-autorecall] .hd-segment input:disabled + span { opacity:.62; cursor:default }
 [data-hindsight-autorecall] :is(.hd-warning,.hd-policy-summary) { margin-top:12px; padding:8px 12px; border-radius:var(--hd-radius); background:var(--hd-surface); font-size:13px }
 [data-hindsight-autorecall] .hd-warning { border-left:2px solid var(--hd-warning); color:var(--hd-warning); background:var(--hd-warning-bg) }
-[data-hindsight-autorecall] .hd-demo-badge { border:1px solid var(--hd-border); border-radius:var(--dsw-radius-xs,var(--dsw-radius-sm)); padding:2px 8px; background:var(--hd-selected); color:var(--hd-on-selected); font-weight:650 }
-[data-hindsight-autorecall] .hd-demo-buttons { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0 6px }
-[data-hindsight-autorecall] .hd-demo-button { min-height:44px; border-radius:var(--dsw-radius-sm); background:var(--hd-field); color:var(--hd-text); border:1px solid var(--hd-border) }
-[data-hindsight-autorecall] .hd-demo-button:disabled { opacity:.55 }
-[data-hindsight-autorecall] .hd-demo-button:hover:not(:disabled) { background:var(--hd-hover) }
-[data-hindsight-autorecall] .hd-demo-button.hd-primary { background:var(--hd-primary); color:var(--hd-on-primary); border-color:var(--hd-primary) }
-[data-hindsight-autorecall] .hd-demo-button.hd-primary:hover:not(:disabled) { background:var(--hd-selected); color:var(--hd-on-selected); border-color:var(--hd-accent) }
-[data-hindsight-autorecall] .hd-actions { display:flex; justify-content:flex-end; margin-top:12px; padding-top:12px; border-top:1px solid var(--hd-line) }
-[data-hindsight-autorecall] #hindsight-demo-heading, [data-hindsight-autorecall] #hindsight-autorecall-heading { scroll-margin-block:12px }
-[data-hindsight-autorecall] .hd-demo-status { min-height:1.5em; color:var(--hd-on-selected); font-size:12px }
-[data-hindsight-autorecall] .hd-inspect { margin:12px 0 0; padding:10px 12px; background:var(--hd-bg); border:1px solid var(--hd-line); border-radius:var(--dsw-radius-md) }
-[data-hindsight-autorecall] .hd-inspect h4 { font-size:14px }
-[data-hindsight-autorecall] .hd-count { font:550 12px/1.4 var(--hd-mono); color:var(--hd-on-selected) }
-[data-hindsight-autorecall] .hd-list-box { position:relative; margin:8px 0 0 }
-[data-hindsight-autorecall] .hd-records { display:grid; gap:4px; padding:0; margin:0; list-style:none }
-[data-hindsight-autorecall] .hd-record { min-width:0; background:var(--hd-field); border:1px solid var(--hd-line); border-radius:var(--hd-radius); padding:4px 6px; font-size:12px }
-[data-hindsight-autorecall] .hd-record-meta { display:flex; align-items:center; gap:2px 6px; flex-wrap:wrap; margin-bottom:1px }
-[data-hindsight-autorecall] :is(.hd-code,.hd-wire) { font:12px/1.5 var(--hd-mono) }
-[data-hindsight-autorecall] .hd-source { font-weight:650; border-radius:var(--dsw-radius-xs,var(--dsw-radius-sm)); padding:1px 5px; color:var(--hd-on-selected); background:var(--hd-selected) }
-[data-hindsight-autorecall] .hd-source[data-demo-source="assistant_text"] { color:var(--hd-success) }
-[data-hindsight-autorecall] .hd-source[data-demo-source="tool_title"] { color:var(--hd-warning) }
-[data-hindsight-autorecall] .hd-member { margin-inline-start:auto; color:var(--hd-muted) }
-[data-hindsight-autorecall] .hd-member[data-demo-member="full"] { color:var(--hd-success) }
-[data-hindsight-autorecall] .hd-member[data-demo-member="partial"] { color:var(--hd-warning) }
-[data-hindsight-autorecall] .hd-record-text { display:block; white-space:pre-wrap; overflow-wrap:anywhere }
-[data-hindsight-autorecall] .hd-empty { padding:12px 8px; border:1px dashed var(--hd-border); border-radius:var(--hd-radius); color:var(--hd-muted); font-size:13px }
-[data-hindsight-autorecall] .hd-record-in { animation:hindsight-v2-in 200ms var(--hd-ease) both }
-[data-hindsight-autorecall] .hd-exit { position:absolute; inset:0 0 auto; pointer-events:none; z-index:1 }
-[data-hindsight-autorecall] .hd-record-out { animation:hindsight-v2-out 130ms ease-out both }
-[data-hindsight-autorecall] .hd-query-meter { margin:10px 0 4px; font-size:12px; color:var(--hd-muted) }
-[data-hindsight-autorecall] .hd-track { height:4px; border-radius:var(--dsw-radius-sm); background:var(--hd-track); overflow:hidden }
-[data-hindsight-autorecall] .hd-track > div { height:100%; background:var(--hd-accent); transition:width 150ms ease-out }
-[data-hindsight-autorecall] .hd-last-label { margin-top:8px }
-[data-hindsight-autorecall] .hd-wire { padding:6px 8px; margin-top:4px; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--hd-surface); border-radius:var(--hd-radius); border:1px solid var(--hd-line) }
 /* Live data is an observer readout, not a facts search or configuration input. */
 [data-hindsight-autorecall] :is(.hd-live,.hd-live-panel) { min-width:0; padding:clamp(12px,1.7vw,20px); border:1px solid var(--hd-line); border-radius:var(--dsw-radius-lg); background:var(--hd-surface) }
 [data-hindsight-autorecall] :is(.hd-live-head,.hd-live-meta,.hd-live-actions,.hd-live-metrics,.hd-live-entry-head) { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; min-width:0 }
@@ -162,12 +127,5 @@ export const AUTORECALL_CSS = `
 @container hindsight-v2 (min-width:960px) {
   [data-hindsight-autorecall] .hd-layout { grid-template-columns:minmax(0,1fr) clamp(380px,34cqi,440px) }
   [data-hindsight-autorecall] .hd-preview { position:sticky; top:0; max-height:calc(100vh - 180px); max-height:calc(100dvh - 180px); overflow:auto; scrollbar-width:thin }
-  [data-hindsight-autorecall] .hd-jump { display:none }
 }
-@media (prefers-reduced-motion:reduce) {
-  [data-hindsight-autorecall] :is(.hd-record-in,.hd-record-out) { animation:none }
-  [data-hindsight-autorecall] .hd-track > div { transition:none }
-}
-@keyframes hindsight-v2-in { from { opacity:0;transform:translateY(6px) } to { opacity:1;transform:none } }
-@keyframes hindsight-v2-out { from { opacity:1 } to { opacity:0;transform:translateY(-4px) } }
 `;

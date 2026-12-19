@@ -19,7 +19,6 @@
  */
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { CONFIG_PATH, type Config } from "../vendor/coding-agents/src/core/config";
-import { DEFAULT_RECALL_OPTIONS } from "../vendor/coding-agents/src/core/hindsight";
 import { autorecallOf, type AutorecallSettings } from "./autorecall-fields";
 import { diagFilePath } from "../vendor/coding-agents/src/core/diag";
 import { logFilePath, logsDir } from "../vendor/coding-agents/src/core/log";
@@ -48,11 +47,6 @@ export const CONVERSATION_PREFIX = "conversation:";
 const DEFAULT_DOCUMENT_LIMIT = 20;
 /** Ceiling on `--limit`: a report nobody can read is not a report, and the server caps nothing. */
 const MAX_DOCUMENT_LIMIT = 500;
-/** The fact classes the recall API accepts in `types` — the same enum the tools offer. */
-const CANONICAL_FACT_TYPES = new Set(["observation", "world", "experience"]);
-/** The recall API's budgets. Anything else in a stored override is unreadable, not "mid". */
-const RECALL_BUDGETS = new Set(["low", "mid", "high"]);
-
 const HELP_TEXT = `hindsight — this project's memory
 
   /hindsight                          what this repository has recorded, and whether memory is working
@@ -519,16 +513,8 @@ export interface Overview {
   logsDir: string;
 }
 
-/** The resolved automatic-retrieval policy, typed to an allowlist. `"unknown"` means the shared
- *  config carries something this build cannot read — reported as such, never coerced to a default. */
-export interface StatusPolicy {
-  autoInject: Config["autoInject"];
-  everyTurn: boolean;
-  /** `null` = every fact type (the API's `types: null`), an array = exactly those classes. */
-  types: string[] | null | "unknown";
-  budget: "low" | "mid" | "high" | "unknown";
-  maxTokens: number | null | "unknown";
-}
+/** The sole automatic retrieval policy: Session Attention under the Autorecall master. */
+export interface StatusPolicy { contextualEnabled: boolean; attention: "required"; }
 
 /** `status`: what this directory's memory is configured to do, and what the current bank reports.
  *
@@ -729,8 +715,6 @@ export async function collectStatus(deps: InspectDeps): Promise<MemoryStatusRepo
     endpoint: deps.cfg.apiUrl,
     serverMode: deps.cfg.serverMode,
     policy,
-    // Resolved beside the legacy body, never derived from it: an all-off channel set and a
-    // pre-channel profile can print the same body while behaving differently.
     autorecall: autorecallOf(deps.cfg),
     bank: null,
   } as const;
@@ -746,54 +730,7 @@ export async function collectStatus(deps: InspectDeps): Promise<MemoryStatusRepo
 
 /** Read the automatic recall policy out of the resolved config, without inventing values. */
 export function statusPolicyOf(cfg: Config): StatusPolicy {
-  const raw = cfg.recallOptions ?? {};
-  const fallback = DEFAULT_RECALL_OPTIONS;
-  const typesRaw = raw.types === undefined ? fallback.types : raw.types;
-  let types: StatusPolicy["types"];
-  if (typesRaw === null) types = null;
-  else if (
-    Array.isArray(typesRaw) &&
-    typesRaw.length > 0 &&
-    typesRaw.every((value) => typeof value === "string" && CANONICAL_FACT_TYPES.has(value))
-  ) {
-    types = [...(typesRaw as string[])];
-  } else types = "unknown";
-
-  const budgetRaw = raw.budget === undefined ? fallback.budget : raw.budget;
-  const budget =
-    typeof budgetRaw === "string" && RECALL_BUDGETS.has(budgetRaw)
-      ? (budgetRaw as StatusPolicy["budget"])
-      : "unknown";
-
-  const capRaw = raw.max_tokens === undefined ? fallback.max_tokens : raw.max_tokens;
-  // A cap of 0 is a CHOICE this plugin documents ("send no `max_tokens`, the server decides"), so it
-  // prints as `none`; only a value that cannot be a cap is `unknown`. The same rule the settings
-  // page's projection uses, so the two front doors cannot disagree about a deliberate 0.
-  //
-  // An ABSENT key is `none` only when the resolved config says the omission was chosen
-  // (`recallOmit` — the page's "no cap" is written as an absent key, and a channel cap of 0 arms
-  // the same list). Falling back to the runtime default there would print a 2000-token cap the
-  // automatic recall deliberately does not send, which is this report's own failure mode.
-  const maxTokens =
-    raw.max_tokens === undefined && cfg.recallOmit?.includes("max_tokens") === true
-      ? null
-      : typeof capRaw === "number" && Number.isInteger(capRaw) && capRaw > 0
-        ? capRaw
-        : capRaw === null || capRaw === 0
-          ? null
-          : "unknown";
-
-  return {
-    autoInject: cfg.autoInject,
-    // The runtime re-asks a RETRIEVAL source only; `reflect` and `none` keep their once-per-session
-    // slot whatever the saved flag says (see the gate in auto-inject.ts, and the page marks the row
-    // not applicable for them). Copying the raw flag claimed a per-message retrieval that cannot run.
-    everyTurn:
-      cfg.autoInjectEveryTurn === true && (cfg.autoInject === "pages"),
-    types,
-    budget,
-    maxTokens,
-  };
+  return { contextualEnabled: cfg.contextualEnabled, attention: "required" };
 }
 
 export function formatStatus(report: MemoryStatusReport): string {
@@ -806,21 +743,11 @@ export function formatStatus(report: MemoryStatusReport): string {
         : report.state === "disabled"
           ? "disabled (memory is off for this directory)"
           : "no-bank (not opted in here)";
-  const policy = report.policy;
-  const types =
-    policy.types === "unknown"
-      ? "types unknown"
-      : policy.types === null
-        ? "types all"
-        : `types ${policy.types.join("+")}`;
-  const cap = policy.maxTokens === "unknown" ? "cap unknown" : policy.maxTokens === null ? "cap none" : `cap ${policy.maxTokens} tokens`;
-  const policyNote = "";
-  const channelsLine = `  autorecall ${report.autorecall.contextualEnabled ? "enabled" : "off"}`;
+  const channelsLine = `  autorecall ${report.autorecall.contextualEnabled ? "enabled" : "off"} · Session Attention required`;
   const lines = [
     `hindsight status · ${report.directory}`,
     `  repo      ${target}`,
     `  memory    ${state}`,
-    `  policy    ${policy.autoInject}${policy.everyTurn ? " · every message" : " · first prompt"} · ${types} · budget ${policy.budget} · ${cap}${policyNote}`,
     channelsLine,
   ];
   if (report.bank) {

@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { SessionAttention } from "./session-attention";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextualJournal } from "./contextual-journal";
 import { ContextualRecall, CONTEXTUAL_TRIGGERS, type ContextualConfig, type ContextualTrigger, type ContextualTransport } from "./contextual-recall";
-const base: ContextualConfig = { enabled: true, allowed: ["user_text", "assistant_text", "tool_title"], windowSize: 12, bounds: { maxCodePoints: 2000 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 64, renewalPercent: 100, newEntries: 3, triggers: Object.fromEntries(CONTEXTUAL_TRIGGERS.map(k => [k, "off"])) as ContextualConfig["triggers"] };
+const base: ContextualConfig = { attention: { endpoint: "http://unused.invalid/v1", model: "mocked", timeoutMs: 1000, maxEntries: 64, focusEntries: 1, selectedEntries: 3 }, enabled: true, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 2000 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 64, renewalPercent: 100, newEntries: 3, triggers: Object.fromEntries(CONTEXTUAL_TRIGGERS.map(k => [k, "off"])) as ContextualConfig["triggers"] };
 const entry = (id: string, kind: "user_text" | "assistant_text" | "tool_title" = "user_text") => ({ entryId: id, text: id, kind });
+let selectedEntries = 64;
+beforeEach(() => { selectedEntries = 64; vi.spyOn(SessionAttention.prototype, "select").mockImplementation(async entries => entries.slice(-selectedEntries)); });
+afterEach(() => vi.restoreAllMocks());
 async function fixture(patch: Partial<ContextualConfig> = {}, run: ContextualTransport = async () => []) {
   const records: unknown[] = [];
   const store = { async load() { return records; }, async append(i: number, r: unknown) { records[i] = structuredClone(r); }, async close() {} };
@@ -50,7 +54,8 @@ describe("independent contextual admission and triggers", () => {
     await f.engine.add(entry("d")); await f.engine.settle(); expect(f.transport.mock.calls[0][0].query.I).toEqual(["a", "b", "c", "d"]);
   });
   it("renewal uses bounded previous participants and configurable X; does not bootstrap", async () => {
-    const f = await fixture({ triggers: on("windowRenewal"), renewalPercent: 50, windowSize: 2 });
+    selectedEntries = 2;
+    const f = await fixture({ triggers: on("windowRenewal"), renewalPercent: 50, });
     await f.engine.add(entry("a")); await f.engine.settle(); expect(f.transport).not.toHaveBeenCalled();
     f.engine.configure({ ...f.config, triggers: { ...on("windowRenewal"), newUser: "low" } });
     await f.engine.add(entry("b")); await f.engine.settle(); expect(f.j.state.P).toEqual(["a", "b"]);

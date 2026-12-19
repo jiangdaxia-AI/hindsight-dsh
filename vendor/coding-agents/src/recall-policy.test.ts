@@ -1,18 +1,4 @@
-/**
- * Explicit recall depth and result size — independent of the automatic path.
- *
- * The explicit tool used to send one hard-coded body (`budget: "mid"`, no `max_tokens`), while the
- * automatic path had `recallOptions.budget`/`max_tokens`. That made "ask for a deeper search, but
- * keep the hook's small cap" impossible, and any attempt to reuse `recallOptions` would have leaked
- * the hook's `types`/tags into a deliberate, differently-scoped query.
- *
- * The contract pinned here:
- *  - per-call `budget`/`max_tokens`  >  config `recallToolBudget`/`recallToolMaxTokens`  >  the
- *    invariant wire defaults (`mid`, and NO `max_tokens` key at all — not a fabricated 4096);
- *  - invalid values are refused before transport (per call) or ignored with the documented nonfatal
- *    config behaviour (stored), never forwarded;
- *  - the automatic body is untouched, and the explicit body never inherits `recallOptions`.
- */
+/** Manual recall precedence, validation, and independence from automatic factual retrieval. */
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { applyBankConfig, resolveConfig, type RawConfig } from "./core/config";
@@ -32,7 +18,6 @@ function recorder(): { client: HindsightClient; recalls: Recall[] } {
       recalls.push({ query, body });
       return [];
     },
-    recallOptions: {},
   } as unknown as HindsightClient;
   return { client, recalls };
 }
@@ -169,26 +154,20 @@ describe("stored configuration is validated, not forwarded", () => {
   });
 });
 
-describe("the automatic path is untouched", () => {
-  it("sends the configured automatic body without any explicit-policy bleed", async () => {
+describe("manual recall remains independent", () => {
+  it("sends only the configured manual body without inheriting client defaults", async () => {
     const bodies: Record<string, unknown>[] = [];
     const client = {
-      recallOptions: { types: ["experience"], budget: "low", max_tokens: 2000, include: { entities: null } },
       async recallRaw(_query: string, body: Record<string, unknown>) {
         bodies.push(body);
         return [];
       },
-      async recallObservations(_query: string, _opts: unknown) {
-        return [];
-      },
     } as unknown as HindsightClient;
     const cfg = resolveConfig({
-      autoInject: "pages",
-      recallOptions: { types: ["experience"], budget: "low", max_tokens: 2000 },
       recallToolBudget: "high",
       recallToolMaxTokens: 9000,
     });
-    // Explicit: the config's tool policy, and none of recallOptions' selection.
+    // Explicit tool policy does not inherit automatic recall selection.
     await specOf(client, { recallBudget: cfg.recallToolBudget, recallMaxTokens: cfg.recallToolMaxTokens }).handler({
       query: "q",
       kind: "all",

@@ -31,9 +31,6 @@ export type ConfigView = AutorecallSettings & Partial<AttentionSettings> & Pick<
   | "apiUrl"
   | "bankId"
   | "bankIdTemplate"
-  | "autoInject"
-  | "autoInjectEveryTurn"
-  | "injectTimeoutMs"
   | "recallToolBudget"
   | "recallToolMaxTokens"
   | "retainSessions"
@@ -86,9 +83,6 @@ export function effectiveConfigOf(
     apiUrlExplicit:
       (cfg.apiUrl ?? "") !== resolveConfig({ serverMode: cfg.serverMode, apiPort: cfg.apiPort }).apiUrl,
     bankIdTemplate: cfg.bankIdTemplate ?? "",
-    autoInject: cfg.autoInject,
-    autoInjectEveryTurn: cfg.autoInjectEveryTurn === true,
-    injectTimeoutMs: cfg.injectTimeoutMs,
     missing: [],
     recallToolBudget: cfg.recallToolBudget,
     recallToolMaxTokens: cfg.recallToolMaxTokens ?? 0,

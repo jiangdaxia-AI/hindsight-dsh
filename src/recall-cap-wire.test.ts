@@ -1,52 +1,25 @@
-/**
- * A cleared recall cap must reach the wire as NO `max_tokens`, in every mode.
- *
- * WHY THIS FILE EXISTS. The README, the settings schema and the page's own help all promise that a
- * cap of 0 sends no `max_tokens` at all, so the server's default applies. The client merges
- * `DEFAULT_RECALL_OPTIONS` (which carries `max_tokens: 2000`) under whatever body it is handed, so
- * "no cap" cannot be expressed by absence alone — `recallOmit` is the list it deletes after that
- * merge. 0.4.0 armed that list only in CHANNEL mode (where the synchronous channel happened to
- * rewrite the body), so:
- *
- *   - a profile with no channel key at all — every profile that predates 0.4.0 — sent 2000 for a
- *     cap the settings page had deliberately cleared (`toRuntimeConfig` omits the key, by design
- *     and by test: a choice is not sent as a sentinel 0);
- *   - a hand-written `"max_tokens": 0` was written straight onto the wire as a literal 0.
- *
- * The resolved body is the only place the omission exists, so the resolver records it in
- * `recallOmit` unconditionally (both in `resolveConfig` and in the bank/path merge), and an
- * explicit 0 is dropped from the body on the way.
- *
- * The client is the REAL `HindsightClient` and the server is a real socket, because the defect was
- * in what the constructor does after the body is handed to it.
- */
+/** Manual recall caps remain independent after removal of the automatic legacy body/omit list. */
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { HindsightClient } from "../vendor/coding-agents/src/core/hindsight";
-import { applyBankConfig, loadConfig, resolveConfig, type RawConfig } from "../vendor/coding-agents/src/core/config";
-import { toRuntimeConfig } from "./settings";
+import { buildKnowledgeTools } from "../vendor/coding-agents/src/core/knowledge-tools";
+import { applyBankConfig, loadConfig, resolveConfig, type Config } from "../vendor/coding-agents/src/core/config";
 
 const dirs: string[] = [];
 let server: Server | undefined;
 let base = "";
-const bodies: unknown[] = [];
-
-/** A real socket that records the body of every POST and answers one fact. */
+const bodies: Record<string, unknown>[] = [];
 function startServer(): Promise<void> {
   if (server) return Promise.resolve();
-  return new Promise((resolve) => {
+  return new Promise(resolve => {
     server = createServer((req, res) => {
       let raw = "";
-      req.on("data", (chunk) => (raw += chunk));
+      req.on("data", chunk => { raw += chunk; });
       req.on("end", () => {
-        try {
-          bodies.push(JSON.parse(raw));
-        } catch {
-          bodies.push(raw);
-        }
+        bodies.push(JSON.parse(raw));
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ results: [{ text: "fact" }] }));
       });
@@ -58,104 +31,48 @@ function startServer(): Promise<void> {
     });
   });
 }
-
-/** A shared config file holding one harness section, as the plugin's own file would. */
 function fileWith(body: Record<string, unknown>): string {
-  const dir = mkdtempSync(join(tmpdir(), "hindsight-cap-"));
-  dirs.push(dir);
+  const dir = mkdtempSync(join(tmpdir(), "hindsight-cap-")); dirs.push(dir);
   const path = join(dir, "coding-agent.json");
-  writeFileSync(path, JSON.stringify({ harnesses: { dsh: { bankId: "probe-bank", apiUrl: base, ...body } } }));
+  writeFileSync(path, JSON.stringify({ harnesses: { dsh: { bankId: "probe-bank", ...body } } }));
   return path;
 }
-
-/** The body the real client puts on the wire for one recall, given a resolved config. */
-async function wireBody(cfg: { recallOptions: Record<string, unknown>; recallOmit: string[] }): Promise<Record<string, unknown>> {
-  await startServer();
-  bodies.length = 0;
-  const client = new HindsightClient({
-    apiUrl: base,
-    bank: "probe-bank",
-    recallOptions: cfg.recallOptions,
-    recallOmit: cfg.recallOmit,
-  });
-  await client.recallObservations("q", { timeoutMs: 2000 });
-  return bodies[0] as Record<string, unknown>;
+async function wireBody(cfg: Config, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  await startServer(); bodies.length = 0;
+  const client = new HindsightClient({ apiUrl: base, bank: "probe-bank" });
+  const recall = buildKnowledgeTools(client, "probe-bank", { recallBudget: cfg.recallToolBudget,
+    recallMaxTokens: cfg.recallToolMaxTokens, recallTimeoutMs: 2000, toolDefaults: cfg.toolDefaults })
+    .find(tool => tool.name === "hindsight_recall_facts")!;
+  const result = await recall.handler({ query: "q", kind: "all", ...args });
+  expect(result.isError).not.toBe(true); expect(bodies).toHaveLength(1);
+  return bodies[0]!;
 }
+afterAll(() => { server?.close(); for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
-afterAll(() => {
-  server?.close();
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
-
-describe("a cap the settings page cleared reaches the wire as no cap", () => {
-  it("omits max_tokens when no channel key is configured", async () => {
-    // THE DEFECT: the page's cap 0 is projected as an absent key (deliberately — see
-    // settings.test.ts), the file still says 2000, and the client put its own 2000 back.
-    const path = fileWith({ recallOptions: { types: ["observation"], budget: "low", max_tokens: 2000 } });
-    const overrides = { recallOptions: { types: ["observation"], budget: "low" }, recallOmit: ["max_tokens"] };
-    expect("max_tokens" in (overrides.recallOptions ?? {})).toBe(false);
-    // ...so the projection states the omission instead of a sentinel (settings.test.ts pins that
-    // the value itself never travels), and the runtime turns that into the client's delete list.
-    expect(overrides.recallOmit).toEqual(["max_tokens"]);
-    const cfg = loadConfig({ harness: "dsh", path, overrides });
-    expect(cfg.recallOmit).toEqual(["max_tokens"]);
+describe("manual recall caps reach the actual client wire", () => {
+  it.each([undefined, 0])("omits max_tokens for an unset/cleared manual cap %s", async recallToolMaxTokens => {
+    const cfg = loadConfig({ harness: "dsh", path: fileWith({ recallToolMaxTokens, recallToolBudget: "high" }) });
     const body = await wireBody(cfg);
-    expect("max_tokens" in body).toBe(false);
-    // The rest of the choice is still on the wire: this is a cleared CAP, not a cleared policy.
-    expect(body.types).toEqual(["observation"]);
-    expect(body.budget).toBe("low");
+    expect(body).not.toHaveProperty("max_tokens"); expect(body.budget).toBe("high");
   });
-
-  it("drops a literal 0 from the file instead of sending a zero-token recall", async () => {
-    const path = fileWith({ recallOptions: { types: ["observation"], budget: "mid", max_tokens: 0 } });
-    const cfg = loadConfig({ harness: "dsh", path });
-    expect(cfg.recallOmit).toEqual(["max_tokens"]);
-    const body = await wireBody(cfg);
-    expect("max_tokens" in body).toBe(false);
-    expect(body.budget).toBe("mid");
+  it("keeps a configured manual cap and lets a single call override it", async () => {
+    const cfg = loadConfig({ harness: "dsh", path: fileWith({ recallToolMaxTokens: 4000, recallToolBudget: "low" }) });
+    expect((await wireBody(cfg)).max_tokens).toBe(4000);
+    const override = await wireBody(cfg, { max_tokens: 500, budget: "mid" });
+    expect(override.max_tokens).toBe(500); expect(override.budget).toBe("mid");
+    expect(cfg.recallToolMaxTokens).toBe(4000);
   });
-
-  it("keeps a cap that IS set, so the fix cannot turn every profile uncapped", async () => {
-    const path = fileWith({ recallOptions: { types: ["observation"], budget: "low", max_tokens: 4000 } });
-    const cfg = loadConfig({ harness: "dsh", path });
-    expect(cfg.recallOmit).toEqual([]);
-    const body = await wireBody(cfg);
-    expect(body.max_tokens).toBe(4000);
+  it("does not resurrect the removed automatic body or omit list", async () => {
+    const cfg = loadConfig({ harness: "dsh", path: fileWith({ recallOptions: { budget: "low", max_tokens: 4000 }, recallOmit: ["max_tokens"] }) });
+    expect(cfg).not.toHaveProperty("recallOptions"); expect(cfg).not.toHaveProperty("recallOmit");
+    const body = await wireBody(cfg); expect(body).not.toHaveProperty("max_tokens"); expect(body.budget).toBe("mid");
   });
-
-  it("still sends the documented 2000 when nothing ever chose a cap", async () => {
-    // The other half of the fix, and the reason it cannot be "an absent key means no cap": a
-    // config that never configured one keeps the default it always had. Only a CLEARED cap sends
-    // none, and clearing it is what has to be stated — a file's `0`, or the page's omitted key
-    // declared through `recallOmit`.
-    const path = fileWith({ recallOptions: { types: ["observation"], budget: "low" } });
-    const cfg = loadConfig({ harness: "dsh", path });
-    expect(cfg.recallOmit).toEqual([]);
-    const body = await wireBody(cfg);
-    expect(body.max_tokens).toBe(2000);
+  it("preserves scoped manual policy and tag defaults without automatic recall settings", async () => {
+    const base = resolveConfig({ bankId: "probe-bank", recallToolMaxTokens: 1000,
+      toolDefaults: { hindsight_recall_facts: { types: ["world"] } },
+      banks: { "probe-bank": { recallToolMaxTokens: 8000, recallToolBudget: "high" } } });
+    const cfg = applyBankConfig(base, "probe-bank").cfg;
+    const body = await wireBody(cfg, { kind: undefined });
+    expect(body.max_tokens).toBe(8000); expect(body.budget).toBe("high"); expect(body.types).toEqual(["world"]);
   });
-
-  it("leaves a config with no automatic body alone", () => {
-    const cfg = resolveConfig({ apiUrl: base, bankId: "coding-agent::demo" } as RawConfig);
-    expect(cfg.recallOmit).toEqual([]);
-    expect("max_tokens" in cfg.recallOptions).toBe(false);
-  });
-
-  it("carries the omission through a bank section that only re-derives a channel", async () => {
-    // The merge path resolves its own body, so it has to reach the same answer — otherwise a
-    // `banks.<id>` section (which every entry point applies) resurrected the client's 2000.
-    const cfg = resolveConfig({
-      apiUrl: base,
-      bankId: "coding-agent::demo",
-      recallOptions: { types: ["observation"], budget: "low", max_tokens: 0 },
-      banks: { "coding-agent::demo": { backgroundPromptDepth: "low" } },
-    } as RawConfig);
-    const { cfg: scoped } = applyBankConfig(cfg, "coding-agent::demo");
-    expect(scoped.recallOmit).toEqual(["max_tokens"]);
-    expect("max_tokens" in scoped.recallOptions).toBe(false);
-    const body = await wireBody(scoped);
-    expect("max_tokens" in body).toBe(false);
-    expect(body.budget).toBe("low");
-  });
-
 });

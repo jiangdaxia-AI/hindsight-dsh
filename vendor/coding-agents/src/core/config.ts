@@ -71,8 +71,6 @@ export interface RawConfig extends Partial<AutorecallSettings>, Partial<Attentio
   disabledTools?: string[];
   toolDefaults?: ToolDefaults;
   writeTools?: boolean;
-  injectQueryMaxChars?: number;
-  autoInjectEveryTurns?: number;
   toolGuideMoments?: string;
   pageScope?: string;
   recallTags?: string[];
@@ -158,36 +156,7 @@ export interface RawConfig extends Partial<AutorecallSettings>, Partial<Attentio
    *  200 while bursts get 429s means the server is rate-limiting concurrency, not total volume —
    *  lower this rather than raising it. */
   maxParallelRetains?: number;
-  /** Automatic session-reflect timeout (default 20000). The default, with the fallback chain after
-   *  it, fits the 30s prompt-hook timeout the installer registers on hook harnesses; going higher
-   *  there needs that host timeout raised too, or the host kills the hook mid-reflect. */
-  reflectTimeoutMs?: number;
-  /**
-   * How long ONE step waits for that session's automatic synthesis before it injects the cheap
-   * retrieval instead and lets the synthesis finish in the background (default 5000).
-   *
-   * Deliberately a different question from `reflectTimeoutMs`, and the two used to be one knob.
-   * `reflectTimeoutMs` says how long the synthesis may take to SUCCEED — on a slow model route that
-   * has to be minutes, or no synthesis ever lands. This one says how long the USER is made to wait
-   * for it, which is a per-turn cost and has to be seconds. Sharing one value meant that raising it
-   * so a slow synthesis could succeed also made every FAILING synthesis cost the user those same
-   * minutes: in this repo's own diag trail that was 471s of a 657s total spent waiting, while 95%
-   * of the successful syntheses returned in under a second.
-   *
-   * 0 = never wait: the step gets the retrieval source immediately, and the synthesis is delivered
-   * on a later step of the same turn (or a later turn) if it succeeds. Applies to hosts that can
-   * deliver later — this plugin, and the persistent-plugin hosts. Hook harnesses exit WITH the turn,
-   * so nothing could deliver a late synthesis to them and they keep waiting the whole
-   * `reflectTimeoutMs`; see core/synthesis.ts.
-   */
-  reflectPatienceMs?: number;
-  /** Timeout for the agent-invoked `hindsight_reflect` tool (default 330000). Deliberately its own
-   *  knob and much larger than `reflectTimeoutMs`: that one bounds an automatic hook that must fit
-   *  the host's hook window, whereas this one bounds a call the agent made on purpose and waits on,
-   *  whose `budget: "high"` synthesis on a populated bank can run for minutes. The default sits
-   *  ABOVE the server's own reflect wall timeout (HINDSIGHT_API_REFLECT_WALL_TIMEOUT, 300s) so the
-   *  server decides when to give up, not an arbitrary client deadline (#3590). Unset, it inherits
-   *  an explicitly-raised `reflectTimeoutMs` — a user who raised that meant "let reflect run". */
+  /** Timeout for the agent-invoked `hindsight_reflect` tool (default 330000). */
   reflectToolTimeoutMs?: number;
   /**
    * Timeout for the agent-invoked `hindsight_recall_facts` tool (default 120000).
@@ -201,80 +170,24 @@ export interface RawConfig extends Partial<AutorecallSettings>, Partial<Attentio
    * a synthesis is a symptom, not a budget.
    */
   recallTimeoutMs?: number;
-  /** Retrieval timeout for autoInject "pages"/"recall" (default 7000), the shared budget for the
-   *  page-search -> recall fallback after a reflect timeout/5xx, and the budget for the per-turn
-   *  knowledge-page roster fetch — everything the automatic injection pulls from the server, so one
-   *  number bounds how long a stalled endpoint can hold a turn. On hook harnesses, the full reflect
-   *  + fallback must fit the host's prompt-hook timeout (30s by default). */
-  injectTimeoutMs?: number;
   /** Reflect budget for the `hindsight_reflect` tool: "low" | "mid" | "high" (default "high").
    *  Drop to "mid"/"low" on a large bank where high-budget synthesis exceeds the server's wall
-   *  timeout. The automatic session-start reflect is NOT affected — it always uses "low" to fit
-   *  its hook window. */
+   *  timeout. */
   reflectBudget?: "low" | "mid" | "high";
   /** Depth of the EXPLICIT `hindsight_recall_facts` search: "low" | "mid" | "high" (default "mid").
    *
-   *  Deliberately separate from `recallOptions.budget`, which shapes the AUTOMATIC recall (and the
-   *  reflect fallback) and must stay cheap enough to fit a hook window. A caller of the tool is
-   *  waiting on purpose and may want the deeper search; a per-call `budget` argument still wins.
+   *  A per-call `budget` argument still wins.
    *  Resolved through the same file/harness/path/bank layers as every other scalar. */
   recallToolBudget?: "low" | "mid" | "high";
   /** Cap on the fact text the EXPLICIT `hindsight_recall_facts` call returns, in tokens.
    *
-   *  Separate from `recallOptions.max_tokens` for the same reason. Unset (the default) means NO
+   *  Unset (the default) means NO
    *  `max_tokens` field is sent at all, so the server's own default applies — not a fabricated
    *  number. A per-call `max_tokens` argument still wins. Engineering bound 1..1,000,000 rejects
    *  typo-sized values; it is not a server guarantee. */
   recallToolMaxTokens?: number;
-  /** What to inject on the session's first prompt (default "reflect"):
-   *    "reflect" — one low-budget reflect synthesis (falls back to pages, then recall, on timeout/5xx)
-   *    "pages"   — the knowledge pages matching the prompt by search (retrieval only, no LLM)
-   *    "recall"  — the bank's memories recalled for the prompt (`recallOptions`; no LLM)
-   *    "none"    — nothing; the tool guide routes new goals through pages before optional reflection */
-  autoInject?: AutoInject;
-  /** Repeat the configured retrieval source (`autoInject: "pages"`/`"recall"`) on EVERY user turn
-   *  instead of once per session (default false).
-   *
-   *  Retrieval only, by construction: a synthesis is an LLM call and stays one-per-session, so this
-   *  flag is ignored when `autoInject` is `"reflect"`. Nothing is cached and no
-   *  synthesis slot is spent: each turn is retrieved for ITS OWN prompt, so a turn that times out
-   *  costs that turn alone and is retried by the next one, and a body is never reused for a prompt
-   *  it was not retrieved for. Budget is unchanged — one retrieval per turn, still held to
-   *  `injectTimeoutMs`, which is therefore the knob to raise if a bank cannot answer inside it.
-   *
-   *  Pays off only on a bank that answers within that budget: a source that always times out turns
-   *  "one empty block per session" into one per turn. Deliberately NOT content-truncating to fit. */
-  autoInjectEveryTurn?: boolean;
-  /** @deprecated Non-recall compatibility for the existing synthesis setting. */
-  autoReflect?: boolean;
   /** Knowledge pages returned per search. */
   pageSearchLimit?: number;
-  /** Recall-request overrides, merged key-by-key into the body every recall sends (the
-   *  `autoInject: "recall"` source and the reflect fallback) — `{"types": ["world",
-   *  "experience"], "max_tokens": 4000}`. Keys are the API's own recall parameters, passed
-   *  through unchanged, so a parameter the API gains needs no new setting here; `query` is the
-   *  one field a config cannot replace. Defaults to `{"types": ["observation"], "budget": "low",
-   *  "max_tokens": 2000, "include": {"entities": null}}`.
-   *
-   *  A bank with consolidation disabled never grows observations, and the default recall comes
-   *  back empty on it: those set `{"types": ["world", "experience"]}`, or `{"types": null}` for
-   *  every type. */
-  recallOptions?: Record<string, unknown>;
-  /**
-   * Keys this LAYER's automatic recall body deliberately does NOT carry — the same fact the
-   * resolved `Config.recallOmit` records, stated by the layer that made the choice.
-   *
-   * WHY IT HAS TO EXIST. A cap of 0 is this plugin's "send no `max_tokens`, let the server
-   * decide" (fields.ts, README, the settings schema). It cannot travel as a value — the recall API
-   * has no zero-token request — and it must not travel as a sentinel 0 either: the settings page
-   * writes an ABSENT key for it, deliberately (see `toRuntimeConfig`). But absence on its own is
-   * ambiguous: a file that never configured a cap must still send the default 2000. Only the layer
-   * that cleared the cap can tell the two apart, and this is where it says so.
-   *
-   * Honored only for keys the resolved body actually omits: a value that IS present wins, so a
-   * stale declaration can never delete a cap the body carries.
-   */
-  recallOmit?: string[];
   /** Your own guidance for how the agent should treat memory, added AFTER the built-in tool guide
    *  (SessionStart and every refresh) and after the crediting note that comes back with
    *  `hindsight_search_knowledge_pages` results. It adds to the built-in text, never replaces it,
@@ -311,7 +224,7 @@ export interface RawConfig extends Partial<AutorecallSettings>, Partial<Attentio
    *  re-synced. The subject-scoping clause is appended to a custom query too, so a reworded page
    *  cannot start reporting a dependency's decisions as this project's own (#3476).
    *
-   *  File-only, like `recallOptions` — a nested object does not flatten into an env var. In a
+   *  File-only, like `retainMetadata` — a nested object does not flatten into an env var. In a
    *  `banks.<id>` section it REPLACES the global map rather than merging into it. */
   pages?: PagesConfig;
   /** Knowledge pages of your OWN, seeded alongside the taxonomy and keyed by the name they get:
@@ -414,7 +327,7 @@ export interface RawConfig extends Partial<AutorecallSettings>, Partial<Attentio
    *  merged per entry, the last follows `retainExtractionMode`. Ignored when `manageBankConfig`
    *  is false.
    *
-   *  File-only, like `recallOptions` — a nested object does not flatten into an env var. In a
+   *  File-only, like `retainMetadata` — a nested object does not flatten into an env var. In a
    *  `banks.<id>` section it REPLACES the global map rather than merging into it. */
   defaultBankConfig?: Record<string, unknown>;
   /** How consolidation groups the observations this plugin's memories feed (default "shared" — one
@@ -455,8 +368,6 @@ export interface Config extends AutorecallSettings, AttentionSettings {
   apiHeaders: Record<string, string>;
   toolDefaults: ToolDefaults;
   writeTools: boolean;
-  injectQueryMaxChars?: number;
-  autoInjectEveryTurns: number;
   toolGuideMoments?: string;
   pageScope?: string;
   recallTags: string[];
@@ -489,28 +400,15 @@ export interface Config extends AutorecallSettings, AttentionSettings {
   codeFactEnabled: boolean;
   codeFactMaxChars: number;
   maxParallelRetains: number;
-  reflectTimeoutMs: number;
-  reflectPatienceMs: number;
   reflectToolTimeoutMs: number;
   /** Timeout for `hindsight_recall_facts` — see RawConfig.recallTimeoutMs. */
   recallTimeoutMs: number;
-  injectTimeoutMs: number;
   reflectBudget: "low" | "mid" | "high";
   /** Depth of the explicit `hindsight_recall_facts` search — see RawConfig.recallToolBudget. */
   recallToolBudget: "low" | "mid" | "high";
   /** Token cap for that call's returned facts; undefined = send no `max_tokens` field. */
   recallToolMaxTokens?: number;
-  autoInject: AutoInject;
-  /** Re-ask the configured retrieval source on every user turn — see RawConfig.autoInjectEveryTurn. */
-  autoInjectEveryTurn: boolean;
-  /**
-   * Keys `recallOptions` deliberately omits, applied by the client AFTER it merges its defaults.
-   * `["max_tokens"]` when the synchronous channel's cap is 0: the body carries no cap and the
-   * server's own default applies, which absence inside `recallOptions` alone cannot express.
-   */
-  recallOmit: string[];
   pageSearchLimit: number;
-  recallOptions: Record<string, unknown>;
   toolGuideExtra?: string;
   pageRefreshEveryTurns: number;
   pageTriggerType: "auto-refresh" | "cron" | "manual";
@@ -667,12 +565,6 @@ function resolveCustomPages(raw: RawConfig["customPages"]): CustomPagesConfig {
   return out;
 }
 
-/** Default timeout for the automatic hook reflect — see RawConfig.reflectTimeoutMs. */
-export const DEFAULT_REFLECT_TIMEOUT_MS = 20_000;
-/** Default per-step wait for that reflect — see RawConfig.reflectPatienceMs. 5s keeps ~95% of
- *  successful syntheses on the step that asked for them (measured: 38 of 40 in this repo's own diag
- *  trail returned in under a second) while capping a failing one at 5s instead of its whole timeout. */
-export const DEFAULT_REFLECT_PATIENCE_MS = 5_000;
 /** Default timeout for the agent-invoked `hindsight_reflect` tool — see RawConfig.reflectToolTimeoutMs. */
 export const DEFAULT_REFLECT_TOOL_TIMEOUT_MS = 330_000;
 /**
@@ -684,8 +576,6 @@ export const DEFAULT_REFLECT_TOOL_TIMEOUT_MS = 330_000;
  * still short enough that a hung server is not mistaken for a slow one.
  */
 export const DEFAULT_RECALL_TOOL_TIMEOUT_MS = 120_000;
-/** Default retrieval budget for automatic injection — see RawConfig.injectTimeoutMs. */
-export const DEFAULT_INJECT_TIMEOUT_MS = 7_000;
 /** Character cap on one retained compacted-span document — see RawConfig.compactionMaxChars. */
 export const DEFAULT_COMPACTION_MAX_CHARS = 32_000;
 /** Character cap on one injected rehydration block — see RawConfig.rehydrateMaxChars. */
@@ -746,7 +636,7 @@ function resolveRecallToolBudget(raw: RawConfig): "low" | "mid" | "high" {
  *
  *  Validation, not coercion: a fractional, zero, negative, oversized or non-numeric value is
  *  dropped with a warning, so the wire keeps the server's own default instead of carrying a number
- *  nobody chose. `0` is NOT a sentinel here — unlike `reflectPatienceMs`, this cap has no
+ *  nobody chose. `0` is NOT a sentinel here: this cap has no
  *  meaningful "never" value on a tool that exists to return facts. */
 function resolveRecallToolMaxTokens(raw: RawConfig): number | undefined {
   const value: unknown = raw.recallToolMaxTokens;
@@ -820,7 +710,7 @@ function resolveObservationScopes(raw: RawConfig["observationScopes"]): Observat
 /**
  * Validate `defaultBankConfig`: an object, minus the fields the plugin governs itself.
  *
- * Same shape rule as `recallOptions` — an array would spread into numeric keys and reach the
+ * Same shape rule as `retainMetadata` — an array would spread into numeric keys and reach the
  * import as garbage, so anything but a plain object contributes nothing. A governed key is dropped
  * here, with a warning naming the setting that owns it, rather than silently in the manifest: a
  * user who wrote `retain_strategies` there would otherwise watch it do nothing every session.
@@ -843,10 +733,6 @@ function resolveDefaultBankConfig(raw: RawConfig["defaultBankConfig"]): Record<s
   return out;
 }
 
-/** Apply defaults to a raw (file) config. Pure — the single place the defaults live. */
-export type AutoInject = "reflect" | "pages" | "none";
-const AUTO_INJECT_MODES: readonly AutoInject[] = ["reflect", "pages", "none"];
-
 /**
  * How a compacted span is offered back to the model.
  *
@@ -858,16 +744,6 @@ const AUTO_INJECT_MODES: readonly AutoInject[] = ["reflect", "pages", "none"];
  */
 export type RehydrateMode = "off" | "handle" | "auto";
 const REHYDRATE_MODES: readonly RehydrateMode[] = ["off", "handle", "auto"];
-
-/** `autoInject` wins; otherwise the deprecated `autoReflect: false` means "none". */
-function resolveAutoInject(raw: RawConfig): AutoInject {
-  if (raw.autoReflect !== undefined) {
-    const replacement = raw.autoReflect === false ? "none" : "reflect";
-    log.warn("config", `autoReflect is deprecated — use autoInject: "${replacement}" instead`);
-  }
-  if (AUTO_INJECT_MODES.includes(raw.autoInject as AutoInject)) return raw.autoInject as AutoInject;
-  return raw.autoReflect === false ? "none" : "reflect";
-}
 
 /**
  * A millisecond deadline, or the default when the value cannot be one.
@@ -891,14 +767,6 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     : "cloud";
   const apiPort = raw.apiPort || DEFAULT_DAEMON_PORT;
   const pageTrigger = resolvePageTrigger(raw);
-  // The same guard `recallTimeoutMs` already has: `AbortSignal.timeout()` throws on a negative or
-  // non-finite delay, so a typo must resolve to a usable default instead of a reflect that fails on
-  // every call. Resolved once because the tool deadline inherits it.
-  const reflectTimeoutMs = positiveMs(raw.reflectTimeoutMs, DEFAULT_REFLECT_TIMEOUT_MS);
-  const recallOptions = raw.recallOptions && typeof raw.recallOptions === "object" && !Array.isArray(raw.recallOptions) ? { ...raw.recallOptions } : {};
-  const zeroCap = recallOptions.max_tokens === 0;
-  if (zeroCap) delete recallOptions.max_tokens;
-  const recallOmit = zeroCap || raw.recallOmit?.includes("max_tokens") ? ["max_tokens"] : [];
   return {
     serverMode,
     // Daemon mode resolves the URL HERE rather than at each call site: every entry point already
@@ -911,8 +779,6 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     apiToken: raw.apiToken || undefined,
     apiHeaders: resolveApiHeaders(raw.apiHeaders),
     writeTools: raw.writeTools !== false,
-    injectQueryMaxChars: typeof raw.injectQueryMaxChars === "number" && Number.isFinite(raw.injectQueryMaxChars) && raw.injectQueryMaxChars >= 1 ? Math.floor(raw.injectQueryMaxChars) : undefined,
-    autoInjectEveryTurns: typeof raw.autoInjectEveryTurns === "number" && Number.isFinite(raw.autoInjectEveryTurns) && raw.autoInjectEveryTurns >= 1 ? Math.floor(raw.autoInjectEveryTurns) : 0,
     toolGuideMoments: typeof raw.toolGuideMoments === "string" ? raw.toolGuideMoments : undefined,
     pageScope: typeof raw.pageScope === "string" ? raw.pageScope : undefined,
     recallTags: Array.isArray(raw.recallTags) ? raw.recallTags.filter((t): t is string => typeof t === "string" && !!t.trim()).map(t => t.trim()) : [],
@@ -957,37 +823,15 @@ export function resolveConfig(raw: RawConfig = {}): Config {
       : DEFAULT_RETAIN_EXTRACTION_MODE,
     defaultBankConfig: resolveDefaultBankConfig(raw.defaultBankConfig),
     maxParallelRetains: raw.maxParallelRetains || 10,
-    reflectTimeoutMs,
-    // `??`, not `||`: 0 is a meaningful value here ("never make the user wait"), not an absent one.
-    reflectPatienceMs: raw.reflectPatienceMs ?? DEFAULT_REFLECT_PATIENCE_MS,
-    // Inherit an explicitly-raised reflectTimeoutMs (that is what users reaching for a longer
-    // reflect already set), but never let it LOWER the tool below the default — a short window is
-    // set to bound the automatic hook, not to cut off a call the agent is waiting on.
-    // Same guard on the tool's own value: an invalid one inherits the resolved hook deadline
-    // (raised or not) instead of reaching `AbortSignal.timeout`.
-    reflectToolTimeoutMs: positiveMs(
-      raw.reflectToolTimeoutMs,
-      Math.max(reflectTimeoutMs, DEFAULT_REFLECT_TOOL_TIMEOUT_MS)
-    ),
+    reflectToolTimeoutMs: positiveMs(raw.reflectToolTimeoutMs, DEFAULT_REFLECT_TOOL_TIMEOUT_MS),
     recallTimeoutMs: positiveMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
-    // The SAME guard the two sibling deadlines use (see `positiveMs`): this is the deadline every
-    // automatic retrieval takes, and `AbortSignal.timeout()` throws on a negative or non-finite
-    // value — one hand-edited key turned every step's memory into "retrieve failed" instead of
-    // falling back. The settings schema's own floor is 500ms; the shared file bypasses that schema.
-    injectTimeoutMs: Math.max(500, positiveMs(raw.injectTimeoutMs, DEFAULT_INJECT_TIMEOUT_MS)),
     reflectBudget: resolveReflectBudget(raw),
     toolDefaults: normalizeToolDefaults(raw.toolDefaults),
     recallToolBudget: resolveRecallToolBudget(raw),
     recallToolMaxTokens: resolveRecallToolMaxTokens(raw),
-    autoInject: resolveAutoInject(raw),
-    autoInjectEveryTurn: raw.autoInjectEveryTurn === true,
     ...autorecallOf(raw),
     ...attentionSettingsOf(raw),
-    recallOmit,
     pageSearchLimit: raw.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT,
-    // Same shape as retainMetadata: an object, or nothing. An array would spread into numeric
-    // keys and reach the API as garbage, so it is rejected like any other non-object.
-    recallOptions,
     toolGuideExtra:
       typeof raw.toolGuideExtra === "string" && raw.toolGuideExtra.trim()
         ? raw.toolGuideExtra
@@ -1002,7 +846,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     pages: resolvePages(raw.pages),
     customPages: resolveCustomPages(raw.customPages),
     autoSeed: raw.autoSeed ?? true,
-    // Same unguarded-number family as `injectTimeoutMs`: a negative reaches `git log -n <negative>`,
+    // A negative reaches `git log -n <negative>`,
     // throws inside the seed's own try and makes the session-start seed silently never run.
     seedLimit: positiveCount(raw.seedLimit, DEFAULT_SEED_LIMIT),
     codebaseSurvey: raw.codebaseSurvey ?? true,
@@ -1102,7 +946,7 @@ function applyLayer(raw: RawConfig, layer: RawConfig, harness?: string): RawConf
  * containers, CI, and secret managers that inject `HINDSIGHT_API_TOKEN` rather than writing a
  * credential to disk.
  *
- * The map-valued settings (mapPathToBank, harnesses, banks, retainMetadata, recallOptions, pages,
+ * The map-valued settings (mapPathToBank, harnesses, banks, retainMetadata, pages,
  * customPages, defaultBankConfig) are deliberately
  * absent: they are structures whose whole point is per-repo/per-harness/per-key branching, which
  * does not survive flattening into one env var. They stay file-only.
@@ -1113,8 +957,6 @@ const ENV_KEYS = {
   recallTags: "HINDSIGHT_RECALL_TAGS",
   pageScope: "HINDSIGHT_PAGE_SCOPE",
   toolGuideMoments: "HINDSIGHT_TOOL_GUIDE_MOMENTS",
-  autoInjectEveryTurns: "HINDSIGHT_AUTO_INJECT_EVERY_TURNS",
-  injectQueryMaxChars: "HINDSIGHT_INJECT_QUERY_MAX_CHARS",
   serverMode: "HINDSIGHT_SERVER_MODE",
   apiUrl: "HINDSIGHT_API_URL",
   apiToken: "HINDSIGHT_API_TOKEN",
@@ -1146,18 +988,13 @@ const ENV_KEYS = {
   codeFactEnabled: "HINDSIGHT_CODE_FACT_ENABLED",
   codeFactMaxChars: "HINDSIGHT_CODE_FACT_MAX_CHARS",
   maxParallelRetains: "HINDSIGHT_MAX_PARALLEL_RETAINS",
-  reflectTimeoutMs: "HINDSIGHT_REFLECT_TIMEOUT_MS",
-  reflectPatienceMs: "HINDSIGHT_REFLECT_PATIENCE_MS",
   reflectToolTimeoutMs: "HINDSIGHT_REFLECT_TOOL_TIMEOUT_MS",
   recallTimeoutMs: "HINDSIGHT_RECALL_TIMEOUT_MS",
-  injectTimeoutMs: "HINDSIGHT_INJECT_TIMEOUT_MS",
   reflectBudget: "HINDSIGHT_REFLECT_BUDGET",
   recallToolBudget: "HINDSIGHT_RECALL_TOOL_BUDGET",
   recallToolMaxTokens: "HINDSIGHT_RECALL_TOOL_MAX_TOKENS",
-  autoInject: "HINDSIGHT_AUTO_INJECT",
   pageSearchLimit: "HINDSIGHT_PAGE_SEARCH_LIMIT",
   toolGuideExtra: "HINDSIGHT_TOOL_GUIDE_EXTRA",
-  autoReflect: "HINDSIGHT_AUTO_REFLECT",
   pageRefreshEveryTurns: "HINDSIGHT_PAGE_REFRESH_EVERY_TURNS",
   pageTriggerType: "HINDSIGHT_PAGE_TRIGGER_TYPE",
   pageTriggerCron: "HINDSIGHT_PAGE_TRIGGER_CRON",
@@ -1192,7 +1029,6 @@ const ENV_BOOLEANS = new Set<keyof RawConfig>([
   "compactionAware",
   "compactionRetain",
   "codeFactEnabled",
-  "autoReflect",
   "autoSeed",
   "codebaseSurvey",
   "autoUpdate",
@@ -1200,16 +1036,12 @@ const ENV_BOOLEANS = new Set<keyof RawConfig>([
 ]);
 const ENV_LISTS = new Set<keyof RawConfig>(["retainTags", "optInPaths", "manageBanks", "sessionContext", "recallTags"]);
 const ENV_NUMBERS = new Set<keyof RawConfig>([
-  "injectQueryMaxChars", "autoInjectEveryTurns",
   "apiPort",
   "daemonIdleTimeout",
   "maxParallelRetains",
-  "reflectTimeoutMs",
-  "reflectPatienceMs",
   "reflectToolTimeoutMs",
   "recallTimeoutMs",
   "recallToolMaxTokens",
-  "injectTimeoutMs",
   "pageSearchLimit",
   "pageRefreshEveryTurns",
   "compactionMaxChars",
@@ -1389,8 +1221,6 @@ function resolvePartial(cfg: Config, patch: RawConfig): Partial<Config> {
   for (const key of Object.keys(patch) as (keyof RawConfig)[]) {
     if (key in full) (out as Record<string, unknown>)[key] = (full as unknown as Record<string, unknown>)[key];
   }
-  // The legacy key resolves into a differently-named field, so the loop above can't carry it.
-  if ("autoReflect" in patch && !("autoInject" in patch)) out.autoInject = full.autoInject;
   // `apiUrl` is derived from `serverMode` + `apiPort`, so an override naming any of the three
   // re-derives all three against the current cfg: `{ serverMode: "daemon" }` alone must also move
   // the URL to the local daemon, and `{ apiUrl }` under a global daemon mode stays ignored.

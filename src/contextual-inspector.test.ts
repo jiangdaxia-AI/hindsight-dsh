@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SessionAttention } from "../vendor/coding-agents/src/core/session-attention";
+afterEach(() => vi.restoreAllMocks());
 import { ContextualDsh, type ContextualOptions } from "./contextual-dsh";
 import { ContextualJournal } from "../vendor/coding-agents/src/core/contextual-journal";
 import { buildContextualQuery } from "../vendor/coding-agents/src/core/contextual-query";
 import { contextWindowView, handleContextWindowRequest, type ContextWindowDeps, type ContextWindowSnapshot } from "./contextual-inspector";
 
 async function fixture() {
+  vi.spyOn(SessionAttention.prototype, "select").mockImplementation(async entries => [...entries]);
   const rows: unknown[] = [];
   const journal = await ContextualJournal.open({ load: async () => rows, append: async (i, r) => { rows[i] = r; }, close: async () => {} }, 8 * 1024 * 1024);
   const open = vi.fn(async () => journal), transport = vi.fn(async () => []);
@@ -12,7 +15,7 @@ async function fixture() {
   const options: ContextualOptions = {
     storage: { open, close: async () => {} } as never, sessionBytes: 8 * 1024 * 1024, maxCaptureBytes: 65536,
     composition: { verifiedWriter: true, flush, durableEvents }, transport,
-    config: { enabled: true, triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "off", windowRenewal: "off", newEntries: "off", stepEnd: "off", turnEnd: "off" }, renewalPercent: 50, newEntries: 2, windowSize: 2, allowed: ["user_text", "tool_title"], bounds: { maxCodePoints: 35, compatibility: { maxCost: 30, cost: s => [...s].length } }, namespace: { bankId: "bank", backendContextIdentity: "private-server" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 },
+    config: { enabled: true, attention: { endpoint: "http://127.0.0.1:8891/v1", model: "test", timeoutMs: 1000, maxEntries: 64, focusEntries: 1, selectedEntries: 3 }, triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "off", windowRenewal: "off", newEntries: "off", stepEnd: "off", turnEnd: "off" }, renewalPercent: 50, newEntries: 2, allowed: ["user_text", "tool_title"], bounds: { maxCodePoints: 35, compatibility: { maxCost: 30, cost: s => [...s].length } }, namespace: { bankId: "bank", backendContextIdentity: "private-server" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 },
   };
   const adapter = new ContextualDsh(options), session = { header: { id: "current" } };
   return { adapter, session, options, open, transport, flush, durableEvents, journal, rows };
@@ -44,10 +47,10 @@ describe("read-only live context inspector", () => {
     await f.adapter.settle();
     const rows = structuredClone(f.rows), calls = f.transport.mock.calls.length;
     const snapshot = (await f.adapter.inspect("current"))!;
-    expect(snapshot.recall).toMatchObject({ phase: "idle", attention: "off", latestOutcome: "empty", storedFacts: 0, pendingFacts: 0, deliveredFacts: 0 });
+    expect(snapshot.recall).toMatchObject({ phase: "idle", attention: "semantic", latestOutcome: "empty", storedFacts: 0, pendingFacts: 0, deliveredFacts: 0 });
     expect(snapshot.recall?.latestQuery?.wireQuery).toContain("question");
     expect(snapshot.policy.maxResultBytes).toBe(100);
-    expect(snapshot.policy.attention).toEqual({ enabled: false });
+    expect(snapshot.policy.attention).toEqual({ enabled: true, focusEntries: 1, selectedEntries: 3, maxEntries: 64 });
     expect(f.rows).toEqual(rows); expect(f.transport).toHaveBeenCalledTimes(calls);
     expect(f.flush).not.toHaveBeenCalled(); expect(f.durableEvents).not.toHaveBeenCalled();
     await f.adapter.closeAll();
@@ -66,8 +69,8 @@ describe("read-only live context inspector", () => {
     await f.adapter.tool(f.session, "call", "newest message exceeding cap 😀😀😀");
     const before = f.journal.state, rowsBefore = structuredClone(f.rows);
     const snapshot = (await f.adapter.inspect("current"))!;
-    expect(snapshot.entries.map(e => e.entryId)).toEqual(["event-2", "tool-call"]);
-    expect(snapshot.entries[0].seq).toBe(2);
+    expect(snapshot.entries.map(e => e.entryId)).toEqual(["event-1", "event-2", "tool-call"]);
+    expect(snapshot.entries[0].seq).toBe(1);
     expect(snapshot.entries[0]).not.toHaveProperty("timestamp");
     expect(snapshot.query).toEqual(buildContextualQuery(snapshot.entries, f.options.config.bounds));
     expect(snapshot.query.I).toEqual(["tool-call"]);
@@ -75,14 +78,14 @@ describe("read-only live context inspector", () => {
     expect(f.journal.state).toEqual(before); expect(f.rows).toEqual(rowsBefore);
     expect(f.open).toHaveBeenCalledOnce(); expect(f.transport).not.toHaveBeenCalled();
     expect(f.flush).not.toHaveBeenCalled(); expect(f.durableEvents).not.toHaveBeenCalled();
-    await f.adapter.configure({ ...f.options.config, windowSize: 1, allowed: ["user_text"] });
-    expect((await f.adapter.inspect("current"))!.entries.map(e => e.entryId)).toEqual(["event-2"]);
+    await f.adapter.configure({ ...f.options.config, allowed: ["user_text"] });
+    expect((await f.adapter.inspect("current"))!.entries.map(e => e.entryId)).toEqual(["event-1", "event-2"]);
     await f.adapter.closeAll(); expect(await f.adapter.inspect("current")).toBeUndefined();
   });
   it.each(["Error", "AbortError"])("projects actual successful dispatch budgets per source ID, not policy or delivery state (%s)", async failureName => {
     const f = await fixture();
     const capture = (seq: number) => f.adapter.capture(f.session, { seq, type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text: `message ${seq}` }] } });
-    const config = { ...f.options.config, windowSize: 4, bounds: { maxCodePoints: 1000 }, triggers: { ...f.options.config.triggers, newUser: "low" as const } };
+    const config = { ...f.options.config, bounds: { maxCodePoints: 1000 }, triggers: { ...f.options.config.triggers, newUser: "low" as const } };
     await f.adapter.configure(config);
     await capture(1); await f.adapter.settle();
     expect((await f.adapter.inspect("current"))!.entries.map(e => e.completedRecallBudget)).toEqual(["low"]);
@@ -125,8 +128,10 @@ describe("read-only live context inspector", () => {
     let complete!: () => void;
     const response = new Promise<readonly []>(resolve => { complete = () => resolve([]); });
     await f.adapter.configure({ ...f.options.config, triggers: { ...f.options.config.triggers, newUser: "mid" } }, async () => response);
-    await capture(2, "newest message exceeding cap 😀😀😀");
+    await capture(2, "fresh 😀😀😀");
     expect((await f.adapter.inspect("current"))!.entries.every(e => e.completedRecallBudget === undefined)).toBe(true);
+    for (let i = 0; i < 50 && ![...f.journal.state.searches.values()].length; i++) await Promise.resolve();
+    expect([...f.journal.state.searches.values()][0]?.budget).toBe("mid");
     // A settings change during transport must not relabel its captured dispatch budget.
     await f.adapter.configure({ ...f.options.config, triggers: { ...f.options.config.triggers, newUser: "high" }, budget: "high" });
     complete(); await f.adapter.settle();

@@ -114,11 +114,9 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "pages",
-  autoInjectEveryTurn: true,
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
-  injectTimeoutMs: 40000,
+  contextualAttentionTimeoutMs: 40000,
   retainSessions: true,
   compactionAware: true,
   autoSeed: false,
@@ -132,7 +130,7 @@ const IN_FORCE: EffectiveConfigPayload = {
 function cardState(overrides: Partial<CardState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
-    ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualMinFinalScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    ...AUTORECALL_DEFAULTS, contextualMinFinalScore: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     disabledTools: [],
     available: true,
     writable: true,
@@ -141,11 +139,9 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
-    autoInject: "pages",
-    autoInjectEveryTurn: true,
     recallToolBudget: "mid",
     recallToolMaxTokens: field(),
-    injectTimeoutMs: field(),
+    contextualAttentionTimeoutMs: field(),
     effective: IN_FORCE,
     factoryDefaults: { ...DEFAULT_SETTINGS },
     factoryResets: [],
@@ -248,8 +244,8 @@ function textOf(children: unknown): string {
   return String(children);
 }
 
-const VALUE_FIELDS = ["apiUrl", "apiPort", "uvDir", "bankId", "bankIdTemplate", "injectTimeoutMs"] as const;
-const SWITCH_FIELDS = ["enabled", "autoInjectEveryTurn", "retainSessions", "compactionAware", "autoSeed", "codeFactEnabled", "optInOnly"] as const;
+const VALUE_FIELDS = ["apiUrl", "apiPort", "uvDir", "bankId", "bankIdTemplate", "contextualAttentionTimeoutMs"] as const;
+const SWITCH_FIELDS = ["enabled", "contextualEnabled", "retainSessions", "compactionAware", "autoSeed", "codeFactEnabled", "optInOnly"] as const;
 
 describe("every field names its factory default", () => {
   it("renders a chip, a helper and a Default line for every visible field", () => {
@@ -266,7 +262,6 @@ describe("every field names its factory default", () => {
     const names = [
       ...VALUE_FIELDS.filter((name) => name !== "apiUrl"),
       ...SWITCH_FIELDS,
-      "autoInject",
       "rehydrateMode",
       "logLevel",
       "llmChoice",
@@ -291,15 +286,15 @@ describe("every field names its factory default", () => {
       return undefined;
     };
     // Factory: the read landed and neither layer supplies a value.
-    const bareEffective = { ...IN_FORCE, apiUrl: "", injectTimeoutMs: 7000, serverMode: "daemon" } as Record<string, unknown>;
+    const bareEffective = { ...IN_FORCE, apiUrl: "", contextualAttentionTimeoutMs: 10000, serverMode: "daemon" } as Record<string, unknown>;
     delete bareEffective.bankId;
     const bare = cardState({ serverMode: "daemon", effective: bareEffective as unknown as EffectiveConfigPayload });
     expect(noteOf(bare, "bankId")?.["data-origin"]).toBe("factory");
 
     // Inherited: the host's manifest says the page supplies nothing for it.
     const inherited = cardState({ effective: { ...IN_FORCE, pageFields: [] } });
-    expect(noteOf(inherited, "injectTimeoutMs")?.["data-origin"]).toBe("inherited");
-    expect(page(inherited, "recall").html).toContain("40000 ms");
+    expect(noteOf(inherited, "contextualAttentionTimeoutMs")?.["data-origin"]).toBe("inherited");
+    expect(page(inherited, "recall").html).toContain("40000");
 
     // Page: the user typed a value.
     const typed = page(
@@ -313,17 +308,17 @@ describe("every field names its factory default", () => {
     expect(note(typed.seen, "apiUrl")?.["data-origin"]).toBe("page");
 
     // Page default: reset, not yet saved.
-    const reset = page(cardState({ factoryResets: ["injectTimeoutMs"], injectTimeoutMs: { text: "7000", overridden: true, invalid: false } }), "recall");
-    expect(note(reset.seen, "injectTimeoutMs")?.["data-origin"]).toBe("page-default");
+    const reset = page(cardState({ factoryResets: ["contextualAttentionTimeoutMs"], contextualAttentionTimeoutMs: { text: "10000", overridden: true, invalid: false } }), "recall");
+    expect(note(reset.seen, "contextualAttentionTimeoutMs")?.["data-origin"]).toBe("page-default");
 
     // Unknown: the payload did not carry the key.
-    const unknown = page(cardState({ unknownEffective: ["injectTimeoutMs"] }), "recall");
-    expect(note(unknown.seen, "injectTimeoutMs")?.["data-origin"]).toBe("unknown");
+    const unknown = page(cardState({ unknownEffective: ["contextualAttentionTimeoutMs"] }), "recall");
+    expect(note(unknown.seen, "contextualAttentionTimeoutMs")?.["data-origin"]).toBe("unknown");
     expect(unknown.html).toContain("unknownValue");
 
     // Resolved without per-key provenance: a value is there, but naming a layer would be a guess.
     const resolved = page(cardState({ effective: { ...IN_FORCE } }), "recall");
-    expect(note(resolved.seen, "injectTimeoutMs")?.["data-origin"]).toBe("resolved");
+    expect(note(resolved.seen, "contextualAttentionTimeoutMs")?.["data-origin"]).toBe("resolved");
     expect(resolved.html).toContain("sourceUnspecified");
   });
 });
@@ -332,20 +327,20 @@ describe("a factory reset is disclosed", () => {
   it("a factory reset names the value it will write and shows the change against the value in force", () => {
     const { html, seen } = page(
       cardState({
-        factoryResets: ["injectTimeoutMs"],
-        injectTimeoutMs: { text: "7000", overridden: true, invalid: false },
+        factoryResets: ["contextualAttentionTimeoutMs"],
+        contextualAttentionTimeoutMs: { text: "10000", overridden: true, invalid: false },
       }),
       "recall"
     );
-    const field = seen.find((element) => element.props["data-field"] === "injectTimeoutMs");
+    const field = seen.find((element) => element.props["data-field"] === "contextualAttentionTimeoutMs");
     // The label carries the target, so the click is not a guess.
     expect(String(field?.props["data-reset-label"])).toContain("resetToDefault");
-    expect(String(field?.props["data-reset-label"])).toContain("7000 ms");
+    expect(String(field?.props["data-reset-label"])).toContain("10000");
     // And the preview names both sides of the change.
-    const preview = seen.find((element) => element.props["data-reset-preview"] === "injectTimeoutMs");
+    const preview = seen.find((element) => element.props["data-reset-preview"] === "contextualAttentionTimeoutMs");
     const previewText = textOf(preview?.props.children);
-    expect(previewText).toContain("40000 ms");
-    expect(previewText).toContain("7000 ms");
+    expect(previewText).toContain("40000");
+    expect(previewText).toContain("10000");
     expect(previewText).toContain("willChange");
   });
 
@@ -368,11 +363,11 @@ describe("a factory reset is disclosed", () => {
   });
 
   it("an absent key is shown as unknown, not as zero", () => {
-    const { html } = page(cardState({ unknownEffective: ["injectTimeoutMs", "retainSessions"] }), "recall");
+    const { html } = page(cardState({ unknownEffective: ["contextualAttentionTimeoutMs", "retainSessions"] }), "recall");
     expect(html).toContain("unknownValue");
-    // "7000 ms" contains "0 ms"; what must not appear is the invented ZERO.
-    expect(html).not.toContain("In force: 0 ms");
-    expect(html).not.toContain(">0 ms<");
+    // An omitted value is unknown, never an invented numeric zero.
+    expect(html).not.toContain("In force: 0");
+    expect(html).not.toContain(">0<");
   });
 
   it("offers a reset for switches and selects, and marks a reset one", () => {
@@ -408,7 +403,7 @@ describe("status, save feedback and accessibility", () => {
   it("names the settings the page saved instead of claiming it saved nothing", () => {
     // A per-field save leaves the file in charge of everything else, so the old "this page has not
     // saved anything" line would be false (G-11). The status card says both halves.
-    const mixed = page(cardState({ ownedFields: ["injectTimeoutMs"] })).html;
+    const mixed = page(cardState({ ownedFields: ["contextualAttentionTimeoutMs"] })).html;
     expect(mixed).toContain("effectiveMixed");
     expect(mixed).not.toContain("effectiveFromFile");
     // A page that has saved nothing still says the file is in charge…

@@ -96,11 +96,8 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "pages",
-  autoInjectEveryTurn: true,
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
-  injectTimeoutMs: 40000,
   retainSessions: true,
   compactionAware: true,
   autoSeed: false,
@@ -307,8 +304,8 @@ describe("a save supplies only the fields it writes", () => {
     const { face } = controllerFor(scope);
     await settle();
 
-    face.resetField("injectTimeoutMs");
-    expect(face.hooks.hindsightCard.getSnapshot().injectTimeoutMs.text).toBe("7000");
+    face.resetField("contextualAttentionTimeoutMs");
+    expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionTimeoutMs?.text).toBe("10000");
     await face.save();
 
     expect(scope.accepted.length).toBe(1);
@@ -316,13 +313,13 @@ describe("a save supplies only the fields it writes", () => {
     // Two ops, not the sixteen the critic measured (adopted + 13 pinned values + the target).
     expect(ops.length).toBe(2);
     const values = ops.filter((op) => op.path[0] !== "ownedFields");
-    expect(values).toEqual([{ op: "set", path: ["injectTimeoutMs"], value: 7000 }]);
+    expect(values).toEqual([{ op: "set", path: ["contextualAttentionTimeoutMs"], value: 10000 }]);
     // No whole-page marker, and no copy of the values in force.
     expect(ops.some((op) => op.path[0] === "adopted")).toBe(false);
     for (const untouched of [
       "serverMode",
-      "autoInject",
-      "autoInjectEveryTurn",
+      "contextualTriggerNewUser",
+      "contextualEnabled",
       "retainSessions",
       "autoSeed",
       "apiPort",
@@ -335,10 +332,10 @@ describe("a save supplies only the fields it writes", () => {
     // The page advertises exactly the one field it now supplies.
     const state = face.hooks.hindsightCard.getSnapshot();
     expect(state.adoptedNow).toBe(true);
-    expect(state.ownedFields).toEqual(["injectTimeoutMs"]);
-    expect(scope.value.ownedFields).toBe(JSON.stringify(["injectTimeoutMs"]));
+    expect(state.ownedFields).toEqual(["contextualAttentionTimeoutMs"]);
+    expect(scope.value.ownedFields).toBe(JSON.stringify(["contextualAttentionTimeoutMs"]));
     // The projection applies the reset and nothing else; the fields the file supplies are untouched.
-    expect(toRuntimeConfig(documentOf(scope.value))).toEqual({ injectTimeoutMs: 7000 });
+    expect(toRuntimeConfig(documentOf(scope.value))).toEqual({ contextualAttentionTimeoutMs: 10000 });
   });
 
   it("a staged switch does not adopt the fields the page never named", async () => {
@@ -359,8 +356,8 @@ describe("a save supplies only the fields it writes", () => {
     expect(scope.value.ownedFields).toBe(JSON.stringify(["retainSessions"]));
 
     // The fields this page did not save still read the FILE's values: staging the file's own
-    // `recall` is not a change, and writes nothing.
-    card.stage("autoInject", "pages");
+    // `mid` is not a change, and writes nothing.
+    card.stage("recallToolBudget", "mid");
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(false);
     await face.save();
     expect(scope.accepted.length).toBe(1);
@@ -380,13 +377,13 @@ describe("a save supplies only the fields it writes", () => {
     // An `unset` must remove the key's ownership: the schema still resolves a default for it, and
     // a default the user cleared is not the page's choice.
     serveConfig();
-    const scope = new RevisionScope({ ownedFields: JSON.stringify(["injectTimeoutMs"]), injectTimeoutMs: 9000 });
+    const scope = new RevisionScope({ ownedFields: JSON.stringify(["recallToolMaxTokens"]), recallToolMaxTokens: 9000 });
     const { face } = controllerFor(scope);
     await settle();
 
-    face.edit("injectTimeoutMs", "");
+    face.edit("recallToolMaxTokens", "");
     await face.save();
-    expect(scope.value.injectTimeoutMs).toBeUndefined();
+    expect(scope.value.recallToolMaxTokens).toBeUndefined();
     expect(scope.value.ownedFields).toBe("");
     expect(toRuntimeConfig(documentOf(scope.value))).toEqual({});
   });
@@ -394,17 +391,17 @@ describe("a save supplies only the fields it writes", () => {
 
 describe("returning a control to the value in force", () => {
   it("returning a select to the value in force clears dirty", async () => {
-    // The page shows the file's `recall`. Staging `pages` is a change; staging `recall` again is not,
+    // The page shows the file's `mid`. Staging `high` is a change; staging `mid` again is not,
     // even though the settings DOCUMENT still holds nothing for that key (G-15).
     serveConfig();
     const scope = new RevisionScope({ adopted: true });
     const { card, face } = controllerFor(scope);
     await settle();
 
-    card.stage("autoInject", "reflect");
+    card.stage("recallToolBudget", "high");
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(true);
 
-    card.stage("autoInject", "pages");
+    card.stage("recallToolBudget", "mid");
     expect(face.hooks.hindsightCard.getSnapshot().dirty).toBe(false);
 
     await face.save();
@@ -557,17 +554,17 @@ describe("values are checked before they are written", () => {
     expect(scope.value.apiPort).toBeUndefined();
   });
 
-  it("refuses a timeout below 500 without writing", async () => {
+  it("refuses a negative manual token cap without writing", async () => {
     serveConfig();
     const scope = new RevisionScope({ adopted: true });
     const { face } = controllerFor(scope);
     await settle();
 
-    face.edit("injectTimeoutMs", "100");
+    face.edit("recallToolMaxTokens", "-1");
     await face.save();
-    expect(face.hooks.hindsightCard.getSnapshot().invalidFields).toEqual(["injectTimeoutMs"]);
+    expect(face.hooks.hindsightCard.getSnapshot().invalidFields).toEqual(["recallToolMaxTokens"]);
     expect(scope.accepted).toEqual([]);
-    expect(scope.value.injectTimeoutMs).toBeUndefined();
+    expect(scope.value.recallToolMaxTokens).toBeUndefined();
   });
 
   it("writes a value that is inside its bounds", async () => {
@@ -577,10 +574,10 @@ describe("values are checked before they are written", () => {
     await settle();
 
     face.edit("apiPort", "9123");
-    face.edit("injectTimeoutMs", "20000");
+    face.edit("recallToolMaxTokens", "20000");
     await face.save();
     expect(scope.value.apiPort).toBe(9123);
-    expect(scope.value.injectTimeoutMs).toBe(20000);
+    expect(scope.value.recallToolMaxTokens).toBe(20000);
   });
 });
 

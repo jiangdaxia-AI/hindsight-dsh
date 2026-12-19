@@ -1,20 +1,9 @@
-/**
- * `buildStepOutput`'s per-turn notice rule.
- *
- * WHY THIS EXISTS. With per-turn retrieval every turn carries a body, and every body used to earn a
- * user-facing notice ("Hindsight · goal: … ↳ …"). Multiplied by every message, that is a permanent
- * banner quoting the user's own question back at them. The rule is narrow on purpose: silence after
- * the first turn, and only for the per-turn retrieval mode — a synthesis still announces the one
- * time it answers, and a FAILED turn still says so, because that is information.
- *
- * HERMETIC: stub client, temp cache file, temp diag trail.
- */
+/** Roster-only hook lifecycle: no automatic reflect, page search, or factual recall. */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildStepOutput } from "./hook";
-import { AutoInject } from "./auto-inject";
+import { buildStepOutput, PAGE_ROSTER_TIMEOUT_MS } from "./hook";
 import { resolveConfig } from "./config";
 import { sessionCacheFile } from "./session-cache";
 
@@ -43,69 +32,45 @@ afterAll(() => {
 
 let seq = 0;
 
-function step(answer: (prompt: string) => string[] | undefined) {
-  seq += 1;
-  const sessionId = `hook-test-${seq}`;
-  const cfg = resolveConfig({
-    autoInject: "pages",
-    autoInjectEveryTurn: true,
-    injectTimeoutMs: 200,
-    pageRefreshEveryTurns: 0, // the roster is not what this file is about
-  });
+function step(failRoster = false) {
+  const sessionId = `hook-test-${++seq}`;
+  const cfg = resolveConfig({ pageRefreshEveryTurns: 1 });
+  const calls = { list: 0, reflect: 0, search: 0, recall: 0, timeout: 0 };
   const client = {
-    bank: "coding-agent::test",
-    async reflect() {
-      return "NEVER USED";
+    async listPages(opts?: { timeoutMs?: number }) {
+      calls.list++; calls.timeout = opts?.timeoutMs ?? 0;
+      if (failRoster) throw new Error("offline");
+      return { items: [{ id: "p", name: "Architecture", content: "PRIVATE PAGE BODY" }] };
     },
-    async listPages() {
-      return [];
-    },
-    async searchKnowledgePages(prompt: string) {
-      const hits = answer(prompt);
-      if (!hits) throw new Error("page retrieval failed");
-      return hits.map((name, i) => ({ id: String(i), name, snippet: "s" }));
-    },
-    async recallObservations(prompt: string) {
-      const hits = answer(prompt);
-      if (!hits) throw new Error("recall failed");
-      return hits;
-    },
+    async reflect() { calls.reflect++; return "REFLECT"; },
+    async searchKnowledgePages() { calls.search++; return []; },
+    async recallRaw() { calls.recall++; return []; },
   };
-  const synthesis = new AutoInject({ patienceMs: 5 });
   const cacheFile = sessionCacheFile("dsh", sessionId);
-  return {
-    cacheFile,
-    run: (prompt: string | undefined) =>
-      buildStepOutput({ harness: "dsh", sessionId, prompt, cfg, client, synthesis, cacheFile }),
-  };
+  return { calls, run: (prompt?: string) => buildStepOutput({ harness: "dsh", sessionId, prompt, cfg, client, cacheFile }) };
 }
 
-describe("a per-turn recall's user-facing notice", () => {
-  it("appears on the first turn and not on later ones, while the body keeps coming", async () => {
-    const s = step((prompt) => [`memory for ${prompt}`]);
-
-    const first = await s.run("first question");
-    expect(first.context).toContain("memory for first question");
-    expect(first.notice).toBeDefined();
-    expect(first.notice).toContain("first question");
-
-    const second = await s.run("second question");
-    expect(second.context).toContain("memory for second question");
-    expect(second.notice).toBeUndefined(); // no banner per message
-
-    const third = await s.run("third question");
-    expect(third.context).toContain("memory for third question");
-    expect(third.notice).toBeUndefined();
+describe("roster-only automatic hook context", () => {
+  it("refreshes ids/titles on turns, never page bodies or automatic memory sources", async () => {
+    const s = step();
+    for (const prompt of ["first", "second", "third"]) {
+      const output = await s.run(prompt);
+      expect(output.context).toContain("1 knowledge page");
+      expect(output.context).not.toContain("PRIVATE PAGE BODY");
+      expect(output.pages).toEqual([{ id: "p", title: "Architecture" }]);
+    }
+    expect(s.calls).toEqual({ list: 3, reflect: 0, search: 0, recall: 0, timeout: PAGE_ROSTER_TIMEOUT_MS });
+    expect(PAGE_ROSTER_TIMEOUT_MS).toBe(7000);
   });
-
-  it("still speaks up on a turn whose recall genuinely failed", async () => {
-    const s = step((prompt) => (prompt === "first question" ? ["RECALLED:first"] : undefined));
-
-    await s.run("first question"); // the notice turn
-    const failed = await s.run("the turn that breaks");
-
-    // The roster may still be there (it is not what this file is about); the MEMORY is not.
-    expect(failed.context ?? "").not.toContain("RECALLED:");
-    expect(failed.notice).toContain("no memory this turn");
+  it("does not refresh or inject on a prompt-less continuation", async () => {
+    const s = step(); await s.run("question");
+    expect(await s.run()).toMatchObject({ context: undefined });
+    expect(s.calls.list).toBe(1);
+  });
+  it("fails open on a roster error without triggering a retrieval fallback", async () => {
+    const s = step(true); const output = await s.run("question");
+    expect(output.pages).toEqual([]);
+    expect(output.context).toContain("hindsight_knowledge_refresh");
+    expect(s.calls.reflect + s.calls.search + s.calls.recall).toBe(0);
   });
 });

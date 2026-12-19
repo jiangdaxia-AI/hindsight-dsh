@@ -1,12 +1,20 @@
 # hindsight-dsh
 
+## Attention-only 本地验证（2026-12-19）
+
+当前工作树在空白临时 Hindsight 配置、移除继承的 `HINDSIGHT_*` 环境变量后，
+完整回归 **134 个文件 / 1,566 项测试通过**。TypeScript、构建、打包契约、
+未调用 `apply` 的宿主模块导入、**110 文件**运行时清单及 `git diff --check` 均通过。
+独立冻结源码审查为 **PASS**，无未关闭的实质性问题；其定向测试与完整套件重叠。
+本次未安装、未进行真实 GUI 验证、记忆库/API 实验、性能或语义质量比较，也未提交或发布。
+
 [![test](https://github.com/jiangdaxia-AI/hindsight-dsh/actions/workflows/test.yml/badge.svg)](https://github.com/jiangdaxia-AI/hindsight-dsh/actions/workflows/test.yml)
 
 **DeepSeek Harness（`dsh`）的长期项目记忆** —— 一个自带设置页、零运行时依赖的 Cordis 插件。
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-一个仓库是有记忆的：它做过什么、决定过什么、在哪些地方踩过坑。`hindsight-dsh` 把这份记忆交给编码智能体——作为会话第一个提问时的召回、作为知识前情，以及一组 `hindsight_*` 工具。记忆引擎是
+一个仓库是有记忆的：它做过什么、决定过什么、在哪些地方踩过坑。`hindsight-dsh` 把这份记忆交给编码智能体——通过显式开启的 Attention 自动召回、知识页目录前情，以及一组 `hindsight_*` 工具。记忆引擎是
 [Hindsight](https://github.com/vectorize-io/hindsight)，本包是它在 dsh 上的门面，并自带它所运行的 coding-agent 运行时。
 
 ## 为什么需要它
@@ -15,11 +23,13 @@
 
 - **一次安装，不碰配置文件。** 插件自带设置页（**设置 → Hindsight 记忆**），端点、模式和记忆行为都在 dsh 里设置，而不是去改 `~/.hindsight/coding-agent.json`。
 - **自包含。** `dist/host.js` 把整个记忆运行时（含 Schemastery 和 Hindsight 客户端）内联进去；**零运行时依赖**，profile 里不存在需要解析的模块。
-- **永不阻塞宿主。** 所有生命周期监听器、以及插件绑定本身都是 fail-open 的：失败只会关闭记忆并往插件日志写一行，不会让应用启动失败。召回受 `reflectPatienceMs` 约束，慢的归纳会放到后续步骤投递，而不是卡在关键路径上。
+- **永不阻塞宿主。** 所有生命周期监听器、以及插件绑定本身都是 fail-open 的：失败只会关闭记忆并往插件日志写一行，不会让应用启动失败。Attention 准备与召回有界；就绪的自动事实只在自然模型步骤投递，不会唤醒模型。
 - **默认本地。** 新 profile 默认 `daemon` 模式，在本机按需启动 Hindsight 服务，不需要任何账号。
 - **可观察。** `/hindsight` 和 `hindsight-dsh` 会报告当前目录解析到哪个记忆库、里面有什么、是否健康——只读，且不消耗模型轮次。
 
 ## 截图
+
+以下截图是历史示意，不证明当前设置布局或自动检索行为。
 
 ### 设置页
 
@@ -34,7 +44,7 @@
 
 ![会话开始时异步检索历史上下文](docs/images/session-async-retrieval.png)
 
-会话打开时异步检索历史上下文，匹配当前目标的知识页在第一个提问之前就到位。
+历史截图中的会话启动自动知识页搜索已移除。当前保留知识页目录 / 前情刷新；检索使用手动工具或显式开启的 Attention 自动召回。
 
 | | |
 |---|---|
@@ -107,7 +117,7 @@ dsh plugin --profile <profile> add "$PWD"
 
 随后卡片会报告结果：就绪（给出服务地址和选中的模型），或失败（给出原因和重试）。指向 `self-hosted` 或 `cloud` 的 profile 只会看到 **检查** 按钮，去询问配置的服务器；页面不会擅自把它切回本地服务。
 
-设置区在同一个未保存草稿上有四个视图：**概览**（状态投影、项目记忆库、当前生效配置的简短快照）、**记忆**（投递方式、三条召回通道及其上限、回写）、**连接**（模式、地址、记忆库、本地模型）和**诊断**（手动连通性检查与技术值）。切换视图不会丢失草稿；保存始终是同一个表单底栏。当宿主解析出三条召回通道全部为 `off` 时，概览和记忆会明确说明：自动记忆不会向提示加入任何内容——即使「首个提问注入」仍显示「召回的记忆」。切换视图不会重新挂载表单。
+设置区在同一个未保存草稿上有五个视图：**概览 → 召回 → 保留 → 工具 → 连接**。召回视图只有 Attention Autorecall：主区显示总开关、来源、八个触发器与阈值，折叠的高级区包含查询界限与选择 / 连接参数。工具视图保留手动召回、reflect 和记忆页工具。切换视图不丢草稿，共用保存 / 丢弃操作；自动召回默认关闭，写入、工具与目录前情彼此独立。
 
 > **建议用 flash 模型。** 事实抽取与整合是高频、短上下文的调用，用便宜、快的 **flash 系列**模型就够——例如 `qwen3.8-flash`、`hy4-flash` 等。可以在本地服务的模型字段里直接指定，也可以留空让它跟随 dsh 正在用的模型。旗舰模型每轮成本更高，但在抽取这件事上收益很小。
 
@@ -124,19 +134,12 @@ dsh plugin --profile <profile> add "$PWD"
 | 守护进程端口 | 9077 | 本地守护进程的端口；该端口上已有健康服务时直接采用。 |
 | uv 所在目录 | — | dsh 找不到 `uv`/`uvx` 时在这里指定；留空则搜索常见安装位置。 |
 | 本地服务模型 | 跟随 dsh | **本地**服务用 dsh 已配置的哪个模型抽取事实。复用该模型的接口地址与密钥；不需要再维护单独的提供方 / 接口地址 / key。 |
-| 首个提问注入 | 一次 reflect 归纳 | `reflect`、`pages`、`recall` 或 `nothing`。 |
-| 每轮检索（`autoInjectEveryTurn`） | 关 | 每轮重复知识页或原始召回检索；`reflect` 和 `none` 不使用此项。切换模式不会清除已保存的值。 |
-| 自动检索超时（`injectTimeoutMs`） | 7000 毫秒 | 自动检索（包括后台请求）的超时上限。Reflect 归纳另有预算，见下文。 |
-| 后台召回 | 关 | 在 `recall` 模式下是「提问通道」的旧开关。显式的通道深度与它相互独立并会取代它。就绪结果只能附加到同一轮自然发生的后续步骤；只有一步时可能没有这部分记忆。 |
-| 同步召回深度 / 上限 | low / 2000 | 通道 A：模型第一步之前等待的检索。设为 `off` 表示把这一步交给后台通道，而不是关闭记忆。 |
-| 后台提问通道深度 / 上限 | off / 2000 | 通道 B：用同一个用户提问在后台检索，不阻塞当前步骤，在同一轮后续步骤投递。与 A 并行，而不是替代它。 |
-| 后台助手通道深度 / 上限 | off / 2000 | 通道 C：本回合已提交的工具调用文本。与 B 共用每个会话「同一时刻只有一个请求」的名额；主机四个传输都在忙时直接跳过，不排队。 |
+| Autorecall 总开关（`contextualEnabled`） | 关 | 唯一的自动检索路径必须使用 Attention；八个独立事件触发器也默认关闭。 |
 | 把每轮对话写入记忆库 | 开 | 存储每个完成的对话轮次。 |
 | 抵抗上下文压缩 | 开 | 让压缩移除的内容仍可恢复。 |
 | 记录代码改动 | 关 | 每轮对改动文件产出一条基于代码的事实。 |
 | 冷启动播种 | 开 | 仓库的第一次会话时，用 git 历史给它的记忆库播种。 |
 | 仅限已加入的仓库 | 关 | 开启后，未列入配置的目录完全不写入。 |
-| 召回事实类型 | observations | 自动召回请求哪些类型：observations、world 事实、experience——单个、组合或全部三类。 |
 | 召回工具深度 / 上限 | mid / 不设 | 显式 `hindsight_recall_facts` 的策略，与自动召回彼此独立；单次调用参数仍然优先。 |
 | 共用记忆库 ID | — | 所有仓库共用一个记忆库；留空则按仓库各自建库。 |
 | 按仓库的记忆库命名 | `coding-agent::{gitProject}` | 占位符：`{gitProject} {project} {harness} {channel} {user}`。 |
@@ -144,49 +147,57 @@ dsh plugin --profile <profile> add "$PWD"
 
 **优先级。** 设置页是最高层，高于 `HINDSIGHT_*` 环境变量，也高于 `~/.hindsight/coding-agent.json`——但**从第一次保存起**才生效。第一次保存之前，页面不投影任何值：手工配置的共享文件原样生效。第一次保存之后，留空的文本字段会被*省略*而不是写成空值，所以共享文件仍然提供页面没有点名的端点、token 和记忆库 ID。
 
-## Autorecall: contextual automation only
+## Attention Autorecall（必须显式开启）
 
-The separate **Autorecall** tab controls automatic fact retrieval. The previous A/B/C channels,
-legacy modes and their settings/environment variables are removed, with **no migration**.
-Manual recall/reflect, knowledge pages, retention, compaction and bank management are unchanged.
-`autoInject` now selects only `pages`, `reflect`, or `none`; it is independent of Autorecall.
-Reflect fallback searches knowledge pages only, never raw facts.
+Session Attention 是**唯一的自动检索路径**。需要把 `contextualEnabled` 设为 `true`，并显式开启所需触发器；总开关与所有触发器默认都关闭。Attention 是必经选择步骤，不再有独立启用开关或 last-N 替代模式。旧 AutoInject 自动 reflect / 知识页搜索、A/B/C 通道、检索节奏及兼容界面已移除，无迁移；旧值不会开启新引擎。
 
-| Setting | Default | Meaning |
+手动 recall / reflect、知识页工具、自动知识页目录 / 前情刷新、显式 `sessionContext` 常驻上下文读取、会话写入、播种、代码事实、压缩恢复以及记忆库 / 路由都保留。目录刷新只列出知识页，不是按目标自动搜索。目录使用内部固定 7000 毫秒期限，不再有可配置的自动检索超时。
+
+默认 Attention 参数如下；这些是工程初始值，不是调优建议：
+
+```json
+{
+  "contextualEnabled": false,
+  "contextualAttentionEndpoint": "http://127.0.0.1:8891/v1",
+  "contextualAttentionModel": "qwen3-embedding-0.6b-q8",
+  "contextualAttentionTimeoutMs": 10000,
+  "contextualAttentionMaxEntries": 256,
+  "contextualAttentionFocusEntries": 3,
+  "contextualAttentionSelectedEntries": 12
+}
+```
+
+可选 `contextualAttentionApiKey` 仅用于该 embedding 端点。只配置可信的 HTTP(S) `/v1` 地址：允许的对话文本会发送到那里，重定向会被拒绝。密钥只显示是否配置，留空保留原值，移除必须显式操作。选择参数必须满足 `focus ≤ selected ≤ candidate history`；无效组合会被拒绝，不会静默调整。
+
+Attention 在允许的持久会话日志中综合当前焦点的余弦相似度、有限的一跳语义邻居传播与日志顺序新近性。最新允许的用户问题是锚点，助手 / 工具进度只作次要上下文；选择数量是上限，不是填满配额。输出按时间排序并标注来源，用户问题必须完整。算法是启发式，不保证主题、指代、修正、授权或语义相关性理解；工程相似度门槛不是相关性概率，也不是记忆结果过滤器。
+
+准备与搜索共用会话单飞生命周期，更新合并，晚到结果不唤醒模型。向量仅在内存缓存，重启后重建，原文仍在持久日志中。最多 512 个候选、16 个焦点、4096 维、每批 32 个输入和 8 MiB 流式响应，使用一个总准备期限。
+
+**Attention 出错时只允许一种兜底：最新非空、来源允许的用户问题，完整且带标签地放入最终查询界限内。** 不拼入助手或工具历史；没有允许的用户问题，或整个问题过大，就不搜索。输入过大、无效向量、HTTP 错误或超时只产生不含内容的诊断；没有 last-N 兜底，也不会脱离新的自然事件自动重试 embedding。
+
+主区是总开关、三个来源开关、八个触发器及 X/K 阈值；总开关已开但触发器全关时，显示无搜索会运行的无障碍警告。折叠的**高级**区放查询界限、Attention 选择与连接、可选原生 final 分数下限。底部策略摘要明确标为**草稿**，不冒充运行状态；概览另按已保存的生效数据展示，并保留未知值标记。实时观察器只读，展示最终查询 / 搜索 / 持久投递状态；观察不会检索、写存储或唤醒模型。观察缓冲区固定最多 12 条，不是可配置的检索窗口、语义选择结果或错误兜底；候选历史由 `contextualAttentionMaxEntries` 控制。
+
+| 设置 | 默认 | 含义 |
 |---|---|---|
-| `contextualEnabled` | false | Master: off prevents new intake, searches and delivery. Stored state is not erased. |
-| `contextualUserText`, `contextualAssistantText`, `contextualToolTitle` | true | Independent admission to one session buffer; admission itself is not a search trigger. |
-| `contextualWindow` | 12 | Last permitted entries (1–1000), shared across turns and sources. |
-| `contextualQueryChars` | 2000 | Query code points including labels (18–100000). |
-| `contextualRenewalPercent` | 100 | Renewal threshold X (1–100%). |
-| `contextualNewEntries` | 3 | New bounded participants threshold K (1–1000). |
+| `contextualEnabled` | false | 关闭时停止新采集、搜索和投递，不擦除已存状态。 |
+| `contextualUserText`、`contextualAssistantText`、`contextualToolTitle` | true | 独立控制来源准入；开启来源本身从不请求搜索。 |
+| `contextualQueryChars` | 2000 | 包括标签在内的 Unicode 码点上限（18–100000）。 |
+| `contextualRenewalPercent` | 100 | 更新阈值 X（1–100%）。 |
+| `contextualNewEntries` | 3 | 最终有界参与条目的新增阈值 K（1–1000）。 |
 
-Each independent trigger has the accessible slider levels `off`, `low`, `mid`, `high`, all default
-`off`: `contextualTriggerNewUser`, `contextualTriggerNewAssistant`, `contextualTriggerToolTitle`,
-`contextualTriggerFirstNonempty`, `contextualTriggerWindowRenewal`, `contextualTriggerNewEntries`,
-`contextualTriggerStepEnd`, `contextualTriggerTurnEnd`. Colliding reasons make one search at the
-maximum enabled level. Sources never select a trigger budget; editing settings never searches.
-All sources off warns and cannot create an empty query.
+八个独立触发器都取 `off` / `low` / `mid` / `high`，默认 `off`：`contextualTriggerNewUser`、`contextualTriggerNewAssistant`、`contextualTriggerToolTitle`、`contextualTriggerFirstNonempty`、`contextualTriggerWindowRenewal`、`contextualTriggerNewEntries`、`contextualTriggerStepEnd`、`contextualTriggerTurnEnd`。多个原因碰撞只搜索一次，取最高预算。来源全关给出警告，不能产生空查询。编辑 / 保存设置、开启总开关或打开观察器都不搜索；下一次真正允许的事件才可求值。
 
-Thresholds use the final bounded query participants **I**, not the whole buffer. **P** is the previous
-successful I and **S** the union of successful I in the active backend/bank namespace. Every request
-requires nonempty I and fresh participants I−S. First-nonempty requires no previous successful
-search; renewal is `100 × |P−I| / |P| >= X`; new entries requires `|I−S| >= K`. Empty successful
-results still mark participants; errors mark none. Replayed history does not itself trigger.
-Only one physical request runs per session: natural events during it coalesce and are re-evaluated
-after settlement. Results are delivered on natural host steps, without an extra inference.
+阈值使用最终有界查询的参与集 **I**，不是全部日志；**P** 是上一成功 I，**S** 是当前后端 / 记忆库命名空间中成功 I 的并集。首次非空要求尚未成功搜索；更新为 `100 × |P−I| / |P| >= X`；新增要求 `|I−S| >= K`。相同的已成功发送查询在相同或更低预算时被抑制；真正配置的事件可以搜索变化后的快照或升级预算。成功空结果也标记参与者，错误不标记；重放历史不触发。每会话只有一个准备 / 搜索请求，事件合并后重新求值，结果只在自然模型步骤进行持久准入与按事实 ID 去重投递。
 
-**两个反射预算**刻意不放在页面上——它们是对你模型线路的测量，而不是偏好。两者都在 `~/.hindsight/coding-agent.json` 里（或用 `HINDSIGHT_REFLECT_PATIENCE_MS` / `HINDSIGHT_REFLECT_TIMEOUT_MS` 覆盖）：
+### 可选的原生 final 分数下限
 
-| 键 | 默认值 | 含义 |
-|---|---|---|
-| `reflectPatienceMs` | 5000 | 单个步骤最多等这次归纳多久。超时后该步骤改用知识页搜索作答，归纳继续在后台跑。`0` 表示从不等。 |
-| `reflectTimeoutMs` | 20000 | 归纳允许花多长时间*成功*。模型线路慢时需要调到分钟级。 |
+`contextualMinFinalScoreEnabled` 默认 `false`；`contextualMinFinalScore` 默认 `0`，接受有限非负数。开启时自动召回发送原生 `min_scores.final`，显式零会保留；关闭时省略过滤器。它不更改手动召回、记忆库配置或服务端 reranker。final 是原生融合 / 排序后的分数，**不是概率，也不是通用 0–1 标度**；高分仍可能无关。此处保留已有可选功能，不推荐阈值，不做记忆库调优。
 
-**召回返回哪些事实。** 有两个彼此独立的入口，它们不共用请求体：
+## 手动记忆工具
 
-- **自动召回**（`autoInject: "recall"`，以及 reflect 的兜底）发送配置里的 `recallOptions`——`types`（默认 `["observation"]`，也可以混选，或 `null` 表示全部类型）、`budget`（`low`）和 `max_tokens`（`2000`），在运行时默认值之上合并。它要适配钩子窗口，所以默认窄而便宜；关闭整合的记忆库不会产生 observation，这类库应设置 `{"types": ["world", "experience"]}` 或 `{"types": null}`。
-- **显式召回**（`hindsight_recall_facts`，由模型主动调用）既接受 `kind` 预设——`code`、`preference`、`experience`、`all`——也可以直接指定规范类型：`types: ["world", "experience"]`（`observation`、`world`、`experience` 中的 1–3 个）。`types` 与 `kind` 是二选一：同时发送会在发请求前被拒绝，因为任意一个都会静默收窄或丢弃另一个。只有 `code` 会按来源标签过滤，所以在开启代码事实写入之前它仍然返回空；`types` 不添加标签过滤、不改变记忆库、也不改变返回结构。
+`hindsight_reflect` 使用 `reflectToolTimeoutMs`，不再有自动 reflect、耐心等待预算或回退知识页搜索。`hindsight_recall_facts` 的 `recallTimeoutMs` 默认 120000 毫秒（环境变量 `HINDSIGHT_RECALL_TIMEOUT_MS`）。
+
+显式召回接受 `kind` 预设 `code` / `preference` / `experience` / `all`，或规范 `types: ["world", "experience"]`（`observation`、`world`、`experience` 中 1–3 个）。`types` 与 `kind` 二选一，同时提供在请求前被拒绝。只有 `code` 按来源标签过滤，未开启代码事实写入时返回空；`types` 不加标签、不改库或返回形状。手动 recall 标签保留，但不是知识页访问控制。旧自动 `recallOptions` 策略已移除，不迁移。
 
 单次调用还可以指定自己的深度与上限：`budget`（`low|mid|high`）和 `max_tokens`（1–1,000,000 的整数）。优先级为：单次参数 → 配置里的显式策略 → 线上的固定默认值（`mid`，并且完全不发送 `max_tokens`，交给服务端默认值）。这两项刻意与自动召回的设置分开——自动召回要适配钩子窗口，而这一次是有人正在等结果：
 
@@ -195,7 +206,7 @@ after settlement. Results are delivered on natural host steps, without an extra 
 | `recallToolBudget`（`HINDSIGHT_RECALL_TOOL_BUDGET`） | `mid` | 显式召回的搜索深度。 |
 | `recallToolMaxTokens`（`HINDSIGHT_RECALL_TOOL_MAX_TOKENS`） | 未设置 | 返回事实文本的上限，1–1,000,000。未设置表示不发送 `max_tokens`。 |
 
-设置页通过与其他标量相同的配置层写入这两项，并且**只从它声明接管的那一刻起**生效：第一次保存时把当时生效的值、以及文件里其余的 `recallOptions` 键一起记下来，因此升级到这个版本本身不会改变会话召回的内容。配置里无法解析的值会被忽略并记录警告，绝不会发到线上。
+设置页通过与其他标量相同的配置层写入这两项，并且**只从它声明接管的那一刻起**生效；无关保存不会接管或改写手动工具策略。配置里无法解析的值会被忽略并记录警告，绝不会发到线上。
 
 ## 工作原理
 
@@ -216,8 +227,8 @@ dsh 宿主                                    浏览器
 
 ```
 会话打开 ── agent/created ─▶ 解析记忆库 · 恢复压缩账本 · 冷启动时播种
-你发出提问 ── agent/pre-step ─▶ 在 reflectPatienceMs 内召回 → 注入（去重）
-慢归纳完成 ── agent/pre-step（后续任一步）─▶ 此时注入一次
+允许的自然事件 ─▶ 已启用触发器 → Attention → 有界召回（单飞）
+agent/pre-step ─▶ 目录前情 + 常驻上下文 · 持久准入就绪自动事实
 模型工作（可能调用 hindsight_* 工具）── session/event ─▶ 折叠账本（每次追加 O(1)）
 轮次结束 ── agent/turn-stopping ─▶ 保留对话记录 · 代码事实（可选）
 dsh 压缩上下文 ── session/event ─▶ 被丢弃的片段保留为 compaction:<session>:<id>
@@ -255,7 +266,7 @@ hindsight · dsh memory
   logs      ~/.hindsight/coding-agents-logs
 ```
 
-`status` 回答的是“这个目录的记忆现在能不能用”，而不是“记忆库里有什么”：先打印生效的自动检索策略（来源、节奏、事实类型、检索深度与 token 上限），再打印三条召回通道各自的深度与上限（没有任何通道运行时显示 `all off`），然后对当前记忆库做一次有界的 `GET` 读取计数。它不列其他记忆库、不接受选择记忆库的参数；服务器没有报告的计数显示为 `—`，报告为 0 的仍然是 `0`。未选择加入的目录、被禁用的记忆库、从未写入过的记忆库是三种不同的输出，而不是同一张空记分板。`hindsight-dsh status --json` 输出同一份数据。
+`status` 回答的是“这个目录的记忆现在能不能用”，而不是“记忆库里有什么”：报告生效的策略及当前记忆库计数；旧 AutoInject / 三通道模式不是当前策略。实际 Attention 查询、搜索与持久投递状态应看召回实时观察器，不要把可用性当作已投递。它不列其他记忆库、不接受选择记忆库的参数；服务器没有报告的计数显示为 `—`，报告为 0 的仍然是 `0`。未选择加入的目录、被禁用的记忆库、从未写入过的记忆库是三种不同的输出，而不是同一张空记分板。`hindsight-dsh status --json` 输出同一份数据。
 
 同样的列表也在设置页——**设置 → Hindsight 记忆 → 记忆库与诊断**——并额外提供报告刻意不做的唯一破坏性操作：删除记忆库。两个入口都只覆盖**本配置档配置的那个记忆库**，加上你在 `manageBanks` 里显式点名的库：没有参数、查询串或“显示全部”能放宽它。服务器答不出的计数显示为 `—`，不会显示成 `0`。
 
@@ -316,7 +327,7 @@ git tag v0.2.0 && git push origin v0.2.0
 | 日志出现 `hindsight: memory disabled — the plugin failed to bind` | 宿主半在绑定时抛错；这是插件 bug，被报告出来而不是让应用启动失败。 |
 | daemon 模式一直不应答 | `uv`/`uvx` 不在 `PATH` 上，或其内嵌 PostgreSQL 在 macOS 上加载不了 Homebrew 的 OpenSSL（`brew install openssl@3`），或本地服务没配模型。守护进程自己的日志在 `~/.hindsight/profiles/<profile>.log`。 |
 | 某个会话没有记忆，但日志看起来干净 | 用 `hindsight-dsh doctor`：绑定行只在绑定**完成**时写入，它缺失（或显示 `FAILED`）本身就是故障。 |
-| 首个提问卡一两分钟后才回答 | 被等待的 `agent/pre-step` 在等一个模型线路很慢的 reflect 归纳。单个步骤最多等 `reflectPatienceMs`；除非你接受这份延迟，否则不要调大。 |
+| Autorecall 没有搜索 | 检查总开关、事件预算、允许来源与查询界限。Attention 出错只用完整的最新允许用户问题；缺失或过大就不搜索。 |
 
 插件日志是 `~/.hindsight/coding-agents-logs/plugin.log`（用 `HINDSIGHT_LOG_FILE` 覆盖），每个进程开头有一行说明生效的模式。`node dist/cli.js doctor` 不需要 dsh 在跑也能打印同样的信息。
 

@@ -10,9 +10,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DICTIONARIES } from "./locales";
+import * as fieldContract from "../fields";
 import { HINDSIGHT_TOOL_IDS, HINDSIGHT_TOOL_CATALOGUE, TOOL_DEFAULT_FIELDS } from "../tool-settings";
 import {
-  AUTO_INJECT_MODES,
   RECALL_BUDGETS,
   REHYDRATE_MODES,
   SERVER_MODES,
@@ -46,7 +46,6 @@ function staticKeys(): string[] {
 function dynamicKeys(): string[] {
   const keys: string[] = [];
   for (const mode of SERVER_MODES) keys.push(`serverMode.${mode}`);
-  for (const mode of AUTO_INJECT_MODES) keys.push(`autoInject.${mode}`);
   for (const mode of REHYDRATE_MODES) keys.push(`rehydrateMode.${mode}`);
   for (const level of LOG_LEVELS) keys.push(`logLevel.${level}`);
   for (const budget of RECALL_BUDGETS) keys.push(`recallBudget.${budget}`);
@@ -84,6 +83,14 @@ function dynamicKeys(): string[] {
 }
 
 describe("the three dictionaries", () => {
+  it("does not export the removed injection selector contract and defaults Autorecall off", () => {
+    expect(fieldContract).not.toHaveProperty("AUTO_INJECT_MODES");
+    expect(fieldContract.DEFAULT_SETTINGS.contextualEnabled).toBe(false);
+    expect(fieldContract.SELECT_FIELDS).not.toHaveProperty("autoInject");
+    for (const field of ["contextualWindow", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "contextualAttentionEnabled",
+      "contextualMinRerankerScoreEnabled", "contextualMinRerankerScore"]) expect(fieldContract.DEFAULT_SETTINGS).not.toHaveProperty(field);
+  });
+
   it("ship the same keys, with no empty text", () => {
     const english = Object.keys(dictionary("en")).sort();
     for (const locale of LOCALES) {
@@ -140,6 +147,25 @@ describe("the three dictionaries", () => {
       expect(copy.checkAgain).toBeTruthy();
       expect(copy["view.overview"]).toBeTruthy();
     }
+  });
+
+  it("documents mandatory Attention and the bounded whole-question embedding-error fallback in every locale", () => {
+    for (const locale of LOCALES) {
+      const copy = dictionary(locale);
+      expect(copy["attention.required"]).toBeTruthy();
+      expect(copy["attention.semanticStatus"]).toBeTruthy();
+      expect(copy["policy.advanced"]).toBeTruthy();
+      for (const field of ["contextualWindow", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "contextualAttentionEnabled",
+        "contextualMinRerankerScoreEnabled", "contextualMinRerankerScore"]) {
+        expect(copy).not.toHaveProperty(field);
+      }
+    }
+    const copy = dictionary("en")["attention.required"]!;
+    expect(copy).toContain("required");
+    expect(copy).toContain("On embedding failure");
+    expect(copy).toContain("latest nonempty whole user question");
+    expect(copy).toContain("if it cannot fit");
+    expect(copy).toContain("no search runs");
   });
 
   it("names a resolved value by what it is, and warns about the restart in every locale", () => {

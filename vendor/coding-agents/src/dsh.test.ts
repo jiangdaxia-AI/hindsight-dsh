@@ -9,8 +9,8 @@
  *   - `lastInjected` dedup drops a block that is NOT in the history the step sends, which would
  *     drop memory instead of avoiding a duplicate copy. The dedup is correct only because dsh keeps
  *     every injected message: an unchanged block is already in effective context.
- * The stub core here stands in for RuntimeCore; the REAL per-turn retrieval is exercised in
- * core/auto-inject.test.ts and core/runtime.test.ts. Nothing in this file talks to a server.
+ * The stub core stands in for page guidance/explicit standing context. Automatic factual recall
+ * is exercised by the contextual adapter/scheduler tests. Nothing here talks to a server.
  *
  * `decision.messages` is this step's CLAIMED BATCH (what the host is about to append), not the
  * whole transcript — so each call below passes only the new message, and `history` is maintained

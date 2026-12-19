@@ -76,10 +76,7 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "pages",
-  autoInjectEveryTurn: true,
   ...AUTORECALL_DEFAULTS,
-  injectTimeoutMs: 40000,
   recallToolBudget: "high",
   recallToolMaxTokens: 9000,
   retainSessions: true,
@@ -168,7 +165,7 @@ describe("settings page safety", () => {
 
   it("does not infer clears from blank untouched form projections", async () => {
     serveConfig({ ...IN_FORCE, apiUrlExplicit: true });
-    const scope = new SparseScope({ adopted: true, apiUrl: IN_FORCE.apiUrl, bankId: IN_FORCE.bankId, injectTimeoutMs: 40000 });
+    const scope = new SparseScope({ adopted: true, apiUrl: IN_FORCE.apiUrl, bankId: IN_FORCE.bankId, recallToolMaxTokens: 40000 });
     const { card, face } = controllerFor(scope);
     await settle();
     // Defensive stale-projection test, NOT a claim that the native model lazily registers fields.
@@ -185,7 +182,7 @@ describe("settings page safety", () => {
     ]);
     expect(scope.value.apiUrl).toBe(IN_FORCE.apiUrl);
     expect(scope.value.bankId).toBe(IN_FORCE.bankId);
-    expect(scope.value.injectTimeoutMs).toBe(40000);
+    expect(scope.value.recallToolMaxTokens).toBe(40000);
     card.dispose();
   });
 
@@ -236,12 +233,10 @@ describe("settings page safety", () => {
     await settle();
     const state = face.hooks.hindsightCard.getSnapshot();
     expect(state.serverMode).toBe("self-hosted");
-    expect(state.autoInject).toBe("pages");
-    expect(state.autoInjectEveryTurn).toBe(true);
     expect(state.contextualEnabled).toBe(false);
     expect(state.effective?.apiUrl).toBe("http://127.0.0.1:8888");
     expect(state.effective?.bankId).toBe("hermes-personal");
-    expect(state.effective?.injectTimeoutMs).toBe(40000);
+    expect(state.effective?.recallToolMaxTokens).toBe(9000);
     expect(state.effective?.source).toBe("file");
   });
 
@@ -259,7 +254,7 @@ describe("settings page safety", () => {
     // No whole-page marker and no copy of the values in force: a first save used to pin twelve
     // fields the user never touched, so later edits of the shared file stopped reaching memory.
     expect(ops.some((op) => op.path[0] === "adopted")).toBe(false);
-    for (const untouched of ["serverMode", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "autoSeed", "logLevel"]) {
+    for (const untouched of ["serverMode", "contextualTriggerNewUser", "contextualEnabled", "recallToolMaxTokens", "autoSeed", "logLevel"]) {
       expect({ untouched, written: ops.some((op) => op.path[0] === untouched) }).toEqual({ untouched, written: false });
     }
     // What the page supplies is exactly the switch it saved, and the page says so.
@@ -315,26 +310,26 @@ describe("settings page safety", () => {
 
   /**
    * The reported bug: the field's Reset link asked the HOST form to reset it, which stages the
-   * inherited/base value — i.e. the configuration in force (`recall`, `40000`, the shared bank).
+   * inherited/base value — i.e. the configuration in force (a manual cap, the shared bank).
    * A user asking for defaults got their own effective config back. Reset must carry the plugin's
    * schema default, and it must not silently move memory when that default is a blank connection.
    */
   it("resets a value field to the schema default instead of the value in force", async () => {
     serveConfig();
-    const scope = new SparseScope({ adopted: true, bankId: "hermes-personal", injectTimeoutMs: 40000 });
+    const scope = new SparseScope({ adopted: true, bankId: "hermes-personal", recallToolMaxTokens: 40000 });
     const { face } = controllerFor(scope);
     await settle();
     // Opening still shows what memory is using; that part is correct.
-    expect(face.hooks.hindsightCard.getSnapshot().effective?.injectTimeoutMs).toBe(40000);
+    expect(face.hooks.hindsightCard.getSnapshot().effective?.recallToolMaxTokens).toBe(9000);
 
-    face.resetField("injectTimeoutMs");
+    face.resetField("recallToolMaxTokens");
     const reset = face.hooks.hindsightCard.getSnapshot();
-    expect(reset.injectTimeoutMs.text).toBe(String(DEFAULT_SETTINGS.injectTimeoutMs));
-    expect(reset.injectTimeoutMs.text).not.toBe("40000");
-    expect(reset.factoryResets).toContain("injectTimeoutMs");
+    expect(reset.recallToolMaxTokens.text).toBe(String(DEFAULT_SETTINGS.recallToolMaxTokens));
+    expect(reset.recallToolMaxTokens.text).not.toBe("40000");
+    expect(reset.factoryResets).toContain("recallToolMaxTokens");
 
     await face.save();
-    expect(scope.value.injectTimeoutMs).toBe(DEFAULT_SETTINGS.injectTimeoutMs);
+    expect(scope.value.recallToolMaxTokens).toBe(DEFAULT_SETTINGS.recallToolMaxTokens);
   });
 
   it("resets a bank to the factory blank, and still asks before memory moves", async () => {
@@ -398,10 +393,10 @@ describe("settings page safety", () => {
     const state = face.hooks.hindsightCard.getSnapshot();
     // The effective view is the file's…
     expect(state.effective?.bankId).toBe("hermes-personal");
-    expect(state.effective?.injectTimeoutMs).toBe(40000);
+    expect(state.effective?.recallToolMaxTokens).toBe(9000);
     // …and the default view is the schema's, never a copy of it.
     expect(state.factoryDefaults.bankId).toBe(DEFAULT_SETTINGS.bankId);
-    expect(state.factoryDefaults.injectTimeoutMs).toBe(DEFAULT_SETTINGS.injectTimeoutMs);
+    expect(state.factoryDefaults.recallToolMaxTokens).toBe(DEFAULT_SETTINGS.recallToolMaxTokens);
     expect(state.factoryResets).toEqual([]);
   });
 
@@ -430,13 +425,13 @@ describe("settings page safety", () => {
     const scope = new SparseScope();
     const { card, face } = controllerFor(scope);
     await settle();
-    card.stage("autoInjectEveryTurn", true);
+    card.stage("contextualEnabled", true);
     await face.save();
     // No resolved read to copy values from, and none invented: the switch the user changed, plus the
     // manifest naming it. "Nothing to compare against" is not a reason to pin the page.
     expect(scope.writes.flat()).toEqual([
-      { op: "set", path: ["autoInjectEveryTurn"], value: true },
-      { op: "set", path: ["ownedFields"], value: JSON.stringify(["autoInjectEveryTurn"]) },
+      { op: "set", path: ["contextualEnabled"], value: true },
+      { op: "set", path: ["ownedFields"], value: JSON.stringify(["contextualEnabled"]) },
     ]);
   });
 

@@ -57,7 +57,6 @@ function clientOf(url: string, extra: Record<string, unknown> = {}): HindsightCl
   return new HindsightClient({
     apiUrl: url,
     bank: "coding-agent::test",
-    recallOptions: { types: ["experience"] },
     ...extra,
   } as never);
 }
@@ -155,7 +154,7 @@ describe("an optional signal closes the request it was given", () => {
 });
 
 describe("the synchronous path keeps its own contract", () => {
-  it("sends the configured recallOptions body and no signal", async () => {
+  it("sends the explicit manual body with no signal", async () => {
     const box = await stub();
     const bodies: unknown[] = [];
     box.handler = (req, res) => {
@@ -164,7 +163,7 @@ describe("the synchronous path keeps its own contract", () => {
       res.end(JSON.stringify({ results: [{ text: "fact" }] }));
     };
     const client = clientOf(box.url);
-    await client.recallRaw("q", client.recallOptions, NO_SIGNAL);
+    await client.recallRaw("q", { types: ["experience"], budget: "mid" }, NO_SIGNAL);
     expect(bodies).toHaveLength(1);
     await box.close();
   });

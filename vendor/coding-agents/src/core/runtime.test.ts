@@ -1,27 +1,12 @@
-/**
- * Tests for RuntimeCore's STEP interface — one call per step, prompt or not.
- *
- * WHY THESE EXIST. The adapter used to ask twice, `onPrompt` + `getInjection`, and only on steps that
- * carried a prompt. That gate was correct only while every memory block was delivered synchronously;
- * the moment a synthesis may arrive LATE, the step that has to deliver it is a tool continuation —
- * the case the gate excluded — so the gate and the guarantee cannot both survive. These tests hold
- * the guarantee: a synthesis that misses its wait is still delivered, on a prompt-less step, once.
- *
- * HERMETIC. The client is a stub, the Config comes from `resolveConfig`, and the diagnostics go to a
- * temp directory, so nothing here touches the network, the user's config or the real diag trail.
- *
- * The session cache is the one thing this runtime derives for itself — `sessionCacheFile` puts it in
- * the OS temp directory under the harness name, where REAL sessions of this plugin also live. Each
- * test therefore takes a session id no real session can have and deletes its cache file afterwards,
- * or a rerun would find the previous run's resolved answer and read it as "nothing to do".
- */
+/** Hermetic runtime tests: page guidance and retention are independent of factual autorecall. */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig, type RawConfig } from "./config";
-import { ReflectError, type HindsightClient } from "./hindsight";
+import { type HindsightClient } from "./hindsight";
 import { RuntimeCore } from "./runtime";
+import { PAGE_ROSTER_TIMEOUT_MS } from "./hook";
 import { readSessionCache, sessionCacheFile } from "./session-cache";
 
 let dir = "";
@@ -81,6 +66,7 @@ function makeCore(
     listPages: 0,
     pageListBudgets: [] as (number | undefined)[],
     recall: 0,
+    searchPages: 0,
   };
   const client = {
     bank: "coding-agent::test",
@@ -94,17 +80,15 @@ function makeCore(
       return { items: opts.pages ?? [] };
     },
     async searchKnowledgePages() {
+      calls.searchPages += 1;
       return [PAGE];
     },
-    async recallObservations(query: string) {
+    async recallRaw(query: string) {
       calls.recall += 1;
       return opts.recall ? opts.recall(query) : [];
     },
   } as unknown as HindsightClient;
   const cfg = resolveConfig({
-    autoInject: "reflect",
-    reflectTimeoutMs: 1_000,
-    injectTimeoutMs: 200,
     pageRefreshEveryTurns: 1,
     ...raw,
   });
@@ -112,30 +96,22 @@ function makeCore(
 }
 
 describe("stepContext", () => {
-  it("delivers a synthesis that missed its wait on a prompt-less step, exactly once", async () => {
-    const gate = deferred<string>();
-    const { core, calls, sessionId } = makeCore(
-      { reflectPatienceMs: 10 },
-      { reflect: () => gate.promise }
-    );
-
-    // The turn itself is not held: the retrieval fallback answers while the synthesis keeps running.
+  it.each([false, true])("never retrieves facts, reflects, or searches page content with autorecall=%s", async contextualEnabled => {
+    const { core, calls, sessionId } = makeCore({ contextualEnabled }, { reflect: async () => "NEVER USED", pages: [PAGE] });
     const first = await core.stepContext(sessionId, "hello");
-    expect(first.context).toContain("The architecture page");
-    expect(first.context).not.toContain("LATE SYNTHESIS");
+    const continuation = await core.stepContext(sessionId);
+    const second = await core.stepContext(sessionId, "again");
+    expect(first.context).toContain("1 knowledge page");
+    expect(first.context).toContain("<hindsight_knowledge>");
+    expect(second.context).toContain("<hindsight_knowledge_refresh>");
+    expect(continuation).toEqual({});
+    expect(calls.reflect).toBe(0); expect(calls.recall).toBe(0); expect(calls.searchPages).toBe(0);
+  });
 
-    gate.resolve("LATE SYNTHESIS");
-    await tick();
-
-    // A tool continuation: no prompt, and the ONLY step that can hand over what finished in between.
-    const second = await core.stepContext(sessionId, undefined);
-    expect(second.context).toContain("LATE SYNTHESIS");
-    // Wrapped as memory, which is what keeps the write-back from re-ingesting it.
-    expect(second.context).toContain("<hindsight_memory>");
-
-    const third = await core.stepContext(sessionId, undefined);
-    expect(third.context).toBeUndefined();
-    expect(calls.reflect).toBe(1);
+  it("requires Attention even when autorecall is off by default", () => {
+    const { core } = makeCore({}, { reflect: async () => "NEVER USED" });
+    expect(core.contextualPolicy.enabled).toBe(false);
+    expect(core.contextualPolicy.config.attention).toMatchObject({ model: "qwen3-embedding-0.6b-q8", maxEntries: 256 });
   });
 
   /**
@@ -144,7 +120,7 @@ describe("stepContext", () => {
    */
   it("does not treat a prompt-less step as a turn", async () => {
     const { core, calls, cfg, sessionId } = makeCore(
-      { reflectPatienceMs: 5 },
+      {},
       { reflect: async () => "MEMORY" }
     );
 
@@ -152,7 +128,7 @@ describe("stepContext", () => {
     expect(calls.listPages).toBe(1); // stale on the first turn
     // The roster runs on the awaited pre-step, so it carries the injection budget rather than the
     // client's generic request cap (see core/hindsight.ts DEFAULT_REQUEST_TIMEOUT_MS).
-    expect(calls.pageListBudgets).toEqual([cfg.injectTimeoutMs]);
+    expect(calls.pageListBudgets).toEqual([PAGE_ROSTER_TIMEOUT_MS]);
 
     await core.stepContext(sessionId, undefined);
     await core.stepContext(sessionId, undefined);
@@ -163,7 +139,7 @@ describe("stepContext", () => {
   });
 
   it("injects the SessionStart preamble on the first turn only", async () => {
-    const { core, sessionId } = makeCore({ reflectPatienceMs: 5 }, { reflect: async () => "MEMORY" });
+    const { core, sessionId } = makeCore({}, { reflect: async () => "MEMORY" });
 
     const first = await core.stepContext(sessionId, "hello");
     expect(first.context).toContain("<hindsight_knowledge>");
@@ -172,42 +148,39 @@ describe("stepContext", () => {
     expect(second.context).not.toContain("<hindsight_knowledge>");
   });
 
-  it("gives EACH session of one cold bank its own first-turn deferral", async () => {
-    // A persistent host runs several sessions over one workspace; the deferral is per-SESSION
-    // (each session's preamble goes in before its own reflect), so the first session taking the
-    // core-level flag must not leave the second one synthesizing straight into a cold bank. The
-    // flag is set here directly: `seedIfCold` derives it from a live bank query whose answer a
-    // hermetic stub cannot steer, and the property under test is the DISTRIBUTION, not the
-    // cold-check.
-    const { core, calls, sessionId: a } = makeCore({ reflectPatienceMs: 5 }, { reflect: async () => "MEMORY" });
-    const b = `runtime-test-${process.pid}-${Date.now().toString(36)}-sibling`;
-    createdCaches.push(sessionCacheFile("dsh", b));
-    (core as unknown as { deferInitialReflect: boolean }).deferInitialReflect = true;
-
-    const first = await core.stepContext(a, "hello from A");
-    expect(first.context).not.toContain("MEMORY"); // deferred: preamble only
-    const second = await core.stepContext(b, "hello from B");
-    expect(second.context).not.toContain("MEMORY"); // ALSO deferred, not just the first session
-    expect(calls.reflect).toBe(0); // neither ran the synthesis
+  it("keeps explicit sessionContext reads once per session when autorecall is off", async () => {
+    const { core, sessionId, calls } = makeCore({ sessionContext: ["page:standing", "mental_model:policy"] }, { reflect: async () => "NEVER USED" });
+    const reads: string[] = [];
+    const client = (core as unknown as { client: HindsightClient }).client;
+    client.getPage = async id => { reads.push(id); return { name: "Standing page", body: "Preserved standing rule" }; };
+    client.getMentalModel = async id => { reads.push(id); return { name: "Policy", content: "Preserved policy" }; };
+    const first = await core.stepContext(sessionId, "hello");
+    expect(first.context).toContain("<hindsight_session_context>");
+    expect(first.context).toContain("Preserved standing rule"); expect(first.context).toContain("Preserved policy");
+    expect((await core.stepContext(sessionId, "again")).context).not.toContain("<hindsight_session_context>");
+    expect(reads).toEqual(["standing", "policy"]); expect(calls.reflect + calls.recall).toBe(0);
   });
 
-  it.each([false, true])("preserves pages, roster and first-turn preamble with contextualEnabled=%s", async contextualEnabled => {
-    const { core, calls, sessionId } = makeCore({ autoInject: "pages", autoInjectEveryTurn: true, contextualEnabled, pageRefreshEveryTurns: 1 }, { reflect: async () => "NEVER USED", pages: [PAGE] });
-    const first = await core.stepContext(sessionId, "first"); const second = await core.stepContext(sessionId, "second");
-    expect(first.context).toContain("The architecture page"); expect(first.context).toContain("<hindsight_knowledge>");
-    expect(second.context).toContain("<hindsight_knowledge_refresh>"); expect(second.context).toContain("The architecture page");
-    expect(calls.recall).toBe(0); expect(calls.reflect).toBe(0);
-  });
-  it.each([false, true])("preserves reflect and page-only failure fallback with contextualEnabled=%s", async contextualEnabled => {
-    const { core, calls, sessionId } = makeCore({ autoInject: "reflect", contextualEnabled }, { reflect: async () => { throw new ReflectError("HTTP 503", 503, false); } });
-    const step = await core.stepContext(sessionId, "hello"); expect(step.context).toContain("The architecture page"); expect(calls.recall).toBe(0); expect(calls.reflect).toBe(1);
+  it("preserves deliberate manual recall and reflect with their independent tool policies", async () => {
+    const { core } = makeCore({ recallToolBudget: "high", recallToolMaxTokens: 321, reflectBudget: "mid", reflectToolTimeoutMs: 45678, recallTimeoutMs: 12345 }, { reflect: async () => "MANUAL REFLECT" });
+    const client = (core as unknown as { client: HindsightClient }).client;
+    const recalls: unknown[] = [], reflections: unknown[] = [];
+    client.recallRaw = async (query, body, opts) => { recalls.push({ query, body, timeout: opts?.timeoutMs }); return ["MANUAL FACT"]; };
+    client.reflect = async (query, opts) => { reflections.push({ query, opts }); return "MANUAL REFLECT"; };
+    const tools = core.toolSpecs();
+    const recall = tools.find(t => t.name === "hindsight_recall_facts")!;
+    const reflect = tools.find(t => t.name === "hindsight_reflect")!;
+    expect(await recall.handler({ query: "manual question", kind: "all" })).toMatchObject({ content: [{ type: "text" }] });
+    expect(await reflect.handler({ query: "manual why" })).toMatchObject({ content: [{ type: "text" }] });
+    expect(recalls).toEqual([{ query: "manual question", body: { budget: "high", max_tokens: 321 }, timeout: 12345 }]);
+    expect(reflections).toEqual([{ query: "manual why", opts: { budget: "mid", timeoutMs: 45678 } }]);
   });
 
   it("resets the cache's turn counter with the in-memory one on dispose", async () => {
     // The preamble boundary reads the in-memory counter; the roster cadence reads the cache
     // file's. A session disposed and resumed under the SAME id used to start at memory-turn-1
     // with a cache saying turn 5 — preamble AND cadence refresh on one step, one apart forever.
-    const { core, sessionId } = makeCore({ reflectPatienceMs: 5 }, { reflect: async () => "MEMORY" });
+    const { core, sessionId } = makeCore({}, { reflect: async () => "MEMORY" });
     const cacheFile = sessionCacheFile("dsh", sessionId);
     await core.stepContext(sessionId, "one");
     await core.stepContext(sessionId, "two");
@@ -223,7 +196,7 @@ describe("stepContext", () => {
 
 describe("retainIfGrown", () => {
   it("retains a snapshot once, no matter how many paths race to submit it", async () => {
-    const { core, sessionId } = makeCore({ reflectPatienceMs: 5 }, { reflect: async () => "MEMORY" });
+    const { core, sessionId } = makeCore({}, { reflect: async () => "MEMORY" });
     const retained: number[][] = [];
     (core as unknown as { client: { retain: (t: number[]) => Promise<void> } }).client.retain = async (turns) => {
       retained.push(turns);
@@ -246,7 +219,7 @@ describe("flush", () => {
     // single Promise.all(snapshot) at entry misses a write-back that started moments earlier.
     // The loop is what makes unload safe: each pass waits for whatever is in the set NOW, and
     // a set that grew again gets another pass.
-    const { core } = makeCore({ reflectPatienceMs: 5 }, { reflect: async () => "MEMORY" });
+    const { core } = makeCore({}, { reflect: async () => "MEMORY" });
     const inFlight = (core as unknown as { inFlight: Set<Promise<void>> }).inFlight;
     const order: string[] = [];
 

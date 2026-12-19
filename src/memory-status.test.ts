@@ -208,65 +208,35 @@ describe("an enabled context reads one bounded stats document", () => {
     const report = await collectStatus(depsOf(createInspectApi(transport)));
     expect(report.state).toBe("unavailable");
     // The truthful local half survives: a network failure must not blank the policy.
-    expect(report.policy.autoInject).toBe("reflect");
+    expect(report.policy).toEqual({ contextualEnabled: false, attention: "required" });
     expect(report.bankId).toBe("coding-agent::demo");
   });
 });
 
-describe("the resolved automatic policy is typed, not echoed", () => {
-  it("reports the runtime's defaults", async () => {
+describe("the sole automatic policy is contextual with required Attention", () => {
+  it("reports automation off by default, without losing the required selector", async () => {
     const { transport } = transportOf(() => respond(404, ""));
     const report = await collectStatus(depsOf(createInspectApi(transport)));
-    expect(report.policy).toEqual({
-      autoInject: "reflect",
-      everyTurn: false,
-      types: ["observation"],
-      budget: "low",
-      maxTokens: 2000,
-    });
+    expect(report.policy).toEqual({ contextualEnabled: false, attention: "required" });
   });
 
-  it("reports configured values, and null types as every type", async () => {
+  it("reports the configured master, not obsolete automatic settings", async () => {
     const { transport } = transportOf(() => respond(404, ""));
-    const cfg = resolveConfig({
-      apiUrl: "http://127.0.0.1:9077",
-      bankId: "coding-agent::demo",
-      autoInject: "pages",
-      autoInjectEveryTurn: true,
-      recallOptions: { types: null, budget: "high", max_tokens: 4096 },
-    });
-    const deps = depsOf(createInspectApi(transport), { cfg });
-    const report = await collectStatus(deps);
-    expect(report.policy).toEqual({
-      autoInject: "pages",
-      everyTurn: true,
-      types: null,
-      budget: "high",
-      maxTokens: 4096,
-    });
-  });
-
-  it("reports an unreadable override as unknown rather than guessing", async () => {
-    const { transport } = transportOf(() => respond(404, ""));
-    const cfg = resolveConfig({
-      bankId: "coding-agent::demo",
-      recallOptions: { types: ["world", 7], budget: "deep", max_tokens: -2 },
-    });
+    const cfg = resolveConfig({ bankId: "coding-agent::demo", contextualEnabled: true,
+      autoInject: "reflect", autoInjectEveryTurn: false, recallOptions: { budget: "high" },
+      contextualAttentionEnabled: false } as never);
     const report = await collectStatus(depsOf(createInspectApi(transport), { cfg }));
-    expect(report.policy.types).toBe("unknown");
-    expect(report.policy.budget).toBe("unknown");
-    expect(report.policy.maxTokens).toBe("unknown");
+    expect(report.policy).toEqual({ contextualEnabled: true, attention: "required" });
   });
 
-  it("honours a bank override resolved before the report", async () => {
+  it("honours a bank-scoped master resolved before the report", async () => {
     const { transport } = transportOf(() => respond(404, ""));
-    const cfg = resolveConfig({
-      bankId: "coding-agent::demo",
-      recallOptions: { budget: "mid" },
-    });
-    // `applyBankConfig` already ran upstream; this asserts the report reads the resolved object.
+    const { applyBankConfig } = await import("../vendor/coding-agents/src/core/config");
+    const base = resolveConfig({ bankId: "coding-agent::demo", contextualEnabled: false,
+      banks: { "coding-agent::demo": { contextualEnabled: true } } });
+    const cfg = applyBankConfig(base, "coding-agent::demo").cfg;
     const report = await collectStatus(depsOf(createInspectApi(transport), { cfg }));
-    expect(report.policy.budget).toBe("mid");
+    expect(report.policy).toEqual({ contextualEnabled: true, attention: "required" });
   });
 });
 
@@ -286,7 +256,9 @@ describe("rendering", () => {
     expect(data?.kind).toBe("status");
     const text = formatInspect(data!);
     expect(text).toContain("memory    available");
-    expect(text).toContain("types observation · budget low · cap 2000 tokens");
+    expect(text).toContain("autorecall off · Session Attention required");
+    expect(text).not.toContain("every message");
+    expect(text).not.toContain("cap 2000");
     expect(text).toContain("observations 12");
     expect(text).toContain("world 3");
     // Not reported is unknown — a dash, not a zero.
@@ -301,7 +273,7 @@ describe("rendering", () => {
     expect(text).toContain("memory    unavailable (not-found)");
     expect(text).not.toContain("observations 0");
     // The policy half is still printed: it is local truth, not a server claim.
-    expect(text).toContain("reflect");
+    expect(text).toContain("autorecall off · Session Attention required");
   });
 
   it("never prints a token or a path from the response body", async () => {

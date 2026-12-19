@@ -1,9 +1,25 @@
 # hindsight-dsh
 
-## Verification snapshot (2026-12-18)
+## Attention-only rework verification (2026-12-19, local working tree)
 
-The implementation tested here is commit `c7d80c1` on `feat/session-attention-mvp`.
-Subsequent documentation-only commits do not imply a new implementation run.
+- Full hermetic regression suite: **1,566 tests / 134 files passed** with an empty
+  temporary Hindsight config and inherited `HINDSIGHT_*` variables removed.
+- TypeScript, build, package contract, host-module import (without invoking
+  `apply`), runtime inventory (**110 files**) and `git diff --check`: passed.
+- Independent frozen-source review: **PASS**, with the obsolete automatic-client
+  seams removed and no open substantive findings. Its targeted tests overlap the
+  full suite; do not add them as independent coverage.
+- No installation, live GUI verification, bank/API experiment, performance or
+  semantic-quality comparison, commit or publication was performed for this rework.
+  The installed profile, connection and bank were not intentionally changed.
+
+## Historical verification snapshot (2026-12-18; `c7d80c1`)
+
+**Historical evidence only — not verification of the current Attention-only rework.**
+All counts, quality comparisons and performance measurements in this section refer
+only to commit `c7d80c1` on `feat/session-attention-mvp`, including references below
+to “current” code/selector. They must not be used as current test or deployment results.
+Subsequent code or documentation changes require their own verification.
 [GitHub Actions passed for that commit](https://github.com/jiangdaxia-AI/hindsight-dsh/actions/runs/50354954439).
 
 | Layer | Observed result | What it establishes |
@@ -102,20 +118,28 @@ not extra fixtures silently bundled in the npm package. Reproducing semantic
 results additionally requires the same frozen inputs, model route/settings and
 source/provenance checks; the normal unit suite does not reproduce those numbers.
 
-## Contextual automatic recall (opt-in)
+## Autorecall with Session Attention (explicit opt-in)
 
-### Session Attention MVP (opt-in)
+Session Attention is the **only automatic retrieval path**. Set
+`contextualEnabled: true` and explicitly enable the desired event triggers to use
+it; the master and all eight triggers default to off. Attention is mandatory,
+not a separate switch or an optional last-N alternative. It selects bounded
+semantic context from the retained, source-permitted session journal. No extra
+LLM, learned attention model, Hindsight bank, model deployment or memory
+post-filter is introduced.
 
-`contextualAttentionEnabled: true` replaces last-N query selection with a bounded
-semantic selection over the retained, permitted session journal. The journal and
-its last-N viewer remain intact across turns. No extra LLM, learned attention
-model, Hindsight bank, model deployment or memory post-filter is introduced.
+Legacy AutoInject automatic reflect/page searches, A/B/C channels, cadence
+settings and their compatibility UI are removed without migration. Old settings
+do not enable the new engine. Manual recall/reflect and knowledge-page tools,
+automatic knowledge-page roster/preamble refresh, explicit standing
+`sessionContext` reads, retention, compaction and bank/routing remain available.
+A roster refresh lists pages; it is not a goal-based automatic page search.
 
 The existing OpenAI-compatible embedding service is used directly. Defaults:
 
 ```json
 {
-  "contextualAttentionEnabled": false,
+  "contextualEnabled": false,
   "contextualAttentionEndpoint": "http://127.0.0.1:8891/v1",
   "contextualAttentionModel": "qwen3-embedding-0.6b-q8",
   "contextualAttentionTimeoutMs": 10000,
@@ -128,21 +152,26 @@ The existing OpenAI-compatible embedding service is used directly. Defaults:
 Optional `contextualAttentionApiKey` authenticates only to that endpoint. Configure
 only a trusted endpoint: permitted dialogue text is sent there for embeddings.
 The configured endpoint must be an HTTP(S) `/v1` base; redirects are rejected.
-Enabling attention alone does not enable autorecall or its independent triggers.
+Saving an endpoint, enabling the master or changing any setting never starts a search.
+The next genuine configured event may evaluate its enabled triggers.
 
-All these settings are available in **Hindsight → Recall → Session Attention**:
-selection controls (focus entries, selected entries, candidate history), followed by
-connection controls (endpoint, model, timeout in milliseconds, optional secret API
-key). The effective key's presence is shown without returning its value; leaving
-the credential input blank preserves it. A stored profile key can be removed
-explicitly. Disabled controls retain their settings.
+In **Settings → Hindsight → Recall**, the main controls show the Autorecall master,
+source admission, the mandatory-Attention/fallback explanation, all eight event
+trigger levels and their renewal/new-entry thresholds. If the master is on but
+every trigger is off, an accessible warning explains that no searches will run.
+A collapsible **Advanced** area contains the query bound, Attention selection/
+connection bounds and the optional native final-score floor. No legacy compatibility controls are shown.
+The optional credential is secret: presence can be shown without returning its
+value; leaving it blank preserves the saved key, and removal is explicit.
 
 The form and runtime share validation: `focus ≤ selected ≤ candidate history`.
 Contradictory values are rejected, not silently clamped. A partial page override
 is merged with file configuration before runtime cross-field validation. Saving
-or resetting controls never starts a search. The existing last-N viewer is labelled
-as the fallback buffer, not a preview of semantic selection. Score weights remain
-algorithm constants, not tuning controls.
+or resetting controls never starts a search. There is no configurable last-N
+selector or window limit; candidate history is bounded by
+`contextualAttentionMaxEntries`. Score weights remain algorithm constants, not
+tuning controls. The policy summary is labelled **Draft**, not running state;
+Overview separately shows the saved effective payload with unknown-value markers.
 
 Selection combines cosine similarity to recent focus (cross attention), bounded
 one-hop semantic neighbor propagation (self attention), and journal-order recency
@@ -176,71 +205,47 @@ per session engine and rebuilt after restart; original text remains in the durab
 journal. At most 512 candidate entries, 16 focus entries, 4096 dimensions, 32 inputs
 per HTTP batch and an 8 MiB streamed response are accepted. Selection has one total
 timeout. Oversized input, invalid vectors, HTTP errors or timeouts produce a
-content-free `attention fallback` diagnostic and use a bounded, model-free fallback.
-This starts from last N permitted entries but replaces its oldest secondary entry
-with the latest user if necessary. The user stays whole under both query bounds;
-if it cannot fit, recall abstains. No-user fallback packs only whole entries or
-complete units, rather than prefix truncating. Attention-disabled legacy last-N
-behavior is unchanged. No automatic embedding retry runs without a new natural
-recall event. The current
-query bound can still remove older selected text; inspect actual query provenance
-rather than assuming every selected/embedded entry reached Recall.
+content-free `attention fallback` diagnostic. The **only** error fallback is the
+latest nonempty, source-permitted user question, whole and role-labelled within
+both query bounds. No assistant/tool history is packed into it. If there is no
+permitted user question, or the whole question cannot fit, no search is sent.
+There is no attention-disabled last-N path and no automatic embedding retry
+without a new natural recall event. Inspect final query provenance rather than
+assuming every selected/embedded entry reached Recall.
 
-The read-only live viewer separates the last-N buffer from the actual latest
-dispatched query and shows preparation/search/error state, empty versus stored
+The read-only live viewer separates its fixed 12-entry diagnostic buffer from
+the actual latest dispatched query and shows preparation/search/error state, empty versus stored
 results, pending unique facts and durable admitted IDs. A started search with no
 recorded success after restart is incomplete, not an actively running request.
 Stored counts reflect the 4 KiB whole-fact result envelope, not raw server rows.
 No fact text or embedding credentials enter these diagnostics; opening the viewer
-never triggers retrieval, flushes storage or wakes the model. Inactive attention
-settings remain editable so an invalid draft does not trap disabled controls.
+never triggers retrieval, flushes storage or wakes the model. Attention settings
+remain editable while Autorecall is off so an invalid draft does not trap controls.
 
 The MVP does not alter durable result admission, fact-ID deduplication, manual
 memory tools or existing banks. Semantic relevance and end-to-end answer quality
-are not established by unit tests alone. Rollback: disable
-`contextualAttentionEnabled`; no journal migration is required.
+are not established by unit tests alone. To stop automation, disable
+`contextualEnabled`; this stops new capture/search/delivery without erasing stored
+state. No journal migration is required.
 
 ### Optional minimum final score (RRF trial)
 
 `contextualMinFinalScoreEnabled` (default `false`) and `contextualMinFinalScore`
 (default `0`, any finite nonnegative number) send native `min_scores.final` for
-contextual autorecall. Explicit zero is preserved. This floor is independent of
-`contextualMinRerankerScoreEnabled`; both can be combined, or omitted when off.
-It does not change manual recall tools or toggle the backend reranker.
+Attention autorecall. Explicit zero is preserved; the filter is omitted when off.
+It does not change manual recall tools, bank configuration or the backend reranker.
 
 The final score reflects native ranking after fusion and any reranking/time
 adjustments. It is **not a probability or a universal 0–1 scale**. When bank-level
 reranking is disabled this is the native fused/final score; it is not guaranteed
 to equal a raw RRF formula. A high score can still occur on an unrelated query,
-so threshold tuning must use relevance-labelled positive and negative cases,
-not assume that a value such as 0.5 means 50% confidence. Reranker disabling is
-a separate native bank setting affecting every client of that shared bank.
+so a value such as 0.5 must not be read as 50% confidence. The existing optional
+floor is retained without threshold tuning or bank/reranker changes in this rework.
 
-### Optional minimum reranker score
-
-The Autorecall tab exposes `contextualMinRerankerScoreEnabled` (default `false`)
-and `contextualMinRerankerScore` (default `0`, finite range 0–1). When enabled,
-contextual recall sends the native request-local `min_scores: { reranker: value }`;
-when disabled it omits that filter, even if a threshold remains saved. Explicit
-zero is valid. Manual recall tools and bank-wide configuration are unchanged.
-
-The backend applies this inclusive (`>=`) floor after reranking and before output
-limits. It is not a probability, final ranking score, or page-search score;
-absolute scores are not calibrated across queries, and relevant facts can score
-as low as 0.001. Native backend support is required: rank-position rerankers can
-reject the option, and backend failover to a rank-based provider may ignore it.
-The plugin does not retry an error with the filter silently removed. A successful
-empty response still marks that query's participants searched; changing the
-setting alone does not trigger a new search or refilter already pending results.
-
-The **Autorecall** tab turns contextual automatic recall on: `contextualEnabled` is the master
-switch (off by default), and eight independent triggers — new user text, new assistant text, new
-tool title, first non-empty context, window renewal, new entries, step end, turn end — each carry
-their own `off`/`low`/`mid`/`high` level, all off by default. Sources (`user_text`,
-`assistant_text`, `tool_title`) only decide what enters the session buffer; enabling one never
-requests a recall. Engineering starting defaults are 12 permitted entries across turns, a 2000
-Unicode-code-point labelled query and all three sources admitted. These are implementation
-defaults, not user-approved tuning recommendations.
+Source admission and independent natural-event triggers are documented in the
+[policy reference](#autorecall-policy-reference) below. All sources are admitted
+by default, but source enablement never requests recall. The query envelope and
+selection bounds are engineering defaults, not user-approved tuning recommendations.
 
 Prerequisites: public DSH `sessions`, `sessionPersistence`, `storageDomain` and `tools` services,
 a durable routed storage backend and a real session-history checkpoint writer. The domain API
@@ -266,8 +271,9 @@ client validates the parsed response, not a streaming HTTP body-size cap.
 Namespace isolation assumes a fixed tenant for an endpoint and bank. Endpoint identity contains no
 credential/token hash. Do not reuse the same endpoint/bank for a different tenant. No cross-process
 writer safety or remote exactly-once consumption is promised. There is no supported automatic archive
-sidecar-delete hook; disposal releases handles, not durable records. Compaction handling, semantic
-or textual dedup, automatic topics, additional triggers and event-specific budgets remain deferred.
+sidecar-delete hook; disposal releases handles, not durable records. Contextual-journal
+compaction handling, semantic or textual dedup, automatic topics, additional triggers
+and event-specific budgets remain deferred; existing session compaction recovery is preserved.
 Diagnostics must remain content-free; do not log queries, facts or secrets. Synthetic native/PTC
 inner-call event coverage does not claim a full live Agent/PTC runtime deployment test.
 
@@ -279,8 +285,8 @@ own settings page.
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 A repository has a memory: what it did, what it decided, what it learned the hard way. `hindsight-dsh`
-gives that memory to the coding agent — as recall on the first prompt of a session, as a knowledge
-preamble, and as a set of `hindsight_*` tools. The memory engine is
+gives that memory to the coding agent — through explicitly enabled Attention
+autorecall, a knowledge-page roster/preamble, and `hindsight_*` tools. The memory engine is
 [Hindsight](https://github.com/vectorize-io/hindsight); this package is the dsh face of it, and owns
 the coding-agent runtime it runs on.
 
@@ -323,14 +329,17 @@ by a model, and retrieved on demand — without the user ever configuring a memo
   profile.
 - **Never blocks the host.** Every lifecycle listener fails open, and so does plugin binding: a
   failure disables memory and writes one line to the plugin log instead of failing the application's
-  boot. Recall is bounded by `reflectPatienceMs`, so a slow synthesis is delivered on a later step
-  rather than waited for on the critical path.
+  boot. Attention preparation and recall are bounded; ready automatic facts are
+  delivered only on a natural model step, never by waking the model.
 - **Local by default.** A fresh profile starts in `daemon` mode, which runs a Hindsight server on the
   machine, so no account is needed.
 - **Visible.** `/hindsight` and `hindsight-dsh` report which bank a repository resolves to, what is
   in it, and whether it is healthy — read-only, without spending a model turn.
 
 ## Screenshots
+
+These screenshots are historical illustrations, not verification of the current
+settings layout or automatic retrieval behavior.
 
 ### Settings page
 
@@ -345,8 +354,9 @@ by a model, and retrieved on demand — without the user ever configuring a memo
 
 ![Historical context retrieved asynchronously at session start](docs/images/session-async-retrieval.png)
 
-A session opens: historical context is retrieved asynchronously, and the knowledge pages that match
-the goal arrive before the first prompt.
+Historical screenshot: the former session-start automatic page search is removed.
+Current sessions retain the page roster/preamble; retrieval uses explicit tools or
+opted-in Attention autorecall.
 
 | | |
 |---|---|
@@ -427,13 +437,12 @@ The card then reports what happened: ready, with the service URL and the model i
 with the reason and a retry. A profile pointed at `self-hosted` or `cloud` offers **Check** for the
 configured server — it is never silently moved to the local service.
 
-The section has four views over one unsaved draft: **Overview** (the status projection, the project
-libraries, and a short snapshot of the configuration in force), **Memory** (delivery, the three
-recall channels and their caps, write-back), **Connection** (mode, endpoint, bank, the local model)
-and **Diagnostics** (manual reachability plus the technical values). Switching a view keeps the
-draft; Save is the same form footer in every view. When the host resolves all three recall channels
-to `off`, Overview and Memory say so explicitly: automatic memory will not add anything to the
-prompt, even though the first-prompt setting still reads "Recalled memories".
+The section has five views over one unsaved draft: **Overview**, **Recall**,
+**Retain**, **Tools** and **Connection**. Recall contains the sole Attention
+Autorecall engine with main controls and collapsible advanced settings. Tools
+contains explicit recall/reflect and knowledge-page controls. Switching views
+keeps the draft; Save/Discard is shared. Autorecall is off until explicitly enabled;
+retention, tools and the roster/preamble are separate facilities.
 
 > **Use a flash model.** Fact extraction and consolidation are frequent, short-context calls, so a
 > cheap, fast **flash-series** model is the right choice — `qwen3.8-flash`, `hy4-flash`, and the
@@ -454,13 +463,7 @@ every session of that profile.
 | Daemon port | 9077 | The local daemon's port. A healthy server already there is adopted. |
 | uv directory | — | Where `uv`/`uvx` live, when dsh cannot find them. Blank searches the usual install locations. |
 | Local service model | Follow dsh | Which of dsh's already-configured models the **local** service extracts facts with. It reuses that model's endpoint and key; there is no separate provider/base-URL/key to maintain. |
-| First prompt receives | A reflect synthesis | `reflect`, `pages`, `recall` or `nothing`. |
-| Retrieval on every turn (`autoInjectEveryTurn`) | off | Repeats `pages` or raw `recall` for each user turn; `reflect` and `none` ignore it. The saved value survives changing modes. |
-| Automatic retrieval timeout (`injectTimeoutMs`) | 7000 ms | Deadline for automatic retrieval, including a background request. Reflect synthesis has its own budgets below. |
-| Recall in the background | off | With `recall`, the legacy shortcut for the prompt channel. Explicit channel depths below are independent of it and supersede it. A ready result can only be appended to a later natural step of the same turn. |
-| Synchronous recall depth / cap | low / 2000 | Channel A: the retrieval awaited before a step's first model call. `off` leaves the step to the background channels. |
-| Background prompt depth / cap | off / 2000 | Channel B: the same user prompt asked without holding the step, delivered later in the turn. Runs alongside A. |
-| Background assistant depth / cap | off / 2000 | Channel C: committed intermediate tool-call text of the same turn. Shares one flight per session with B; both are skipped, never queued, when the host's four transports are busy. |
+| Autorecall master (`contextualEnabled`) | off | The only automatic retrieval path uses mandatory Attention; independent event triggers also default off. |
 | Write sessions back | on | Store each completed exchange. |
 | Survive context compaction | on | Keep what compaction removes recoverable. |
 | Retain code changes | off | One code-grounded fact per turn that changed files. |
@@ -477,46 +480,47 @@ once, it projects *nothing*: a hand-configured shared file stays in force untouc
 save, a text field left blank is *omitted* rather than written as empty, so the file still supplies
 endpoints, tokens and bank ids the page does not name.
 
-## Autorecall: contextual automation only
+## Autorecall policy reference
 
-The separate **Autorecall** tab controls automatic fact retrieval. The previous A/B/C channels,
-legacy modes and their settings/environment variables are removed, with **no migration**.
-Manual recall/reflect, knowledge pages, retention, compaction and bank management are unchanged.
-`autoInject` now selects only `pages`, `reflect`, or `none`; it is independent of Autorecall.
-Reflect fallback searches knowledge pages only, never raw facts.
+The Attention engine and its safety/fallback behavior are described above. The
+following settings control admission and natural-event triggering, not a second
+retrieval mode:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `contextualEnabled` | false | Master: off prevents new intake, searches and delivery. Stored state is not erased. |
-| `contextualUserText`, `contextualAssistantText`, `contextualToolTitle` | true | Independent admission to one session buffer; admission itself is not a search trigger. |
-| `contextualWindow` | 12 | Last permitted entries (1–1000), shared across turns and sources. |
+| `contextualEnabled` | false | Off prevents new intake, searches and delivery; stored state is not erased. |
+| `contextualUserText`, `contextualAssistantText`, `contextualToolTitle` | true | Independent source admission; admission alone never requests a search. |
 | `contextualQueryChars` | 2000 | Query code points including labels (18–100000). |
 | `contextualRenewalPercent` | 100 | Renewal threshold X (1–100%). |
 | `contextualNewEntries` | 3 | New bounded participants threshold K (1–1000). |
 
-Each independent trigger has the accessible slider levels `off`, `low`, `mid`, `high`, all default
-`off`: `contextualTriggerNewUser`, `contextualTriggerNewAssistant`, `contextualTriggerToolTitle`,
-`contextualTriggerFirstNonempty`, `contextualTriggerWindowRenewal`, `contextualTriggerNewEntries`,
-`contextualTriggerStepEnd`, `contextualTriggerTurnEnd`. Colliding reasons make one search at the
-maximum enabled level. Sources never select a trigger budget; editing settings never searches.
-All sources off warns and cannot create an empty query.
+Each independent trigger has `off`, `low`, `mid`, `high` levels, all default `off`:
+`contextualTriggerNewUser`, `contextualTriggerNewAssistant`,
+`contextualTriggerToolTitle`, `contextualTriggerFirstNonempty`,
+`contextualTriggerWindowRenewal`, `contextualTriggerNewEntries`,
+`contextualTriggerStepEnd`, `contextualTriggerTurnEnd`. Colliding reasons make one
+search at the maximum enabled level. All sources off warns and cannot create an
+empty query. Editing or saving settings never searches.
 
-Thresholds use the final bounded query participants **I**, not the whole buffer. **P** is the previous
-successful I and **S** the union of successful I in the active backend/bank namespace. Every request
-requires nonempty I and fresh participants I−S. First-nonempty requires no previous successful
-search; renewal is `100 × |P−I| / |P| >= X`; new entries requires `|I−S| >= K`. Empty successful
-results still mark participants; errors mark none. Replayed history does not itself trigger.
-Only one physical request runs per session: natural events during it coalesce and are re-evaluated
-after settlement. Results are delivered on natural host steps, without an extra inference.
+The observer has a fixed 12-entry diagnostic cap, not a configurable retrieval
+window. Attention candidate history uses `contextualAttentionMaxEntries`; renewal
+uses final bounded query participants **I**, not the observer or all journal entries.
+**P** is the previous successful I and **S** the union of successful I in the active
+backend/bank namespace. First-nonempty requires no previous successful search;
+renewal is `100 × |P−I| / |P| >= X`; new entries requires `|I−S| >= K`.
+Exact successful wire snapshots at equal/lower depth are suppressed; a genuine
+configured event may search a changed snapshot or upgrade its depth. Successful
+empty results still mark participants; errors mark none. Replayed history does not
+trigger. One physical preparation/search runs per session; natural events coalesce
+and are re-evaluated after settlement. Delivery uses natural host steps only.
 
-**The two reflection budgets** are deliberately not on the page — they are measurements about your
-model route, not preferences. Both live in `~/.hindsight/coding-agent.json` (or as
-`HINDSIGHT_REFLECT_PATIENCE_MS` / `HINDSIGHT_REFLECT_TIMEOUT_MS`):
+## Explicit memory tools
 
-| Key | Default | Meaning |
-|---|---|---|
-| `reflectPatienceMs` | 5000 | How long one step waits for that session's synthesis of the bank's history. After that the step is answered from a knowledge-page search and the synthesis is left running. `0` never waits. |
-| `reflectTimeoutMs` | 20000 | How long the synthesis may take to *succeed*. A slow model route needs this in the minutes. |
+Manual `hindsight_reflect` uses `reflectToolTimeoutMs`; there is no automatic
+reflect synthesis, patience budget or fallback page search. Standing
+`sessionContext` reads and the automatic page roster/preamble remain independent
+of Autorecall. Roster refresh uses an internal fixed 7000 ms deadline, not a
+configurable automatic-retrieval timeout.
 
 **The recall tool's deadline** is the same kind of measurement, and it used to be a constant:
 `hindsight_recall_facts` waited 20 s, while `budget: "mid"` recall on a populated bank measures
@@ -527,27 +531,19 @@ model route, not preferences. Both live in `~/.hindsight/coding-agent.json` (or 
 |---|---|---|
 | `recallTimeoutMs` | 120000 | How long `hindsight_recall_facts` waits for the server. Keep it below `reflectToolTimeoutMs`: a recall that needs a synthesis-sized budget is a symptom, not a setting. |
 
-**Choosing which facts a recall returns.** There are two independent surfaces, and they do not share
-a request body:
-
-- **Automatic recall** (`autoInject: "recall"`, and the reflect fallback) sends the configured
-  `recallOptions` — `types` (`["observation"]` by default, a mixed list, or `null` for every class),
-  `budget` (`low`) and `max_tokens` (`2000`), merged over the runtime defaults. It is meant to fit a
-  hook window, so its default is the narrow, cheap one; a bank with consolidation off never grows
-  observations, and those set `{"types": ["world", "experience"]}` or `{"types": null}`.
-- **Explicit recall** (`hindsight_recall_facts`, called by the model on purpose) takes a `kind`
-  preset — `code`, `preference`, `experience`, `all` — or the canonical classes directly:
-  `types: ["world", "experience"]` (1–3 of `observation`, `world`, `experience`). `types` and `kind`
-  are alternatives: sending both is refused before any request, because each one would silently
-  narrow or discard the other. `code` remains the only selector that filters by provenance tag, so
-  it keeps returning nothing until code-fact ingestion is enabled; `types` never adds a tag filter,
-  never changes the bank, and never changes the result shape.
+**Choosing which facts an explicit recall returns.** `hindsight_recall_facts`
+accepts a `kind` preset — `code`, `preference`, `experience`, `all` — or canonical
+`types: ["world", "experience"]` (1–3 of `observation`, `world`, `experience`).
+`types` and `kind` are alternatives; sending both is refused before a request.
+Only `code` filters by provenance tag, so it returns nothing until code-fact
+ingestion is enabled. `types` adds no tag filter, changes no bank and preserves
+the result shape. Manual recall tags remain available; they are not page access
+control. Legacy automatic `recallOptions` policy is removed, not migrated.
 
 A call may also name its own depth and cap: `budget` (`low|mid|high`) and `max_tokens` (an integer
 1–1,000,000). Precedence is per-call argument → the configured explicit policy → the invariant wire
 default (`mid`, and NO `max_tokens` key at all, so the server's own default applies). These are
-separate settings from the automatic ones on purpose — the automatic body must fit a hook window,
-while a caller is waiting on this one:
+the explicit tool settings, independent of Autorecall:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -555,9 +551,8 @@ while a caller is waiting on this one:
 | `recallToolMaxTokens` (`HINDSIGHT_RECALL_TOOL_MAX_TOKENS`) | unset | Cap on the returned fact text, 1–1,000,000. Unset sends no `max_tokens`. |
 
 The settings page writes these through the same config layers as every other scalar, and **owns them
-only from the moment it claims them**: the first save stores the values then in force together with
-the file's other `recallOptions` keys, so upgrading to a build with these fields cannot change what a
-session recalls. An unreadable stored value is ignored with a warning — it never reaches the wire.
+only from the moment it claims them**: unrelated saves do not claim or rewrite
+the manual tool policy. An unreadable stored value is ignored with a warning — it never reaches the wire.
 
 **Which banks the reports may touch** (`manageBanks`, or `HINDSIGHT_MANAGE_BANKS` as a
 comma-separated list) defaults to empty, meaning exactly the bank this profile resolves to. Name
@@ -585,8 +580,8 @@ costs that one effect, never the turn:
 
 ```
 session opens ── agent/created ─▶ bank resolved · compaction ledger restored · seed if cold
-you send a prompt ── agent/pre-step ─▶ recall within reflectPatienceMs → block injected (deduped)
-a slow synthesis lands ── agent/pre-step (any later step) ─▶ injected then, once
+permitted natural event ─▶ enabled trigger → Attention → bounded recall (single flight)
+agent/pre-step ─▶ roster/preamble + standing context · admit ready automatic facts durably
 model works (may call hindsight_* tools) ── session/event ─▶ ledger folded (O(1) per append)
 turn completes ── agent/turn-stopping ─▶ transcript retained · code facts (opt-in)
 dsh compacts ── session/event ─▶ dropped spans retained as compaction:<session>:<id>
@@ -631,24 +626,13 @@ hindsight · dsh memory
   logs      ~/.hindsight/coding-agents-logs
 ```
 
-```console
-$ hindsight-dsh status
-hindsight status · /Users/me/work/api
-  repo      coding-agent::api
-  memory    available
-  policy    recall · first prompt · types observation · budget low · cap 2000 tokens
-  channels  sync low, cap 2000 · background prompt off · background assistant off
-  facts     observations 42 · world 6 · experience —
-  records   documents 7 · pending 0 · last write 2026-10-14 15:01
-```
-
-`status` is the one report that answers "is memory working HERE" rather than "what is in the bank":
-it prints the resolved automatic policy (source, cadence, fact types, depth and token cap), then each
-recall channel's own depth and cap (`all off` when no channel runs), then one bounded `GET` of the
-current bank's counters. It never lists other banks, never accepts a bank
-selector, and prints a counter the server did not report as `—` — a zero it did report stays `0`. An
-opted-out directory, a disabled bank and a bank that has never been written to are three different
-lines, not one empty scoreboard. `hindsight-dsh status --json` emits the same report as data.
+`status` answers whether memory is available for this directory and reports the
+resolved policy and current bank counters; removed AutoInject/channel modes are
+not current policy. It never lists other banks or accepts a bank selector. A
+counter the server did not report is `—`; an answered zero stays `0`. Opted-out,
+disabled and never-written banks are distinct states. `hindsight-dsh status --json`
+emits the report as data. Use the Recall live observer for actual Attention query,
+search and durable-delivery state rather than treating availability as delivery.
 
 The same listing is on the settings page — **Settings → Hindsight → Project libraries** — where it
 also carries the one destructive action the reports deliberately do not: deleting a bank. **Both
@@ -729,8 +713,6 @@ These advanced shared-config fields do not silently become page-owned on an unre
 | `apiHeaders` | `{}`; fixed secret headers, `HINDSIGHT_API_HEADERS` JSON object; bearer token wins over case-insensitive configured Authorization |
 | `writeTools` | `true`; false hides capture/ingest and their guide instructions, not automatic retention |
 | `sessionContext` | `[]`; ordered `page:<id>`, `mental_model:<id>`, bare model id; parallel stored reads, once/session, bounded5s |
-| `injectQueryMaxChars` | unset; positive search/recall query cap, not reflect prompt truncation |
-| `autoInjectEveryTurns` | `0`; retrieval source cadence/current prompt, reflect remains once/session; old `autoInjectEveryTurn` still honored |
 | `toolGuideMoments` | unset; replace search trigger examples only, never crediting requirements |
 | `pageScope` | unset; explicit source-query scoping sentence; empty string intentionally removes default scope |
 | `keepToolInputs` | `{}`; tool name → input field or `{field,match}` regex, optional named `text` capture; bounded and injection-stripped |
@@ -767,7 +749,7 @@ settings section is held to.
 | `hindsight: memory disabled — the plugin failed to bind` | The host half threw while binding; a bug in the plugin, reported instead of failing the app's boot. |
 | Daemon mode never answers | `uv`/`uvx` is not on `PATH`, or its embedded PostgreSQL cannot load Homebrew's OpenSSL on macOS (`brew install openssl@3`), or no model is configured for the local server. The daemon's own log is `~/.hindsight/profiles/<profile>.log`. |
 | A session has no memory but the log looks clean | `hindsight-dsh doctor`: a bind line is written only when the bind **completed**, so its absence (or a `FAILED` line) is the failure itself. |
-| The first prompt hangs for a minute, then answers | The awaited `agent/pre-step` is waiting on a reflect synthesis whose model route is slow. A step waits at most `reflectPatienceMs`; raise it only if you accept the latency. |
+| Autorecall sends no search | Check the master and event trigger levels, admitted sources and query bounds. An Attention failure uses only a whole permitted latest user question; missing/oversized user text means no search. |
 
 The plugin's log is `~/.hindsight/coding-agents-logs/plugin.log` (override with
 `HINDSIGHT_LOG_FILE`), and it starts with one line per process naming the mode in force.

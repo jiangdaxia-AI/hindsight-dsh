@@ -5,7 +5,7 @@ afterEach(()=>vi.restoreAllMocks());
 describe("P04 native registration is descriptive, execution caller-bound",()=>{
  it("disabled launch still registers; absent caller never guesses; caller A/B bind distinct banks",async()=>{
   const defs:any[]=[];const cleanups:(()=>void)[]=[];
-  const release=ownRuntimeConfigSource(()=>({serverMode:"self-hosted",apiUrl:"https://synthetic.invalid",bankIdTemplate:"{project}",autoSeed:false,codebaseSurvey:false,retainSessions:false,paths:{[process.cwd()]:{disabled:true}}}));
+  const release=ownRuntimeConfigSource(()=>({serverMode:"self-hosted",apiUrl:"https://synthetic.invalid",bankId:"",bankIdTemplate:"{project}",autoSeed:false,codebaseSurvey:false,retainSessions:false,paths:{[process.cwd()]:{disabled:true}}}));
   const fetch=vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("network prohibited"));
   const list=vi.spyOn(HindsightClient.prototype,"listPages").mockImplementation(async function(this:HindsightClient){return [{id:this.bank,name:this.bank}];});
   const ctx={on(){},effect(fn:()=>any){const cleanup=fn();if(cleanup)cleanups.push(cleanup);},inject(deps:string[],fn:(ctx:any)=>void){if(deps.includes("tools"))fn({tools:{register(def:any){defs.push(def);}}});}};

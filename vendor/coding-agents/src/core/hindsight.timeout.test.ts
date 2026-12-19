@@ -6,7 +6,7 @@
  * drops undici's own header/body timeouts so that cap is the sole authority — a combination nobody
  * can see by reading a call site, and one a future refactor can silently undo (`fetch` alone has no
  * deadline at all; undici's default is minutes). `reflect` additionally has to report a deadline as a
- * named, retryable failure rather than a generic abort, because the hook path branches on that.
+ * named timeout failure rather than a generic abort for deliberate manual calls.
  *
  * HERMETIC, but with a REAL server: a socket that accepts and never answers is the only way to test a
  * timeout without mocking the very thing under test. It never leaves one open — every case either
@@ -49,16 +49,14 @@ describe("request deadlines", () => {
     expect(ms(t0)).toBeLessThan(2_000);
   });
 
-  /** The hook path retries or falls back on this flag, so it has to be set on OUR deadline — a bare
-   *  abort would read as an unknown error and skip the retrieval fallback. */
-  it("marks a timed-out reflect as timed out and fallback-eligible", async () => {
+  /** Deliberate manual calls retain an inspectable timeout, not a generic abort. */
+  it("marks a timed-out manual reflect with its typed timeout flag", async () => {
     const error = await client()
       .reflect("q", { timeoutMs: 150 })
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ReflectError);
     expect((error as ReflectError).timedOut).toBe(true);
-    expect((error as ReflectError).fallbackEligible).toBe(true);
   });
 
   /** The roster runs on the awaited pre-step, so it must honour the budget its caller names rather

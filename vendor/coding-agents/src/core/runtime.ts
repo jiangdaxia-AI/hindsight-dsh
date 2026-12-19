@@ -1,32 +1,6 @@
-/**
- * Host adapter runtime for PERSISTENT-PLUGIN harnesses (opencode, opencode2, Kilo, Cline, dsh, pi,
- * Prime Agent — every host that loads us once and keeps us). It delegates SessionStart and
- * prompt behavior to the same core lifecycle as fresh-process hook harnesses; this class keeps only
- * the host-specific injection, toast, and incremental-transcript responsibilities.
- *
- * A harness adapter feeds it three normalized events and reads values back:
- *   - seedIfCold(repoPath)          : plugin load -> cold-check auto-seed (the page preamble is
- *                                     NOT computed here; stepContext builds it per session)
- *   - stepContext(sessionId, prompt): EVERY step -> this step's injection, and the only way a
- *                                     synthesis that outlived its step's wait is ever delivered
- *   - disposeSession(sessionId)     : the host disposed the session -> forget its local state
- *   - toolSpecs()                   : the hindsight_* knowledge/recall tools to register natively
- *
- * WHY ONE CALL PER STEP AND NOT PER PROMPT. The adapter used to ask twice — `onPrompt` to run the
- * recall, `getInjection` to collect it — and only on steps that carried a prompt, on the assumption
- * that a tool continuation already had the block in its history. That assumption is false the
- * moment the memory is allowed to arrive LATE, which is exactly what makes a slow synthesis cheap:
- * the block a continuation needs has not been injected anywhere yet. One call per step, prompt or
- * not, is the smallest interface that can express both.
- *   - onTranscript(sessionId, turns, lastTurnComplete): full transcript -> write back (on by default)
- *   - onSessionIdle(sessionId)      : assistant finished -> refetch + write back the completed
- *                                     exchange (the Stop-equivalent these hosts lack)
- *   - flush()                       : host is exiting -> wait (bounded) for in-flight write-backs
- * No opencode/claude specifics live here — only the memory logic.
- */
+/** Persistent-host memory lifecycle: page guidance, explicit tools, retention, and Attention policy. */
 import { type Config } from "./config";
 import { loadSessionContext } from "./session-context";
-import { AutoInject } from "./auto-inject";
 import { maybeAutoUpdate } from "./auto-update";
 import { DAEMON_WAIT_RETAIN_MS, DAEMON_WAIT_SESSION_START_MS, ensureDaemon } from "./daemon";
 import { diag } from "./diag";
@@ -100,22 +74,6 @@ export class RuntimeCore {
   }
   /** Write-backs started and not yet settled — what `flush` waits for. */
   private readonly inFlight = new Set<Promise<void>>();
-  /**
-   * This host's automatic injection, shared across its sessions because the state it keeps is per
-   * session and IS the delivery channel for a synthesis that outlived its step's wait.
-   *
-   * `reflectPatienceMs` is the whole difference between this host and a hook harness: this process
-   * outlives the step, so an answer that arrives after the wait can still be handed to a later step.
-   * A hook harness has nowhere to put it and passes `Infinity` (see core/hook.ts).
-   */
-  private readonly synthesis: AutoInject;
-  private deferInitialReflect = false;
-  /**
-   * Which sessions have already taken their own copy of the cold-bank deferral. The core-level
-   * flag is per-BANK (seedIfCold has no session id) but the deferral itself is per-SESSION, so a
-   * multi-session host needs to know which sessions have had theirs; see `stepContext`.
-   */
-  private readonly deferredSessions = new Set<string>();
   private readonly standingContext = new Map<string, { live: boolean; task: Promise<string>; delivered: boolean; controller: AbortController }>();
   /** Host-notice channel (opencode/Kilo: client.tui.showToast via the adapter). Optional, fail-open. */
   private notify?: (title: string, message: string) => void;
@@ -136,10 +94,6 @@ export class RuntimeCore {
   ) {
     this.cursors = fileCursorStore(harness);
     setLogLevel(cfg.logLevel);
-    // Read off this workspace's Config, so a repo with its own `banks.<id>` override gets its own
-    // patience — the same reason every other budget here is resolved from `cfg` and not from a
-    // process-wide default.
-    this.synthesis = new AutoInject({ patienceMs: cfg.reflectPatienceMs });
   }
 
   get keptToolInputRules() { return this.cfg.keepToolInputs; }
@@ -234,71 +188,23 @@ export class RuntimeCore {
         log.info(this.harness, plain);
         this.notify?.("Hindsight", plain.replace(/^Hindsight is /, "Is "));
       }
-      this.deferInitialReflect = out.deferInitialReflect === true;
     } catch {
       /* seeding is best-effort — a cold-check failure never breaks the agent */
     }
   }
 
-  /**
-   * This STEP's injection, or undefined when it has nothing to inject.
-   *
-   * Call it on every step, `prompt` or not: a step with no prompt is a tool continuation, and it is
-   * the delivery channel for a synthesis that finished after the step that asked for it stopped
-   * waiting (see core/auto-inject.ts). A step WITH a prompt counts as a turn — it advances the
-   * cadence and is the only kind of step that can start a source.
-   *
-   * Delegates to the same `buildStepOutput` hook harnesses use, so the lifecycle behaviour is shared
-   * rather than reimplemented; the difference is the `AutoInject` this host passes it, whose patience
-   * is finite because this process survives the step.
-   */
+  /** Refresh page guidance and load explicitly configured standing context, never retrieve facts. */
   async stepContext(
     sessionId: string | undefined,
     prompt?: string,
-    opts: { withoutMemory?: boolean } = {}
-  ): Promise<{ context?: string; recall?: string; notice?: string; deferred?: boolean; facts?: string[] }> {
-    if (process.env.HINDSIGHT_DISABLE_HOOKS) return {}; // anti-recursion (see seedIfCold)
-    if (!sessionId) return {};
+  ): Promise<{ context?: string }> {
+    if (process.env.HINDSIGHT_DISABLE_HOOKS || !sessionId) return {};
     const turn = prompt !== undefined && prompt.trim() !== "";
     const turns = turn ? (this.turnCount.get(sessionId) ?? 0) + 1 : (this.turnCount.get(sessionId) ?? 0);
     if (turn) this.turnCount.set(sessionId, turns);
-
-    const cacheFile = sessionCacheFile(this.harness, sessionId);
-    if (turn && this.deferInitialReflect && this.deferredSessions.add(sessionId)) {
-      // `seedIfCold` has no session id, so its cold-bank decision is transferred to each concrete
-      // session here — ONCE PER SESSION, exactly like the hook harnesses' SessionStart does. The
-      // core-level flag is deliberately NOT consumed: a persistent host runs several sessions over
-      // one cold bank (dsh's Web UI opens two agents on one repo), and the first session taking
-      // the flag left the second one synthesizing straight into a brand-new bank — the very
-      // thing the deferral exists to prevent. The flag falls when the NEXT cold-check says the
-      // bank is no longer new (`seedIfCold` overwrites it either way).
-      writeSessionCache(cacheFile, { deferInitialReflect: true });
-    }
-    // The background path skips `forStep` (see `buildStepOutput`), so it consumes the cold-bank
-    // marker here: otherwise the first prompt would start a request the synchronous path
-    // deliberately defers. When A DOES run, `forStep` consumes the marker and reports it, which is
-    // the only way a channel-mode step learns that an already-fired B must be cancelled.
-    const deferMarkerConsumed = ((): boolean => {
-      if (!turn || !opts.withoutMemory) return false;
-      const cold = readSessionCache(cacheFile);
-      if (cold.deferInitialReflect !== true) return false;
-      const rest = { ...cold };
-      delete rest.deferInitialReflect;
-      writeSessionCache(cacheFile, rest);
-      return true;
-    })();
-    const output = await buildStepOutput({
-      harness: this.harness,
-      sessionId,
-      prompt: turn ? prompt : undefined,
-      cfg: this.cfg,
-      client: this.client,
-      synthesis: this.synthesis,
-      cacheFile,
-      ...(opts.withoutMemory ? { withoutMemory: true } : {}),
-    });
-    const deferred = deferMarkerConsumed || output.deferred === true;
-
+    const output = await buildStepOutput({ harness: this.harness, sessionId,
+      prompt: turn ? prompt : undefined, cfg: this.cfg, client: this.client,
+      cacheFile: sessionCacheFile(this.harness, sessionId) });
     const blocks: string[] = [];
     if (turn && this.cfg.sessionContext.length) {
       let standing = this.standingContext.get(sessionId);
@@ -310,41 +216,13 @@ export class RuntimeCore {
       const text = await standing.task;
       if (standing.live && !standing.delivered) { standing.delivered = true; if (text) blocks.push(text); }
     }
-    // The SessionStart-equivalent preamble, injected once on the first turn (later turns get the
-    // periodic refresh below). Built HERE, from this session's own roster, rather than reused from
-    // plugin load: that one is a process-lifetime snapshot, so a host started before the pages
-    // existed told every later session "No knowledge pages yet" while the same turn's memory block
-    // listed pages by id (#4607).
-    if (turn && turns === 1) {
-      blocks.push(
-        buildKnowledgePreamble(output.pages, {
-          reflectOnNewGoals: this.cfg.autoInject !== "reflect",
-          extra: this.cfg.toolGuideExtra,
-          writeTools: this.cfg.writeTools,
-          moments: this.cfg.toolGuideMoments,
-          harness: this.harness,
-        })
-      );
-    }
+    if (turn && turns === 1) blocks.push(buildKnowledgePreamble(output.pages, {
+      reflectOnNewGoals: true, extra: this.cfg.toolGuideExtra, writeTools: this.cfg.writeTools,
+      moments: this.cfg.toolGuideMoments, harness: this.harness,
+    }));
     if (output.context) blocks.push(output.context);
-    // OpenCode has no user-message hook channel; use its native toast instead of stderr, which
-    // renders inside the TUI input line. The shared output owns when a notice exists.
-    if (output.notice) {
-      const preview = output.notice.replace(/\s+/g, " ").trim().slice(0, 140);
-      log.info(this.harness, "reflect goal", { preview });
-      this.notify?.("Hindsight · recalled past decisions", preview);
-    }
-    const block = blocks.filter(Boolean).join("\n\n");
-    const deferredNote = deferred ? { deferred: true as const } : {};
-    const factsNote = output.facts?.length ? { facts: output.facts } : {};
-    // The memory answer ALONE, when this step has one. `context` is the joined block (preamble +
-    // memory + roster), and the DSH adapter has to filter duplicate FACTS out of the memory half
-    // without touching the roster it was joined to — so the producer's memory-only fragment travels
-    // with the value instead of the joined context being guessed at by the caller.
-    const recallNote = output.recall ? { recall: output.recall } : {};
-    return block
-      ? { context: block, notice: output.notice, ...deferredNote, ...factsNote, ...recallNote }
-      : { notice: output.notice, ...deferredNote, ...factsNote, ...recallNote };
+    const context = blocks.filter(Boolean).join("\n\n");
+    return context ? { context } : {};
   }
 
   /** The configured automatic source, for the session status tool. */
@@ -356,44 +234,27 @@ export class RuntimeCore {
            windowRenewal: this.cfg.contextualTriggerWindowRenewal, newEntries: this.cfg.contextualTriggerNewEntries,
            stepEnd: this.cfg.contextualTriggerStepEnd, turnEnd: this.cfg.contextualTriggerTurnEnd },
          renewalPercent: this.cfg.contextualRenewalPercent, newEntries: this.cfg.contextualNewEntries,
-         windowSize: this.cfg.contextualWindow, allowed: [this.cfg.contextualUserText ? "user_text" : "", this.cfg.contextualAssistantText ? "assistant_text" : "", this.cfg.contextualToolTitle ? "tool_title" : ""].filter(Boolean) as import("./contextual-types").ContextualSource[],
+         allowed: [this.cfg.contextualUserText ? "user_text" : "", this.cfg.contextualAssistantText ? "assistant_text" : "", this.cfg.contextualToolTitle ? "tool_title" : ""].filter(Boolean) as import("./contextual-types").ContextualSource[],
          bounds: { maxCodePoints: this.cfg.contextualQueryChars }, budget: "low" as const,
-          ...(this.cfg.contextualAttentionEnabled ? { attention: {
+          attention: {
             endpoint: this.cfg.contextualAttentionEndpoint, model: this.cfg.contextualAttentionModel,
             apiKey: this.cfg.contextualAttentionApiKey || undefined,
             timeoutMs: this.cfg.contextualAttentionTimeoutMs, maxEntries: this.cfg.contextualAttentionMaxEntries,
             focusEntries: this.cfg.contextualAttentionFocusEntries, selectedEntries: this.cfg.contextualAttentionSelectedEntries,
-          } } : {}),
-         namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
+          },
+          namespace: { backendContextIdentity: this.client.apiUrl, bankId: this.bankId }, maxResultBytes: 4096, maxStagedEntries: 64 },
       transport: (request: Parameters<import("./contextual-recall").ContextualTransport>[0]) => this.client.recallStructured(request.query.wireQuery,
         // Approximate four UTF-8 bytes per token; the scheduler enforces the byte envelope.
         { budget: request.budget, max_tokens: Math.max(1, Math.floor(request.maxResultBytes / 4)),
-          ...(this.cfg.contextualMinRerankerScoreEnabled || this.cfg.contextualMinFinalScoreEnabled
-            ? { min_scores: {
-              ...(this.cfg.contextualMinRerankerScoreEnabled ? { reranker: this.cfg.contextualMinRerankerScore } : {}),
-              // Native final ranking score; RRF only when bank-level reranking is disabled.
-              ...(this.cfg.contextualMinFinalScoreEnabled ? { final: this.cfg.contextualMinFinalScore } : {}),
-            } } : {}) },
-        // Contextual recall is session-background work, not the legacy turn injection deadline.
+          ...(this.cfg.contextualMinFinalScoreEnabled ? { min_scores: { final: this.cfg.contextualMinFinalScore } } : {}) },
         { timeoutMs: this.cfg.recallTimeoutMs, signal: new AbortController().signal }) };
   }
   async settleAutomatic(sessionId: string): Promise<void> {
-    await this.synthesis.settle(sessionId);
     await this.standingContext.get(sessionId)?.task;
   }
-  get autoInjectMode(): string {
-    return this.cfg.autoInject;
-  }
-
-  get autoInjectEveryTurn(): boolean {
-    return this.cfg.autoInjectEveryTurn === true;
-  }
-
   /**
    * The host disposed this session: drop what this process was keeping for it, so a long-lived
-   * server does not pin one entry per session it ever opened. A synthesis still in flight is NOT
-   * cancelled — it settles and records its answer in the session cache, where a later process finds
-   * it, which is strictly better than the answer disappearing with the bookkeeping.
+   * server does not pin one entry per session it ever opened. Standing-context loads are cancelled.
    *
    * The cache's TURN COUNTER is reset with the in-memory one, on purpose: this host derives
    * "turn 1" (the preamble boundary) from memory and the roster cadence from the cache file, and a
@@ -405,10 +266,8 @@ export class RuntimeCore {
     const standing = this.standingContext.get(sessionId);
     if (standing) { standing.live = false; standing.controller.abort(); }
     this.standingContext.delete(sessionId);
-    this.synthesis.dispose(sessionId);
     this.turnCount.delete(sessionId);
     this.sessionState.delete(sessionId);
-    this.deferredSessions.delete(sessionId);
     try {
       const cacheFile = sessionCacheFile(this.harness, sessionId);
       const cached = readSessionCache(cacheFile);

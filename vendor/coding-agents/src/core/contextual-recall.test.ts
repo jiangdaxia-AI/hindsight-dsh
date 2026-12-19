@@ -1,8 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { SessionAttention } from "./session-attention";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextualJournal, factKey } from "./contextual-journal";
 import { log } from "./log";
 import { ContextualRecall, type ContextualConfig, type ContextualTransport } from "./contextual-recall";
-const config: ContextualConfig = { enabled: true, triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "low", windowRenewal: "low", newEntries: "off", stepEnd: "off", turnEnd: "off" }, renewalPercent: 100, newEntries: 3, windowSize: 2, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 };
+const config: ContextualConfig = { attention: { endpoint: "http://unused.invalid/v1", model: "mocked", timeoutMs: 1000, maxEntries: 64, focusEntries: 1, selectedEntries: 3 }, enabled: true, triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "low", windowRenewal: "low", newEntries: "off", stepEnd: "off", turnEnd: "off" }, renewalPercent: 100, newEntries: 3, allowed: ["user_text", "assistant_text", "tool_title"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 };
+let selectedEntries = 2;
+beforeEach(() => { selectedEntries = 2; vi.spyOn(SessionAttention.prototype, "select").mockImplementation(async entries => entries.slice(-selectedEntries)); });
+afterEach(() => vi.restoreAllMocks());
 async function setup(transport: ContextualTransport, c = config) {
   const records: unknown[] = [];
   const j = await ContextualJournal.open({ async load() { return records; }, async append(_i, r) { records.push(structuredClone(r)); }, async close() {} }, 100000);
@@ -19,7 +23,7 @@ describe("session contextual scheduler", () => {
     await engine.add(entry("b")); await engine.settle(); expect(transport).toHaveBeenCalledTimes(1);
     // No turn boundary method clears W/P.
     await engine.add(entry("c")); await engine.settle(); expect(transport).toHaveBeenCalledTimes(2);
-    expect(j.state.P).toEqual(["b", "c"]); expect(engine.window().map(e => e.entryId)).toEqual(["b", "c"]);
+    expect(j.state.P).toEqual(["b", "c"]); expect(engine.window().map(e => e.entryId)).toEqual(["a", "b", "c"]);
   });
   it("A05-A07: one running call, dirty coalesced once; final truncated I and captured namespace/budget", async () => {
     let resolve!: (value: []) => void;

@@ -56,7 +56,7 @@ import { LiveContextBuffer } from "./LiveContextBuffer";
 import { ManualToolRunner, savedRunDefaults } from "./newManualToolRunner";
 import { parameterReference } from "./tool-localization";
 const POLICY_HEADING_ID = "hindsight-policy-heading";
-import { demoLimit } from "./demo-model";
+import { boundedInteger } from "./input-number";
 import { AUTORECALL_CSS, HINDSIGHT_CHROME_CSS } from "./autorecall-styles";
 
 /** The five in-slot views. Not a router, not a nested scroll area. */
@@ -73,7 +73,6 @@ type ValueFieldName =
   | "uvDir"
   | "bankId"
   | "bankIdTemplate"
-  | "injectTimeoutMs"
   | "recallToolMaxTokens";
 
 /** The page's copy reader, which substitutes `{name}` placeholders. */
@@ -338,9 +337,8 @@ function formatFieldValue(t: Translate, name: string, value: unknown): string {
   if (name === "disabledTools" && Array.isArray(value)) return value.length === 0 ? t("toolsAllEnabled") : value.join(", ");
   if (typeof value === "boolean") return value ? t("switchOn") : t("switchOff");
   if (Object.hasOwn(AUTORECALL_TRIGGERS, name) && AUTORECALL_DEPTHS.some(level => level === value)) return t(`policy.level.${value}`);
-  if (["serverMode", "autoInject", "rehydrateMode", "logLevel"].includes(name)) return t(`${name}.${value}`);
+  if (["serverMode", "rehydrateMode", "logLevel"].includes(name)) return t(`${name}.${value}`);
   if (name === "recallToolBudget") return t(`recallBudget.${value}`);
-  if (name === "injectTimeoutMs") return `${String(value)} ms`;
   return String(value);
 }
 
@@ -931,12 +929,6 @@ function readinessOf(t: Translate, state: CardState, daemon: boolean): Readiness
   };
 }
 
-/** The effective `autoInject`, which the draft must not rewrite in the status projection. */
-function effectiveAutoInject(state: CardState): string {
-  const value = (state.effective as unknown as Record<string, unknown> | undefined)?.autoInject;
-  return typeof value === "string" && value !== "" ? value : state.autoInject;
-}
-
 /** Derive all-off only from all eight known effective trigger depths; otherwise unknown. */
 function recallAllOffOf(state: CardState): boolean | undefined {
   const eff = state.effective;
@@ -1101,7 +1093,6 @@ function OverviewSummary({ t, state, daemon, sessionId }: { t: Translate; state:
     ...(!daemon ? [{ field: "apiUrl", label: t("apiUrl"), value: eff.apiUrl || t("emptyValue") }] : []),
     { field: "bankId", label: t("bank"), value: eff.bankId || t("bankPerRepo") },
     { field: "contextualEnabled", label: t("contextualEnabled"), value: state.unknownEffective.includes("contextualEnabled") || typeof eff.contextualEnabled !== "boolean" ? t("unknownValue") : t(eff.contextualEnabled ? "switchOn" : "switchOff") },
-    { field: "autoInject", label: t("summaryCompatibility"), value: state.unknownEffective.includes("autoInject") ? t("unknownValue") : t(`autoInject.${eff.autoInject}`) },
     { field: "currentSession", label: t("live.session"), value: sessionId || t("live.noSession") },
     { field: "retainSessions", label: t("retainSessions"), value: state.unknownEffective.includes("retainSessions") || typeof eff.retainSessions !== "boolean" ? t("unknownValue") : t(eff.retainSessions ? "switchOn" : "switchOff") },
   ];
@@ -1158,7 +1149,7 @@ function ValueField({
   const attentionError = state.attentionErrors?.[field as keyof NonNullable<CardState["attentionErrors"]>];
   const invalid = value.invalid || (attention ? !!attentionError : state.invalidFields.includes(field) && (!contextual || contextualOutOfRange(field, value.text)));
   const draftText = formatFieldValue(t, field, value.text);
-  const invalidKey = field === "apiPort" ? "invalid.apiPort" : field === "injectTimeoutMs" ? "invalid.injectTimeoutMs"
+  const invalidKey = field === "apiPort" ? "invalid.apiPort"
     : field.startsWith("contextual") ? `${field}Hint` : "invalid.tokens";
   const errorLabel = attention ? t(attentionError === "focusExceedsSelected" || attentionError === "selectedExceedsHistory"
     ? `attention.error.${attentionError}` : `attention.invalid.${field}`) : t(contextual ? invalidKey : "invalidNumber");
@@ -1336,15 +1327,15 @@ const AUTORECALL_GROUPS = [
   { key: "policy.boundaries", fields: ["contextualTriggerStepEnd", "contextualTriggerTurnEnd"] },
 ] as const satisfies readonly { key: string; fields: readonly (keyof typeof AUTORECALL_TRIGGERS)[] }[];
 const SOURCE_FIELDS = ["contextualUserText", "contextualAssistantText", "contextualToolTitle"] as const;
-const CORE_NUMBERS: readonly string[] = ["contextualWindow", "contextualQueryChars", "contextualRenewalPercent", "contextualNewEntries"];
+const CORE_NUMBERS: readonly string[] = ["contextualQueryChars", "contextualRenewalPercent", "contextualNewEntries"];
 const CORE_SWITCHES: readonly string[] = ["contextualEnabled", ...SOURCE_FIELDS];
 
 // The controller remains the save gate. Recheck a previously reported field against its current
 // text so neither its error nor the preview stays stuck after a correction.
 function contextualOutOfRange(field: string, text: string) {
   if (!text.trim()) return false;
-  if (field === "contextualQueryChars") return demoLimit(text, undefined, 18, 100000) === undefined;
-  if (field === "contextualWindow" || field === "contextualNewEntries") return demoLimit(text, undefined, 1, 1000) === undefined;
+  if (field === "contextualQueryChars") return boundedInteger(text, undefined, 18, 100000) === undefined;
+  if (field === "contextualNewEntries") return boundedInteger(text, undefined, 1, 1000) === undefined;
   const value = Number(text);
   return !Number.isFinite(value) || (field === "contextualRenewalPercent" ? value < 1 || value > 100
     : field === "contextualMinFinalScore" ? value < 0 : value < 0 || value > 1);
@@ -1358,13 +1349,12 @@ function AutorecallView({ t, state, sessionId, active, disabled, onStage, onRese
 }) {
   const allowed = { user_text: state.contextualUserText, assistant_text: state.contextualAssistantText, tool_title: state.contextualToolTitle };
   const sourceCount = Object.values(allowed).filter(Boolean).length;
-  const limit = (field: "contextualWindow" | "contextualQueryChars", min: number, max: number) => {
+  const limit = (field: "contextualQueryChars", min: number, max: number) => {
     const value = state[field];
     const effective = (state.effective as unknown as Record<string, unknown> | undefined)?.[field];
     return value?.invalid ? undefined
-      : demoLimit(value?.text ?? "", effective ?? state.factoryDefaults[field], min, max);
+      : boundedInteger(value?.text ?? "", effective ?? state.factoryDefaults[field], min, max);
   };
-  const n = limit("contextualWindow", 1, 1000);
   const cap = limit("contextualQueryChars", 18, 100000);
   const switchRow = (field: (typeof AUTORECALL_SWITCHES)[number], hint: string) =>
     <SwitchRow key={field} t={t} state={state} field={field} label={t(field)} hint={t(hint)} checked={state[field]} disabled={disabled}
@@ -1386,45 +1376,11 @@ function AutorecallView({ t, state, sessionId, active, disabled, onStage, onRese
       <div className="hd-master" data-master-on={state.contextualEnabled}>
         {switchRow("contextualEnabled", "contextualEnabledHint")}
       </div>
+      <p className="hd-note">{t("attention.required")}</p>
       <section className="hd-group" aria-labelledby="hindsight-sources-heading">
         <h4 id="hindsight-sources-heading">{t("policy.sources")}</h4>
         <div className="hd-source-settings">{SOURCE_FIELDS.map(field => switchRow(field, "policy.sourceHint"))}</div>
         {!sourceCount && <p className="hd-warning" role="status">{t("policy.noSources")}</p>}
-      </section>
-      <section className="hd-group" aria-labelledby="hindsight-limits-heading">
-        <h4 id="hindsight-limits-heading">{t("policy.limits")}</h4>
-        {numberRow("contextualWindow")}
-        {numberRow("contextualQueryChars")}
-      </section>
-      <section className="hd-group" aria-labelledby="hindsight-attention-heading">
-        <h4 id="hindsight-attention-heading">{t("attention.heading")}</h4>
-        <SwitchRow t={t} state={state} field="contextualAttentionEnabled" label={t("contextualAttentionEnabled")}
-          hint={t("contextualAttentionEnabledHint")} checked={state.contextualAttentionEnabled === true} disabled={disabled || !state.contextualEnabled}
-          onChange={value => onStage("contextualAttentionEnabled", value)} onReset={() => onResetStaged("contextualAttentionEnabled")} />
-        <p className="hd-note" role="status" data-attention-status={!state.contextualEnabled ? "autorecall-off" : state.contextualAttentionEnabled ? "semantic" : "last-n"}>
-          {t(!state.contextualEnabled ? "attention.autorecallOff" : state.contextualAttentionEnabled ? "attention.semanticStatus" : "attention.fallbackStatus")}
-        </p>
-        {([
-          { key: "attention.selection", fields: ["contextualAttentionFocusEntries", "contextualAttentionSelectedEntries", "contextualAttentionMaxEntries"] },
-          { key: "attention.connection", fields: ["contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionTimeoutMs"] },
-        ] as const).map(({ key, fields }) => <section key={key} className="hd-trigger-group" aria-label={t(key)}>
-          <h5>{t(key)}</h5>
-          {fields.map(field => {
-            const value = state[field];
-            return value && valueFieldOf({ t, state, field, value, numeric: field !== "contextualAttentionEndpoint" && field !== "contextualAttentionModel",
-              disabled, onEdit, onReset: onResetField });
-          })}
-          {key === "attention.connection" && state.contextualAttentionApiKey && <div data-attention-secret="true">
-            <SettingsSecretField id="hindsight-attention-api-key" label={t("contextualAttentionApiKey")} hint={t("contextualAttentionApiKeyHint")}
-              disabled={disabled}
-              text={state.contextualAttentionApiKey.text} configured={state.contextualAttentionApiKeyConfigured === true}
-              stateLabel={t(!state.contextualAttentionApiKeyKnown ? "apiTokenUnknown" : state.contextualAttentionApiKeyConfigured ? "apiTokenSet" : "apiTokenUnset")}
-              onEdit={text => onEdit(ATTENTION_SECRET_FIELD, text)} />
-            {state.attentionErrors?.contextualAttentionApiKey && <p className="hd-warning" role="alert">{t("attention.invalid.contextualAttentionApiKey")}</p>}
-            {state.contextualAttentionApiKeyRemovable && <Button variant="outline" size="sm" type="button"
-              disabled={disabled || state.attentionSecretRemovalPending} onClick={onRemoveAttentionKey}>{t("attention.removeKey")}</Button>}
-          </div>}
-        </section>)}
       </section>
       <section className="hd-group" aria-labelledby="hindsight-triggers-heading">
         <h4 id="hindsight-triggers-heading">{t("policy.triggers")}</h4>
@@ -1458,12 +1414,47 @@ function AutorecallView({ t, state, sessionId, active, disabled, onStage, onRese
           })}
         </section>)}
       </section>
+      {state.contextualEnabled && enabledCount === 0 && <p className="hd-warning" role="status" data-no-triggers="true">{t("policy.noTriggers")}</p>}
+      <details className="hd-group" data-autorecall-advanced="true">
+        <summary style={advancedSummaryStyle}>{t("policy.advanced")}</summary>
+      <section className="hd-group" aria-labelledby="hindsight-limits-heading">
+        <h4 id="hindsight-limits-heading">{t("policy.limits")}</h4>
+        {numberRow("contextualQueryChars")}
+      </section>
+      <section className="hd-group" aria-labelledby="hindsight-attention-heading">
+        <h4 id="hindsight-attention-heading">{t("attention.heading")}</h4>
+        <p className="hd-note" role="status" data-attention-status={!state.contextualEnabled ? "autorecall-off" : "semantic"}>
+          {t(!state.contextualEnabled ? "attention.autorecallOff" : "attention.semanticStatus")}
+        </p>
+        {([
+          { key: "attention.selection", fields: ["contextualAttentionFocusEntries", "contextualAttentionSelectedEntries", "contextualAttentionMaxEntries"] },
+          { key: "attention.connection", fields: ["contextualAttentionEndpoint", "contextualAttentionModel", "contextualAttentionTimeoutMs"] },
+        ] as const).map(({ key, fields }) => <section key={key} className="hd-trigger-group" aria-label={t(key)}>
+          <h5>{t(key)}</h5>
+          {fields.map(field => {
+            const value = state[field];
+            return value && valueFieldOf({ t, state, field, value, numeric: field !== "contextualAttentionEndpoint" && field !== "contextualAttentionModel",
+              disabled, onEdit, onReset: onResetField });
+          })}
+          {key === "attention.connection" && state.contextualAttentionApiKey && <div data-attention-secret="true">
+            <SettingsSecretField id="hindsight-attention-api-key" label={t("contextualAttentionApiKey")} hint={t("contextualAttentionApiKeyHint")}
+              disabled={disabled}
+              text={state.contextualAttentionApiKey.text} configured={state.contextualAttentionApiKeyConfigured === true}
+              stateLabel={t(!state.contextualAttentionApiKeyKnown ? "apiTokenUnknown" : state.contextualAttentionApiKeyConfigured ? "apiTokenSet" : "apiTokenUnset")}
+              onEdit={text => onEdit(ATTENTION_SECRET_FIELD, text)} />
+            {state.attentionErrors?.contextualAttentionApiKey && <p className="hd-warning" role="alert">{t("attention.invalid.contextualAttentionApiKey")}</p>}
+            {state.contextualAttentionApiKeyRemovable && <Button variant="outline" size="sm" type="button"
+              disabled={disabled || state.attentionSecretRemovalPending} onClick={onRemoveAttentionKey}>{t("attention.removeKey")}</Button>}
+          </div>}
+        </section>)}
+      </section>
       {(extraSwitches.length > 0 || extraNumbers.length > 0) && <section className="hd-group" aria-label={t("policy.extra")}>
         <h4>{t("policy.extra")}</h4>
         {extraSwitches.map(field => switchRow(field, `${field}Hint`))}
         {extraNumbers.map(field => <div key={field}>{numberRow(field, extraSwitches.some(flag => flag === `${field}Enabled` && !state[flag]))}</div>)}
       </section>}
-      <p className="hd-policy-summary">{t("policy.summary", { master: t(state.contextualEnabled ? "switchOn" : "switchOff"), sources: sourceCount, triggers: enabledCount, n: n ?? "—", cap: cap ?? "—" })}</p>
+      </details>
+      <p className="hd-policy-summary">{t("policy.summary", { master: t(state.contextualEnabled ? "switchOn" : "switchOff"), sources: sourceCount, triggers: enabledCount, cap: cap ?? "—" })}</p>
     </section>
     <LiveContextBuffer t={t} sessionId={sessionId} active={active} />
   </div>;
@@ -1479,44 +1470,9 @@ type BehaviorProps = {
 };
 function RecallView(props: BehaviorProps & { allOff: boolean | undefined }) {
   const { t, state, disabled, onStage, onResetStaged, onEdit, onResetField, allOff } = props;
-  const autoInject = effectiveAutoInject(state);
-  const valueField = (field: ValueFieldName, value: FieldState, numeric = false) =>
-    valueFieldOf({ t, state, field, value, numeric, disabled, onEdit, onReset: onResetField });
   return <>
     {allOff === true && state.enabledInForce && state.effective?.contextualEnabled === true && !state.unknownEffective.includes("contextualEnabled") ? <p style={allOffStyle} data-all-off="true">{t("allChannelsOff")}</p> : null}
     <AutorecallView {...props} />
-    <details style={advancedStyle} data-compatibility="true">
-      <summary style={advancedSummaryStyle}>{t("compatibilitySettings")}</summary>
-      {autoInject === "none" ? <p style={allOffStyle} data-compatibility-off="true">{t("automaticOff")}</p> : null}
-      <Card>
-        <SelectRow
-          t={t}
-          state={state}
-          field="autoInject"
-          id="hindsight-auto-inject"
-          label={t("autoInject")}
-          hint={t("autoInjectHint")}
-          value={state.autoInject}
-          options={AUTO_INJECT_OPTIONS}
-          optionLabel={(option) => t(`autoInject.${option}`)}
-          disabled={disabled}
-          onChange={(next) => onStage("autoInject", next)}
-          onReset={() => onResetStaged("autoInject")}
-        />
-        <SwitchRow
-          t={t}
-          state={state}
-          field="autoInjectEveryTurn"
-          label={t("autoInjectEveryTurn")}
-          hint={t(state.autoInject === "pages" || state.autoInject === "recall" ? "autoInjectEveryTurnHint" : "cadenceNotApplicable")}
-          checked={state.autoInjectEveryTurn}
-          disabled={disabled || (state.autoInject !== "pages" && state.autoInject !== "recall")}
-          onChange={(next) => onStage("autoInjectEveryTurn", next)}
-          onReset={() => onResetStaged("autoInjectEveryTurn")}
-        />
-        {valueField("injectTimeoutMs", state.injectTimeoutMs, true)}
-      </Card>
-    </details>
     <Card title={t("historySettings")}>
           <SwitchRow
             t={t}
@@ -1785,14 +1741,14 @@ function ConnectionView({
   onRequestStage: (field: "serverMode" | "bankId" | "apiUrl", value: string) => void;
   onRemoveToken: () => void;
 }) {
+  const valueField = (field: ValueFieldName, value: FieldState, numeric = false) =>
+    valueFieldOf({ t, state, field, value, numeric, disabled, onEdit, onReset: onResetField });
   const eff = state.effective;
   const tokenLabel = state.apiTokenKnown
     ? state.apiTokenConfigured
       ? t("apiTokenSet")
       : t("apiTokenUnset")
     : t("apiTokenUnknown");
-  const valueField = (field: ValueFieldName, value: FieldState, numeric = false) =>
-    valueFieldOf({ t, state, field, value, numeric, disabled, onEdit, onReset: onResetField });
   return (
     <>
       <Card title={t("connection")}>
@@ -1936,7 +1892,6 @@ function SnapshotRow({ t, state, field, value }: { t: Translate; state: CardStat
   const unknown = state.unknownEffective.includes(field);
   const eff = state.effective;
   const applies = eff === undefined || (
-    ["autoInjectEveryTurn"].includes(field) ? eff.enabled && eff.autoInject === "pages" :
     ["retainSessions", "compactionAware", "autoSeed", "codeFactEnabled"].includes(field) ? eff.enabled : true);
   const marker = "";
   return (
@@ -2004,9 +1959,6 @@ function DiagnosticsView({
               <SnapshotRow t={t} state={state} field="bankId" value={eff.bankId || t("bankPerRepo")} />
               <SnapshotRow t={t} state={state} field="bankIdTemplate" value={eff.bankIdTemplate || t("emptyValue")} />
               <SnapshotRow t={t} state={state} field="enabled" value={toggle(eff.enabled)} />
-              <SnapshotRow t={t} state={state} field="autoInject" value={t(`autoInject.${eff.autoInject}`)} />
-              <SnapshotRow t={t} state={state} field="autoInjectEveryTurn" value={toggle(eff.autoInjectEveryTurn)} />
-              <SnapshotRow t={t} state={state} field="injectTimeoutMs" value={`${eff.injectTimeoutMs} ms`} />
               <SnapshotRow t={t} state={state} field="recallToolBudget" value={t(`recallBudget.${eff.recallToolBudget}`)} />
               <SnapshotRow t={t} state={state} field="recallToolMaxTokens" value={String(eff.recallToolMaxTokens)} />
               <SnapshotRow t={t} state={state} field="retainSessions" value={toggle(eff.retainSessions)} />
@@ -2195,6 +2147,5 @@ export function HindsightSection(props: SectionProps) {
 /** Enum members, spelled here rather than imported from the host half: a client bundle must not
  *  pull the host's Schemastery schema, and the values are a wire contract either way. */
 const SERVER_MODE_OPTIONS = ["daemon", "self-hosted", "cloud"] as const;
-const AUTO_INJECT_OPTIONS = ["reflect", "pages", "none"] as const;
 const REHYDRATE_OPTIONS = ["off", "handle", "auto"] as const;
 const LOG_LEVEL_OPTIONS = ["debug", "info", "warn", "error"] as const;

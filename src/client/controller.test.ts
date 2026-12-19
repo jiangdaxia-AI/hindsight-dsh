@@ -653,9 +653,6 @@ describe("recall-policy ownership", () => {
     apiUrl: "http://127.0.0.1:8888",
     bankId: "demo",
     bankIdTemplate: "",
-    autoInject: "recall",
-    autoInjectEveryTurn: false,
-    injectTimeoutMs: 7000,
     autoRecallTypes: "all",
     autoRecallBudget: "high",
     autoRecallMaxTokens: 4096,
@@ -759,63 +756,46 @@ describe("independent autorecall writes and endpoint intent", () => {
     expect(scope.value).toMatchObject({ apiUrl: "https://memory.example", bankId: "fixed", apiToken: "secret", contextualEnabled: true, contextualTriggerNewUser: "mid" });
     expect(scope.writes.flat().filter(op => ["apiUrl", "apiToken", "bankId"].includes(String(op.path[0])))).toEqual([]);
   });
-  it("roundtrips window bounds, independent sources and thresholds", async () => {
+  it("roundtrips query bounds, independent sources and thresholds", async () => {
     const scope = new FakeScope(); const { card, face } = controllerFor(scope);
     card.stage("contextualEnabled", true); card.stage("contextualUserText", false);
     card.stage("contextualTriggerNewAssistant", "high");
-    face.edit("contextualWindow", "7"); face.edit("contextualQueryChars", "1500"); face.edit("contextualRenewalPercent", "40.5"); face.edit("contextualNewEntries", "2");
+    face.edit("contextualQueryChars", "1500"); face.edit("contextualRenewalPercent", "40.5"); face.edit("contextualNewEntries", "2");
     await face.save();
-    expect(scope.value).toMatchObject({ contextualEnabled: true, contextualUserText: false, contextualTriggerNewAssistant: "high", contextualWindow: 7, contextualQueryChars: 1500, contextualRenewalPercent: 40.5, contextualNewEntries: 2 });
+    expect(scope.value).toMatchObject({ contextualEnabled: true, contextualUserText: false, contextualTriggerNewAssistant: "high", contextualQueryChars: 1500, contextualRenewalPercent: 40.5, contextualNewEntries: 2 });
     const state = controllerFor(scope).face.hooks.hindsightCard.getSnapshot();
     expect(state.contextualTriggerNewAssistant).toBe("high"); expect(state.contextualUserText).toBe(false);
   });
 });
 
 
-describe("optional contextual reranker floor controls", () => {
-  it("enables zero without claiming the numeric field or manual policy", async () => {
+describe("removed automatic-recall controls", () => {
+  const removed = ["contextualWindow", "autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "contextualAttentionEnabled",
+    "contextualMinRerankerScoreEnabled", "contextualMinRerankerScore"];
+  it.each(removed)("does not expose or claim removed control %s through staging or reset", async field => {
     const scope = new FakeScope(); const { card, face } = controllerFor(scope);
-    card.stage("contextualMinRerankerScoreEnabled", true); await face.save();
-    expect(scope.value.contextualMinRerankerScoreEnabled).toBe(true);
-    expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualMinRerankerScoreEnabled"]);
-    expect(scope.writes.flat().some(op => String(op.path[0]).startsWith("recallTool"))).toBe(false);
-  });
-  it.each(["0", "0.001", "1"])("saves finite inclusive score %s independently", async text => {
-    const scope = new FakeScope(); const { face } = controllerFor(scope);
-    face.edit("contextualMinRerankerScore", text); await face.save();
-    expect(scope.value.contextualMinRerankerScore).toBe(Number(text));
-    expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["contextualMinRerankerScore"]);
-  });
-  it.each(["edit", "reset"] as const)("%s claims zero over an inherited nonzero floor without claiming other settings", async action => {
-    vi.stubGlobal("fetch", async () => Response.json({
-      ok: true, source: "file", contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.3,
-    }));
     try {
-      const scope = new FakeScope(); const { card, face } = controllerFor(scope);
-      await new Promise(resolve => setTimeout(resolve, 0));
-      expect(face.hooks.hindsightCard.getSnapshot().effective?.contextualMinRerankerScore).toBe(0.3);
-      if (action === "edit") face.edit("contextualMinRerankerScore", "0");
-      else card.resetField("contextualMinRerankerScore");
+      expect(face.hooks.hindsightCard.getSnapshot()).not.toHaveProperty(field);
+      card.stage(field, true);
+      card.resetStagedField(field);
+      card.resetField(field);
       await face.save();
-      expect(scope.writes).toEqual([[
-        { op: "set", path: ["contextualMinRerankerScore"], value: 0 },
-        { op: "set", path: ["ownedFields"], value: '["contextualMinRerankerScore"]' },
-      ]]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+      expect(scope.writes).toEqual([]);
+      expect(face.hooks.hindsightCard.getSnapshot().ownedFields).not.toContain(field);
+    } finally { card.dispose(); }
   });
-  it.each(["-0.01", "1.01", "NaN", "Infinity", "-Infinity"])("blocks invalid numeric draft %s", async text => {
-    const scope = new FakeScope(); const { face } = controllerFor(scope);
-    face.edit("contextualMinRerankerScore", text); await face.save();
-    expect(scope.writes).toEqual([]);
-  });
-  it("resets both controls to disabled zero without changing manual policy", async () => {
-    const scope = new FakeScope({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.3,
-      recallToolBudget: "high", ownedFields: '["contextualMinRerankerScoreEnabled","contextualMinRerankerScore"]' });
-    const { card, face } = controllerFor(scope);
-    card.resetField("contextualMinRerankerScore"); card.resetStagedField("contextualMinRerankerScoreEnabled"); await face.save();
-    expect(scope.value).toMatchObject({ contextualMinRerankerScoreEnabled: false, contextualMinRerankerScore: 0, recallToolBudget: "high" });
+  it("ignores removed host fields without claiming them during a valid manual save", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ ok: true, source: "file", ...DEFAULT_SETTINGS,
+      contextualAttentionEnabled: false, contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.3,
+      autoInject: "pages", autoInjectEveryTurn: true, injectTimeoutMs: 40000 }));
+    const scope = new FakeScope(); const { card, face } = controllerFor(scope);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      for (const field of removed) expect(face.hooks.hindsightCard.getSnapshot().effective).not.toHaveProperty(field);
+      card.stage("recallToolBudget", "high"); await face.save();
+      expect(JSON.parse(String(scope.value.ownedFields))).toEqual(["recallToolBudget"]);
+      expect(scope.writes.flat().some(op => removed.includes(String(op.path[0])))).toBe(false);
+    } finally { card.dispose(); vi.unstubAllGlobals(); }
   });
 });
 
@@ -890,17 +870,17 @@ describe("complete Session Attention settings", () => {
     } finally { card.dispose(); vi.unstubAllGlobals(); }
   });
   it("preserves values when disabled and discards every attention edit", async () => {
-    const scope = new FakeScope({ contextualEnabled: true, contextualAttentionEnabled: true, contextualAttentionTimeoutMs: 1234,
-      ownedFields: '["contextualAttentionTimeoutMs","contextualAttentionEnabled"]' });
+    const scope = new FakeScope({ contextualEnabled: true, contextualAttentionTimeoutMs: 1234,
+      ownedFields: '["contextualAttentionTimeoutMs","contextualEnabled"]' });
     const { card, face } = controllerFor(scope);
     try {
-      face.edit("contextualAttentionTimeoutMs", "900"); face.edit(ATTENTION_SECRET_FIELD, "unsaved"); face.stage("contextualAttentionEnabled", false);
+      face.edit("contextualAttentionTimeoutMs", "900"); face.edit(ATTENTION_SECRET_FIELD, "unsaved"); face.stage("contextualEnabled", false);
       face.discard();
       expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionTimeoutMs?.text).toBe("1234");
       expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionApiKey?.text).toBe("");
-      expect(face.hooks.hindsightCard.getSnapshot().contextualAttentionEnabled).toBe(true);
+      expect(face.hooks.hindsightCard.getSnapshot().contextualEnabled).toBe(true);
       face.stage("contextualEnabled", false); await face.save();
-      expect(scope.value.contextualAttentionTimeoutMs).toBe(1234); expect(scope.value.contextualAttentionEnabled).toBe(true);
+      expect(scope.value.contextualAttentionTimeoutMs).toBe(1234); expect(scope.value.contextualEnabled).toBe(false);
     } finally { card.dispose(); }
   });
   it("uses an independent blank-preserving secret field, and removal only clears its ownership", async () => {
@@ -944,7 +924,7 @@ describe("embedding key removal metadata", () => {
 });
 
 describe("optional contextual final floor controls", () => {
-  it("saves and reopens the final pair without reusing or changing the reranker floor", async () => {
+  it("saves and reopens the native final pair without claiming removed reranker fields", async () => {
     const scope = new FakeScope({ contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.35,
       ownedFields: '["contextualMinRerankerScoreEnabled","contextualMinRerankerScore"]' });
     const { card, face } = controllerFor(scope);

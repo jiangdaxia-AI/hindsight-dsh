@@ -21,7 +21,6 @@ import { AUTORECALL_DEFAULTS, AUTORECALL_KEYS, AUTORECALL_NUMBERS, AUTORECALL_SW
 import z from "@deepseek-ai/schemastery";
 import type { RawConfig } from "../vendor/coding-agents/src/core/config";
 import {
-  AUTO_INJECT_MODES,
   DEFAULT_SETTINGS,
   type DshSettings,
   FIELD_LIMITS,
@@ -54,7 +53,6 @@ export const ToolDefaultsSchema = z.object(Object.fromEntries(
 ));
 
 const Config = z.object({
-  contextualAttentionEnabled: z.boolean().default(false).volatile(),
   contextualAttentionEndpoint: z.string().default(ATTENTION_DEFAULTS.contextualAttentionEndpoint).volatile(),
   contextualAttentionModel: z.string().default(ATTENTION_DEFAULTS.contextualAttentionModel).volatile(),
   contextualAttentionApiKey: z.string().role("secret").default("").volatile(),
@@ -64,9 +62,7 @@ const Config = z.object({
   ...Object.fromEntries(Object.keys(AUTORECALL_TRIGGERS).map(key => [key, enumOf(AUTORECALL_DEPTHS).default("off").volatile()])),
   // Settings schemas cross JSON to the browser: transform callbacks serialize as strings and
   // cannot be rehydrated there. autorecallOf validates finiteness at the runtime boundary.
-  contextualMinRerankerScore: z.number().min(0).max(1).default(0).volatile(),
   contextualMinFinalScore: z.number().min(0).default(0).volatile(),
-  contextualWindow: z.number().step(1).min(1).max(1000).default(12).volatile(),
   contextualQueryChars: z.number().step(1).min(18).max(100000).default(2000).volatile(),
   contextualRenewalPercent: z.number().min(1).max(100).default(100).volatile(),
   contextualNewEntries: z.number().step(1).min(1).max(1000).default(3).volatile(),
@@ -169,27 +165,6 @@ const Config = z.object({
     .volatile()
     .description(
       "The one-click setup's last result, as JSON: phase, steps, the service it started, and the reason it failed. Written by this plugin, read by its page."
-    ),
-  autoInject: enumOf(AUTO_INJECT_MODES)
-    .default(DEFAULT_SETTINGS.autoInject)
-    .volatile()
-    .description("What the first prompt of a session receives: a reflect synthesis, knowledge pages, raw recall, or nothing."),
-  autoInjectEveryTurn: z
-    .boolean()
-    .default(DEFAULT_SETTINGS.autoInjectEveryTurn)
-    .volatile()
-    .description(
-      "Repeat the chosen retrieval source on every message instead of only a session's first prompt. Retrieval only — no model call, nothing cached. Ignored when the source is a synthesis."
-    ),
-  injectTimeoutMs: z
-    .number()
-    // No `.step()`: Schemastery validates a multiple of the step OFFSET BY `min`, so a 1000 step
-    // with a 500 floor rejected the 7000 default itself. A budget is any positive number of ms.
-    .min(500)
-    .default(DEFAULT_SETTINGS.injectTimeoutMs)
-    .volatile()
-    .description(
-      "How long one step waits for memory, in milliseconds. Raise it when a large bank answers slower than the default and the block would otherwise arrive empty."
     ),
   recallToolBudget: enumOf(RECALL_BUDGETS)
     .default(DEFAULT_SETTINGS.recallToolBudget)
@@ -298,20 +273,6 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   if (supplies("serverMode") && value.serverMode !== undefined) raw.serverMode = value.serverMode;
   if (supplies("apiPort") && value.apiPort !== undefined) raw.apiPort = value.apiPort;
   if (supplies("bankIdTemplate") && value.bankIdTemplate !== undefined) raw.bankIdTemplate = value.bankIdTemplate;
-  if (supplies("autoInject") && value.autoInject !== undefined) raw.autoInject = value.autoInject;
-  if (supplies("autoInjectEveryTurn") && value.autoInjectEveryTurn !== undefined) {
-    raw.autoInjectEveryTurn = value.autoInjectEveryTurn === true;
-  }
-  // A nonsense deadline is not a choice to forward: a zero/negative/NaN budget would time every
-  // retrieval out, so it is omitted and the file's (or the runtime's) value stays in force.
-  if (
-    supplies("injectTimeoutMs") &&
-    typeof value.injectTimeoutMs === "number" &&
-    Number.isFinite(value.injectTimeoutMs) &&
-    value.injectTimeoutMs > 0
-  ) {
-    raw.injectTimeoutMs = value.injectTimeoutMs;
-  }
   if (supplies("retainSessions") && value.retainSessions !== undefined) raw.retainSessions = value.retainSessions;
   if (supplies("compactionAware") && value.compactionAware !== undefined) raw.compactionAware = value.compactionAware;
   if (supplies("rehydrateMode") && value.rehydrateMode !== undefined) raw.rehydrateMode = value.rehydrateMode;
@@ -330,7 +291,7 @@ export function toRuntimeConfig(settings: Partial<DshSettings> | undefined): Raw
   if (claimsTool("recallToolBudget") && value.recallToolBudget !== undefined) {
     raw.recallToolBudget = value.recallToolBudget;
   }
-  // A nonsense cap is omitted rather than forwarded, exactly like `injectTimeoutMs`: 0/negative
+  // A nonsense cap is omitted rather than forwarded: 0/negative
   // are the page's "not set", and a fraction or an oversized number is not a choice to send.
   if (
     claimsTool("recallToolMaxTokens") &&

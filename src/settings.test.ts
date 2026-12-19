@@ -36,15 +36,14 @@ describe("Config schema", () => {
   });
 
   it("accepts its own defaults through the schema, so the entry activates", () => {
-    // The Loader validates the profile's config against this schema BEFORE `apply` runs, and a
-    // field that rejects its own default fails the whole entry: memory went off on this host once
-    // because `injectTimeoutMs` had a `.step()` that the 7000 default did not satisfy.
     const validate = Config as unknown as (value: unknown) => Record<string, unknown>;
     expect(() => validate({})).not.toThrow();
-    // Volatile fields arrive as live references; `readSettings` is the host's own unwrapping.
-    expect(readSettings(validate({}))).toMatchObject({ injectTimeoutMs: 7000, autoInjectEveryTurn: false });
-    expect(readSettings(validate({ injectTimeoutMs: 40000 }))).toMatchObject({ injectTimeoutMs: 40000 });
-    expect(() => validate({ injectTimeoutMs: -1 })).toThrow();
+    expect(readSettings(validate({}))).toMatchObject({ contextualEnabled: false });
+    const fields = schemaFields().map(field => field.name);
+    for (const removed of ["autoInject", "autoInjectEveryTurn", "injectTimeoutMs", "contextualAttentionEnabled", "contextualMinRerankerScoreEnabled", "contextualMinRerankerScore"]) {
+      expect(fields).not.toContain(removed);
+      expect(DEFAULT_SETTINGS).not.toHaveProperty(removed);
+    }
   });
 
   it("names the settings namespace after the Loader entry id", () => {
@@ -64,7 +63,6 @@ describe("toRuntimeConfig", () => {
       enabled: false,
       serverMode: "self-hosted",
       apiPort: 9999,
-      autoInject: "pages",
     });
     expect(unadopted).toEqual({});
   });
@@ -75,7 +73,6 @@ describe("toRuntimeConfig", () => {
       adopted: true,
       enabled: false,
       serverMode: "self-hosted",
-      autoInject: "pages",
       retainSessions: false,
       compactionAware: false,
       rehydrateMode: "auto",
@@ -89,7 +86,6 @@ describe("toRuntimeConfig", () => {
       disabled: true,
       serverMode: "self-hosted",
       apiPort: 9999,
-      autoInject: "pages",
       retainSessions: false,
       compactionAware: false,
       rehydrateMode: "auto",
@@ -129,13 +125,10 @@ describe("toRuntimeConfig", () => {
     // defaults outrank the shared config file. A page that saved one switch must not silently move
     // memory to a local daemon or stop recalling per turn.
     expect(toRuntimeConfig({ adopted: true, retainSessions: false })).toEqual({ retainSessions: false });
-    expect(toRuntimeConfig({ adopted: true, autoInjectEveryTurn: true, injectTimeoutMs: 40000 })).toEqual({
-      autoInjectEveryTurn: true,
-      injectTimeoutMs: 40000,
-    });
-    // A nonsense deadline is omitted rather than forwarded as a choice.
-    expect(toRuntimeConfig({ adopted: true, injectTimeoutMs: 0 })).toEqual({});
-    expect(toRuntimeConfig({ adopted: true, injectTimeoutMs: Number.NaN })).toEqual({});
+    const legacy = { adopted: true, autoInject: "reflect", autoInjectEveryTurn: true, injectTimeoutMs: 40000,
+      contextualAttentionEnabled: false, contextualMinRerankerScoreEnabled: true, contextualMinRerankerScore: 0.3,
+      ownedFields: '["autoInject","autoInjectEveryTurn","injectTimeoutMs","contextualAttentionEnabled","contextualMinRerankerScore"]' };
+    expect(toRuntimeConfig(legacy)).toEqual({});
   });
 
   it("projects nothing at all for a config the Loader has not filled in", () => {
@@ -151,10 +144,10 @@ describe("toRuntimeConfig", () => {
     // (G-11).
     const raw = toRuntimeConfig({
       ...DEFAULT_SETTINGS,
-      ownedFields: JSON.stringify(["injectTimeoutMs"]),
-      injectTimeoutMs: 7000,
+      ownedFields: JSON.stringify(["contextualAttentionTimeoutMs"]),
+      contextualAttentionTimeoutMs: 7000,
     });
-    expect(raw).toEqual({ injectTimeoutMs: 7000 });
+    expect(raw).toEqual({ contextualAttentionTimeoutMs: 7000 });
   });
 
   it("keeps a document adopted by an older build a whole-page layer", () => {
@@ -162,8 +155,6 @@ describe("toRuntimeConfig", () => {
     // fields it showed. Such a document must keep projecting its keys, not silently become inert.
     expect(toRuntimeConfig({ ...DEFAULT_SETTINGS, adopted: true })).toMatchObject({
       serverMode: "daemon",
-      autoInject: "reflect",
-      injectTimeoutMs: 7000,
       retainSessions: true,
     });
   });

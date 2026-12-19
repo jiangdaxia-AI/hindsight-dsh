@@ -4,7 +4,7 @@ import { ContextualJournal } from "./contextual-journal";
 import { SessionAttention } from "./session-attention";
 const config: ContextualConfig = {
   enabled:true, triggers:{newUser:"low",newAssistant:"off",toolTitle:"off",firstNonempty:"low",windowRenewal:"low",newEntries:"off",stepEnd:"off",turnEnd:"off"},
-  renewalPercent:100,newEntries:3,windowSize:2,allowed:["user_text"],bounds:{maxCodePoints:1000},namespace:{backendContextIdentity:"test",bankId:"test"},budget:"low",maxResultBytes:100,maxStagedEntries:64,
+  renewalPercent:100,newEntries:3,allowed:["user_text"],bounds:{maxCodePoints:1000},namespace:{backendContextIdentity:"test",bankId:"test"},budget:"low",maxResultBytes:100,maxStagedEntries:64,
   attention:{endpoint:"http://localhost:8891/v1",model:"test",timeoutMs:1000,maxEntries:64,focusEntries:1,selectedEntries:3},
 };
 const entry=(id:string)=>({entryId:id,kind:"user_text" as const,text:id});
@@ -14,6 +14,11 @@ async function setup(){
  return {j,transport,engine:new ContextualRecall(j,config,transport)};
 }
 describe("attention scheduler integration",()=>{
+  it("rejects construction without mandatory Attention instead of selecting a legacy window",async()=>{
+    const {j,transport}=await setup();
+    expect(()=>new ContextualRecall(j,{...config,attention:undefined} as never,transport)).toThrow("Session Attention is required");
+    expect(transport).not.toHaveBeenCalled();
+  });
  it("selects from persisted history beyond last-N and records only final query identities",async()=>{
   const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(async entries=>[entries[0]!,entries.at(-1)!].filter((e,i,a)=>a.findIndex(x=>x.entryId===e.entryId)===i));
   try {const {engine,j,transport}=await setup();
@@ -21,7 +26,7 @@ describe("attention scheduler integration",()=>{
    expect(select.mock.calls.at(-1)![0].map(e=>e.entryId)).toEqual(["gpu","unrelated","tensor","four"]);
    expect(transport).toHaveBeenCalledTimes(4);
    expect([...j.state.searches.values()].at(-1)!.query.I).toEqual(["gpu","four"]);
-   expect(engine.window().map(e=>e.entryId)).toEqual(["tensor","four"]);
+   expect(engine.window().map(e=>e.entryId)).toEqual(["gpu","unrelated","tensor","four"]);
   } finally {select.mockRestore();}
  });
  it("falls back to bounded user-preserving query on embedding failure",async()=>{
@@ -39,7 +44,7 @@ describe("attention scheduler integration",()=>{
   let release!:(v:ReturnType<typeof entry>[])=>void;
   const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(()=>new Promise(r=>{release=r;}));
   try{const {engine,transport}=await setup();await engine.add(entry("a"));engine.suspend(true);release([entry("a")]);await engine.settle();expect(transport).not.toHaveBeenCalled();
-   engine.suspend(false);await engine.add(entry("b"));engine.configure({...config,attention:undefined});release([entry("b")]);await engine.settle();expect(transport).not.toHaveBeenCalled();
+   engine.suspend(false);await engine.add(entry("b"));engine.configure({...config,attention:{...config.attention,model:"changed"}});release([entry("b")]);await engine.settle();expect(transport).not.toHaveBeenCalled();
   }finally{select.mockRestore();}
  });
  it("does not embed when every trigger is disabled",async()=>{
@@ -77,15 +82,24 @@ describe("attention scheduler integration",()=>{
  try{const {engine,j,transport}=await setup();engine.configure({...config,bounds:{maxCodePoints:25}});await engine.add({...entry("a"),text:"do not change the production bank or permissions"});await engine.settle();expect(transport).not.toHaveBeenCalled();expect(j.state.successes.size).toBe(0);expect(engine.inspectRecall()).toMatchObject({failureCode:"query_too_large"});}finally{select.mockRestore();}
  });
 
- it("keeps failure across equivalent legacy refresh but not another bank",async()=>{
- const {engine,transport}=await setup();engine.configure({...config,attention:undefined});transport.mockRejectedValueOnce(new DOMException("timeout","TimeoutError"));await engine.add(entry("a"));await engine.settle();expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config,attention:undefined});expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config,attention:undefined,namespace:{...config.namespace,bankId:"other"}});expect(engine.inspectRecall()).toMatchObject({phase:"idle",attention:"off"});expect(engine.inspectRecall().failureCode).toBeUndefined();
- });
+ it("keeps failure across equivalent attention refresh but not another bank",async()=>{
+  const select=vi.spyOn(SessionAttention.prototype,"select").mockImplementation(async entries=>[...entries]);
+  try {const {engine,transport}=await setup();transport.mockRejectedValueOnce(new DOMException("timeout","TimeoutError"));await engine.add(entry("a"));await engine.settle();expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config});expect(engine.inspectRecall().failureCode).toBe("timeout");engine.configure({...config,namespace:{...config.namespace,bankId:"other"}});expect(engine.inspectRecall()).toMatchObject({phase:"idle",attention:"off"});expect(engine.inspectRecall().failureCode).toBeUndefined();}finally{select.mockRestore();}
+  });
 
- it("keeps user outside assistant tail after embedding overflow and respects final provenance",async()=>{
+  it("keeps user outside assistant tail after embedding overflow and respects final provenance",async()=>{
  const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("oversized history"));
  try{const {engine,j,transport}=await setup();await engine.add({...entry("u"),text:"Do not change production. Inspect GPU only."},false);for(let i=0;i<5;i++)await engine.add({entryId:"a"+i,kind:"assistant_text",text:"progress ".repeat(100)},false);await engine.boundary("turnEnd");engine.configure({...config,triggers:{...config.triggers,turnEnd:"low"}});await engine.boundary("turnEnd");await engine.settle();const q=[...j.state.searches.values()].at(-1)!.query;expect(q.wireQuery).toContain("Do not change production. Inspect GPU only.");expect(q.I).toContain("u");expect(q.I.length).toBeLessThanOrEqual(2);expect(transport).toHaveBeenCalledTimes(1);expect(engine.inspectRecall().attention).toBe("fallback");}finally{select.mockRestore();}
  });
- it("does not search or mark oversized human intent on embedding failure",async()=>{
+ it("on embedding failure searches only the latest nonempty allowed user, never secondary entries",async()=>{
+  const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("endpoint unavailable"));
+  try {const {engine,j,transport}=await setup();engine.configure({...config,allowed:["user_text","assistant_text","tool_title"],triggers:{...config.triggers,turnEnd:"low"}});await engine.add(entry("old"),false);await engine.add({...entry("latest"),text:"Do NOT change production."},false);await engine.add({entryId:"a",kind:"assistant_text",text:"Production changed previously."},false);await engine.add({entryId:"t",kind:"tool_title",text:"Read production"},false);await engine.add({...entry("blank"),text:"  "},false);await engine.boundary("turnEnd");await engine.settle();expect(transport).toHaveBeenCalledTimes(1);const q=[...j.state.searches.values()][0].query;expect(q.I).toEqual(["latest"]);expect(q.wireQuery).toBe("[user_text] Do NOT change production.");}finally{select.mockRestore();}
+  });
+  it("on embedding failure with no permitted user abstains without creating a search",async()=>{
+  const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("endpoint unavailable"));
+  try {const {engine,j,transport}=await setup();engine.configure({...config,allowed:["assistant_text","tool_title"],triggers:{...config.triggers,turnEnd:"low"}});await engine.add(entry("excluded"),false);await engine.add({entryId:"a",kind:"assistant_text",text:"Do something else."},false);await engine.boundary("turnEnd");await engine.settle();expect(transport).not.toHaveBeenCalled();expect(j.state.searches.size).toBe(0);expect(j.state.P).toEqual([]);}finally{select.mockRestore();}
+  });
+  it("does not search or mark oversized human intent on embedding failure",async()=>{
  const select=vi.spyOn(SessionAttention.prototype,"select").mockRejectedValue(Error("endpoint unavailable"));
  try{const {engine,j,transport}=await setup();engine.configure({...config,bounds:{maxCodePoints:25}});await engine.add({...entry("u"),text:"Do not alter the production bank or permissions."});await engine.settle();expect(transport).not.toHaveBeenCalled();expect(j.state.successes.size).toBe(0);expect(engine.inspectRecall()).toMatchObject({attention:"fallback",failureCode:"query_too_large"});}finally{select.mockRestore();}
  });

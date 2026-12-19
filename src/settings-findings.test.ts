@@ -53,18 +53,18 @@ function adoptedDocument(extra: Record<string, unknown> = {}): Record<string, un
 describe("N6: a file-only resolution ignores an inherited host override", () => {
   it("resolves the file when the caller supplies its own (empty) layer", () => {
     const path = fileWith({
-      autoInject: "pages",
-      recallOptions: { types: ["observation"], budget: "low", max_tokens: 2000 },
+      contextualEnabled: true,
+      contextualTriggerNewUser: "low",
     });
     const previous = process.env[HOST_OVERRIDES_ENV];
-    process.env[HOST_OVERRIDES_ENV] = JSON.stringify({ recallOptions: { types: null } });
+    process.env[HOST_OVERRIDES_ENV] = JSON.stringify({ contextualTriggerNewUser: "high" });
     try {
       // The inherited layer wins over the file — this is why the guard has to exist.
-      expect(loadConfig({ harness: "dsh", path }).recallOptions.types).toBeNull();
+      expect(loadConfig({ harness: "dsh", path }).contextualTriggerNewUser).toBe("high");
       // With an explicit layer, the environment is not consulted at all.
       const eff = effectiveConfigOf(loadConfig({ harness: "dsh", path, overrides: {} }), "file");
-      expect(eff.autoInject).toBe("pages");
-      expect(loadConfig({ harness: "dsh", path, overrides: {} }).recallOptions.types).toEqual(["observation"]);
+      expect(eff.contextualEnabled).toBe(true);
+      expect(loadConfig({ harness: "dsh", path, overrides: {} }).contextualTriggerNewUser).toBe("low");
     } finally {
       if (previous === undefined) delete process.env[HOST_OVERRIDES_ENV];
       else process.env[HOST_OVERRIDES_ENV] = previous;

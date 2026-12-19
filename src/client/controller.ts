@@ -108,8 +108,7 @@ export interface CardContext {
 }
 
 /** Everything the section component renders, in one snapshot. */
-export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinRerankerScore" | "contextualMinFinalScore" | "contextualWindow" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
-  contextualAttentionEnabled?: boolean;
+export interface CardState extends FormShell, Omit<AutorecallSettings, "contextualMinFinalScore" | "contextualQueryChars" | "contextualRenewalPercent" | "contextualNewEntries"> {
   contextualAttentionEndpoint?: FieldState; contextualAttentionModel?: FieldState; contextualAttentionMaxEntries?: FieldState;
   contextualAttentionFocusEntries?: FieldState; contextualAttentionSelectedEntries?: FieldState; contextualAttentionTimeoutMs?: FieldState;
   contextualAttentionApiKey?: FieldState;
@@ -118,19 +117,15 @@ export interface CardState extends FormShell, Omit<AutorecallSettings, "contextu
   contextualAttentionApiKeyRemovable?: boolean;
   attentionSecretRemovalPending?: boolean;
   attentionErrors?: Partial<Record<keyof AttentionSettings, string>>;
-  contextualMinRerankerScore: FieldState; contextualMinFinalScore: FieldState;
+  contextualMinFinalScore: FieldState;
   contextualRenewalPercent: FieldState; contextualNewEntries: FieldState;
   serverMode: string;
   /** Mode in force, excluding the Connection draft. */
   serverModeInForce: string;
-  autoInject: string;
-  autoInjectEveryTurn: boolean;
-  /** How long one step may wait for retrieval; the field is empty until the page writes one. */
-  injectTimeoutMs: FieldState;
   /** Explicit `hindsight_recall_facts` policy — independent of the automatic knobs above. */
   recallToolBudget: string;
   recallToolMaxTokens: FieldState;
-  contextualWindow?: FieldState; contextualQueryChars?: FieldState;
+  contextualQueryChars?: FieldState;
   /**
    * The configuration memory is ACTUALLY using, read from the host's resolved config.
    *
@@ -265,10 +260,8 @@ export interface PendingSwitch {
 
 /** Booleans and enums, whose values are plain scalars this page stages itself. */
 const STAGED_FIELDS = [
-  "contextualAttentionEnabled",
   ...AUTORECALL_SWITCHES, ...Object.keys(AUTORECALL_TRIGGERS) as (keyof typeof AUTORECALL_TRIGGERS)[],
   "serverMode",
-  "autoInject",
   "recallToolBudget",
   "rehydrateMode",
   "logLevel",
@@ -276,7 +269,6 @@ const STAGED_FIELDS = [
   "enabled",
   "disabledTools",
   "toolDefaults",
-  "autoInjectEveryTurn",
   "retainSessions",
   "compactionAware",
   "codeFactEnabled",
@@ -294,7 +286,6 @@ const FORM_FIELDS = [
   "uvDir",
   "bankId",
   "bankIdTemplate",
-  "injectTimeoutMs",
   "recallToolMaxTokens",
 ] as const;
 
@@ -437,7 +428,6 @@ export class HindsightCardController {
         settingsTextField("uvDir"),
         settingsTextField("bankId"),
         settingsTextField("bankIdTemplate"),
-        settingsNumberField("injectTimeoutMs"),
         settingsNumberField("recallToolMaxTokens"),
       ],
       // The token is never read back to a browser, so it is written through its own callback rather
@@ -1326,7 +1316,7 @@ export class HindsightCardController {
         if (!Number.isFinite(parsed)) continue; // out of bounds; `save` refused before this ran
         // An explicitly edited score must claim its value even when it equals the schema's
         // default: an unowned zero can otherwise leave a nonzero shared-file floor in force.
-        if (parsed !== current || ((field === "contextualMinRerankerScore" || field === "contextualMinFinalScore" || (ATTENTION_KEYS as readonly string[]).includes(field)) && !this.pageOwns(field))) {
+        if (parsed !== current || ((field === "contextualMinFinalScore" || (ATTENTION_KEYS as readonly string[]).includes(field)) && !this.pageOwns(field))) {
           ops.push({ op: "set", path: [field], value: parsed });
         }
         continue;
@@ -1348,18 +1338,15 @@ export class HindsightCardController {
       if (text === "") continue;
       if (!isNumericField(field)) continue;
       const limit = field in ATTENTION_LIMITS ? { ...ATTENTION_LIMITS[field as keyof typeof ATTENTION_LIMITS], integer: true }
-        : field === "injectTimeoutMs" ? FIELD_LIMITS.injectTimeoutMs
         : field === "apiPort" ? FIELD_LIMITS.apiPort
-          : field === "contextualMinRerankerScore" ? { min: 0, max: 1, integer: false }
           : field === "contextualMinFinalScore" ? { min: 0, max: Infinity, integer: false }
-           : field === "contextualWindow" ? { min: 1, max: 1000, integer: true }
           : field === "contextualNewEntries" ? { min: 1, max: 1000, integer: true }
            : field === "contextualRenewalPercent" ? { min: 1, max: 100, integer: false }
            : field === "contextualQueryChars" ? { min: 18, max: 100000, integer: true }
           : { min: 0, max: MAX_RECALL_TOOL_TOKENS, integer: true };
       const value = Number(text);
       if (!Number.isFinite(value) || (limit.integer && !Number.isInteger(value)) ||
-          value < limit.min || (field !== "injectTimeoutMs" && value > limit.max)) bad.push(field);
+          value < limit.min || value > limit.max) bad.push(field);
     }
     return [...new Set([...bad, ...Object.keys(this.attentionErrors())])];
   }
@@ -1676,12 +1663,8 @@ export class HindsightCardController {
       failed: this.failed || shell.failed,
       serverMode: String(this.effective("serverMode") ?? DEFAULT_SETTINGS.serverMode),
       serverModeInForce: String(this.inForce("serverMode") ?? DEFAULT_SETTINGS.serverMode),
-      autoInject: String(this.effective("autoInject") ?? DEFAULT_SETTINGS.autoInject),
-      autoInjectEveryTurn: this.effective("autoInjectEveryTurn") === true,
-      injectTimeoutMs: this.form.field("injectTimeoutMs"),
       recallToolBudget: String(this.effective("recallToolBudget") ?? DEFAULT_SETTINGS.recallToolBudget),
       recallToolMaxTokens: this.form.field("recallToolMaxTokens"),
-      contextualAttentionEnabled: this.effective("contextualAttentionEnabled") === true,
       contextualAttentionEndpoint: this.attentionField("contextualAttentionEndpoint"),
       contextualAttentionModel: this.attentionField("contextualAttentionModel"),
       contextualAttentionMaxEntries: this.attentionField("contextualAttentionMaxEntries"),
@@ -1694,9 +1677,8 @@ export class HindsightCardController {
       contextualAttentionApiKeyKnown: this.secretKnown || typeof this.effectiveConfig?.contextualAttentionApiKeyConfigured === "boolean",
       attentionSecretRemovalPending: this.attentionSecretRemovalPending,
       attentionErrors: this.attentionErrors(),
-      contextualMinRerankerScore: this.form.field("contextualMinRerankerScore"),
       contextualMinFinalScore: this.form.field("contextualMinFinalScore"),
-      contextualWindow: this.form.field("contextualWindow"), contextualQueryChars: this.form.field("contextualQueryChars"),
+      contextualQueryChars: this.form.field("contextualQueryChars"),
       effective: this.effectiveConfig,
       factoryDefaults: DEFAULT_SETTINGS as unknown as Readonly<Record<string, unknown>>,
       factoryResets: [...this.factoryResets],

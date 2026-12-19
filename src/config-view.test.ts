@@ -21,9 +21,6 @@ function cfgOf(overrides: Partial<ConfigView> = {}): ConfigView {
     apiUrl: "http://127.0.0.1:8888",
     bankId: "hermes-personal",
     bankIdTemplate: "coding-agent::{gitProject}",
-    autoInject: "pages",
-    autoInjectEveryTurn: true,
-    injectTimeoutMs: 40000,
     retainSessions: true,
     compactionAware: true,
     autoSeed: false,
@@ -46,11 +43,7 @@ const FILE = {
       retainSessions: true,
       autoSeed: false,
       codebaseSurvey: false,
-      autoInject: "pages",
-      autoInjectEveryTurn: true,
-        injectTimeoutMs: 40000,
       recallTimeoutMs: 120000,
-      recallOptions: { types: ["observation"], budget: "low", max_tokens: 2000 },
       retainMetadata: { agent_identity: "dsh" },
     },
   },
@@ -95,9 +88,7 @@ describe("config route", () => {
     expect(body.serverMode).toBe("self-hosted");
     expect(body.apiUrl).toBe("http://127.0.0.1:8888");
     expect(body.bankId).toBe("hermes-personal");
-    expect(body.autoInjectEveryTurn).toBe(true);
     expect(body.contextualEnabled).toBe(false);
-    expect(body.injectTimeoutMs).toBe(40000);
     // Never a credential, never a path. (`max_tokens` is a recall PARAMETER, not a credential —
     // the earlier `/token/` spelling would have banned the whole rendered recall policy with it.)
     const serialized = JSON.stringify(body);
@@ -160,7 +151,6 @@ describe("config route", () => {
     });
     const parsed = parseEffectiveConfig(await served.json());
     expect(parsed?.serverMode).toBe("self-hosted");
-    expect(parsed?.injectTimeoutMs).toBe(40000);
     expect(parseEffectiveConfig("<html>404</html>")).toBeUndefined();
     expect(parseEffectiveConfig({ ok: false })).toBeUndefined();
   });
@@ -182,28 +172,22 @@ describe("page layer over the shared config file", () => {
     expect(cfg.serverMode).toBe("self-hosted"); // everything else, from the file
     expect(cfg.apiUrl).toBe("http://127.0.0.1:8888");
     expect(cfg.bankId).toBe("hermes-personal");
-    expect(cfg.autoInject).toBe("pages");
-    expect(cfg.autoInjectEveryTurn).toBe(true);
-    expect(cfg.injectTimeoutMs).toBe(40000);
     expect(cfg.autoSeed).toBe(false);
     expect(cfg.retainMetadata).toEqual({ agent_identity: "dsh" });
-    expect(cfg.recallOptions).toEqual({ types: ["observation"], budget: "low", max_tokens: 2000 });
   });
 
   it("applies the page's value for a field it DID name, without touching the rest", () => {
     const path = writeConfig(FILE);
-    const page = toRuntimeConfig({ adopted: true, autoInject: "reflect", injectTimeoutMs: 9000 });
+    const page = toRuntimeConfig({ ownedFields: '["contextualAttentionTimeoutMs"]', contextualAttentionTimeoutMs: 9000 });
     const cfg = loadConfig({ path, harness: "dsh", overrides: page });
-    expect(cfg.autoInject).toBe("reflect");
-    expect(cfg.injectTimeoutMs).toBe(9000);
-    expect(cfg.autoInjectEveryTurn).toBe(true);
+    expect(cfg.contextualAttentionTimeoutMs).toBe(9000);
     expect(cfg.retainMetadata).toEqual({ agent_identity: "dsh" });
   });
 
   it("projects nothing at all before the page has saved", () => {
     const path = writeConfig(FILE);
-    const cfg = loadConfig({ path, harness: "dsh", overrides: toRuntimeConfig({ autoInject: "none" }) });
-    expect(cfg.autoInject).toBe("pages");
+    const cfg = loadConfig({ path, harness: "dsh", overrides: toRuntimeConfig({ contextualEnabled: true }) });
+    expect(cfg.contextualEnabled).toBe(false);
     expect(cfg.retainSessions).toBe(true);
   });
 });

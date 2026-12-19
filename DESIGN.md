@@ -80,11 +80,14 @@ visual integration target.
   Connection groups endpoint, bank, service and diagnostic actions. Existing
   controls, diagnostics, project libraries, provenance and advanced disclosures
   must remain reachable; moving them is not deleting or resetting them.
-- **Compatibility.** Keep existing persisted values, legacy aliases, ownership
-  markers and fallback semantics. An unsupported legacy value stays visible and
-  preserved until deliberately changed; do not silently coerce it on navigation
-  or Save. These are local views of one controller, one draft, one Save/Discard
-  footer. Tab changes neither save nor discard edits.
+- **Current retrieval contract.** Attention Autorecall is the sole automatic
+  retrieval engine. The master `contextualEnabled` defaults off and requires
+  explicit enablement; all existing trigger budgets also default off. Attention
+  is mandatory, with no separate enable switch. Remove legacy AutoInject
+  reflect/page retrieval, A/B/C channels, cadence and compatibility controls
+  without migration; old values do not enable automation. Preserve unrelated
+  connection/routing/tool compatibility, ownership and Save/Discard safety.
+  Tab changes neither save nor discard edits.
 - **Layout.** Keep the responsive policy/readout geometry: one column by default,
   two columns only when the plugin container reaches 960px; the side readout is
   380–440px wide and may be sticky on wide screens. At narrow widths everything
@@ -103,10 +106,26 @@ visual integration target.
   effective values, origins, resets and Save/Discard. No custom footer palette
   or switch appearance. Loading/read-only/saving retain host locks; failed saves
   keep the draft. Unknown origins remain unknown. No optimistic writes.
-- **Recall policy.** Preserve master, three sources, N and I, eight independent
-  `off | low | mid | high` trigger budgets and their X/K thresholds; preserve
-  all additional existing policy controls. Budget collisions use the maximum,
-  not the sum. UI grouping must not rewrite valid or legacy stored values.
+- **Recall policy and progressive disclosure.** The main area contains the
+  master, required-Attention/fallback explanation, three source switches, eight
+  independent `off | low | mid | high` event triggers and X/K thresholds. Show an
+  accessible warning when the master is on but every trigger is off. A collapsible
+  Advanced area contains the query bound, Attention selection and connection
+  (including the secret credential) and the unchanged optional native
+  `min_scores.final` floor. The bottom policy summary is explicitly Draft, not
+  runtime state; Overview separately derives saved state from the effective
+  payload and preserves unknown markers. No configurable diagnostic/retrieval
+  window remains: the observer cap is fixed at 12 and candidate history uses
+  `contextualAttentionMaxEntries`. Budget collisions use the maximum,
+  not the sum. There is no reranker-floor control, alternate automatic mode or
+  legacy compatibility UI. Valid surviving settings retain their values and
+  ownership; regrouping never enables a trigger or launches a search.
+  On Attention failure the only fallback is the latest nonempty source-permitted
+  user question, whole within both query bounds. No user or an oversized whole
+  question means no search; never pack assistant/tool history or use last-N.
+  Preserve manual recall/reflect, knowledge-page tools, automatic roster/preamble
+  refresh, standing `sessionContext`, retain and compaction. Roster refresh uses
+  an internal fixed 7000 ms deadline, not a configurable injection timeout.
 - **Tool preferences.** Each of the fourteen tool registrations exposes native,
   descriptor-driven optional defaults, with explicit per-call arguments taking
   precedence. Required content, queries and target identifiers are never stored
@@ -192,9 +211,9 @@ this section into a separate branded application.
 
 A single **status summary**: one line of truth ("Memory is on · shared server
 http://127.0.0.1:8888 · bank hermes-personal · from the shared config file"),
-followed by the behaviours that matter in one scannable grid (recall every
-message, write-back, wait budget). It replaces the old page's "... is not set
-up yet" card, which described a local daemon that this deployment does not use.
+followed by the behaviours that matter in one scannable grid (Autorecall
+master/trigger policy, write-back, explicit tool limits). It replaces the old
+page's "... is not set up yet" card, which described a local daemon that this deployment does not use.
 
 ## Colors
 
@@ -243,9 +262,9 @@ Reading order is Overview → Recall → Retain → Tools → Connection. The vi
 uses host `Button` controls. Selecting a view changes only visible groups, never
 the controller, draft, confirmation, ownership or Save contract: all five views
 share one Save/Discard footer and unsaved edits survive view changes. Existing
-technical and advanced controls remain available in the relevant view, including
-legacy compatibility values. No existing control is removed merely to simplify
-the default reading load.
+surviving technical and advanced controls remain available in the relevant view.
+Legacy automatic retrieval and reranker-floor controls are intentionally removed,
+not hidden as a compatibility mode.
 
 ## Elevation & Depth
 
@@ -292,8 +311,8 @@ page"), and the note after a save names the same consequence for the fields it
 saved instead of claiming the whole page. A document written by an older build
 (`adopted: true`) is still a legacy whole-page layer: present general fields
 can project without a manifest, but blank connection strings are omitted and
-recall policy has its own legacy `recallPolicyOwned` marker. The automatic
-recall body is one group; explicit recall tool scalars are separate. The
+removed automatic-policy fields and ownership markers do not project or enable
+automation. Explicit recall tool scalars remain separate from Autorecall. The
 status card shows the resolved profile snapshot before repository/bank rules,
 and labels actual page projections. Other values can come from shared config,
 environment, or built-in defaults; the card does not infer a particular lower
@@ -302,8 +321,9 @@ layer by comparing values. Endpoint display is limited to the URL origin.
 ## Components
 
 - **StatusSummary** — the page's ONLY `role="status"`: one status dot, one line
-  of truth, then a two/three column `dl` of label/value pairs (recall source,
-  every-message, budget, write-back) and the `Memory enabled` master switch.
+  of truth, then a two/three column `dl` of label/value pairs (Autorecall
+  enablement/trigger policy, tool limits, write-back) and the separate global
+  `Memory enabled` switch.
   States: `loading` (skeleton, `aria-busy`), `ready`, `older-host` (neutral:
   this build has no config route), `unreadable` (danger dot + reason + Retry),
   `unknown` (an answer that is not this route's payload).

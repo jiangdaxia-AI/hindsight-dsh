@@ -1,4 +1,4 @@
-import { buildContextualQuery, buildAttentionQuery, buildFallbackQuery, type ContextualQueryBounds } from "./contextual-query.js";
+import { buildAttentionQuery, buildFallbackQuery, type ContextualQueryBounds } from "./contextual-query.js";
 import { ContextualJournal, factKey } from "./contextual-journal.js";
 import { log } from "./log.js";
 import { SessionAttention, type SessionAttentionConfig } from "./session-attention.js";
@@ -10,11 +10,11 @@ export interface ContextualConfig {
   readonly enabled: boolean;
   readonly triggers: Readonly<Record<ContextualTrigger, ContextualDepth>>;
   readonly renewalPercent: number; readonly newEntries: number;
-  readonly windowSize: number; readonly allowed: readonly ContextualSource[];
+  readonly allowed: readonly ContextualSource[];
   readonly bounds: ContextualQueryBounds; readonly namespace: ContextualNamespace;
   readonly budget: "low" | "mid" | "high";
-  /** Opt-in selection over the retained session journal; failure falls back to last-N. */
-  readonly attention?: SessionAttentionConfig;
+  /** Mandatory selection over the session journal; embedding failure uses only the latest user. */
+  readonly attention: SessionAttentionConfig;
   /** Reserve space before dispatch; retain only whole facts within this UTF-8 JSON bound. */
   readonly maxResultBytes: number; readonly maxStagedEntries: number;
 }
@@ -61,7 +61,7 @@ export class ContextualRecall {
     };
   }
   private reasons = new Set<ContextualTrigger>();
-  private attention?: SessionAttention;
+  private attention!: SessionAttention;
   private revision = 0;
   private stopped = false;
   private paused = false;
@@ -73,20 +73,21 @@ export class ContextualRecall {
   failure?: unknown;
   constructor(readonly journal: ContextualJournal, private config: ContextualConfig, private transport: ContextualTransport) { this.configure(config); }
   private validate(c: ContextualConfig): void {
+    if (!c.attention) throw new Error("Session Attention is required for automatic factual recall");
     if (!Number.isFinite(c.renewalPercent) || c.renewalPercent < 1 || c.renewalPercent > 100 || !Number.isSafeInteger(c.newEntries) || c.newEntries < 1 || c.newEntries > 1000) throw new Error("Invalid contextual thresholds");
-    if (!Number.isSafeInteger(c.windowSize) || c.windowSize < 1 || !Number.isSafeInteger(c.maxStagedEntries) || c.maxStagedEntries < 1 || !Number.isSafeInteger(c.maxResultBytes) || c.maxResultBytes < 2) throw new Error("Invalid contextual config");
+    if (!Number.isSafeInteger(c.maxStagedEntries) || c.maxStagedEntries < 1 || !Number.isSafeInteger(c.maxResultBytes) || c.maxResultBytes < 2) throw new Error("Invalid contextual config");
   }
   configure(c: ContextualConfig, transport?: ContextualTransport): void {
     if (transport) this.transport = transport;
     this.validate(c);
-    if ((!this.attention && c.attention) || JSON.stringify(this.config?.attention) !== JSON.stringify(c.attention)) {
-      this.attention = c.attention ? new SessionAttention(c.attention) : undefined;
+    if (!this.attention || JSON.stringify(this.config?.attention) !== JSON.stringify(c.attention)) {
+      this.attention = new SessionAttention(c.attention);
     }
     // Host resolution republishes equivalent policy before every event. Only a real
     // policy change invalidates pending embedding preparation.
     if (JSON.stringify(this.config) !== JSON.stringify(c) || this.config?.bounds.compatibility?.cost !== c.bounds.compatibility?.cost) this.revision++;
     const namespaceChanged = this.config.namespace.backendContextIdentity !== c.namespace.backendContextIdentity || this.config.namespace.bankId !== c.namespace.bankId;
-    if (namespaceChanged || (!!this.config.attention && !c.attention)) {
+    if (namespaceChanged) {
       this.selectionMode = "off";
       if (!this.flight) this.phase = "idle";
       this.failure = undefined;
@@ -94,8 +95,9 @@ export class ContextualRecall {
     }
     this.config = Object.freeze({ ...c, triggers: Object.freeze({ ...c.triggers }), allowed: Object.freeze([...c.allowed]), namespace: Object.freeze({ ...c.namespace }), bounds: Object.freeze({ ...c.bounds, ...(c.bounds.compatibility ? { compatibility: Object.freeze({ ...c.bounds.compatibility }) } : {}) }) });
   } // never itself triggers retrieval
+  /** Observer-only preview, never a search selector. */
   window(): ContextualEntry[] {
-    return this.journal.state.entries.filter(e => this.config.allowed.includes(e.kind) && !!e.text.trim()).slice(-this.config.windowSize);
+    return this.journal.state.entries.filter(e => this.config.allowed.includes(e.kind) && !!e.text.trim()).slice(-12);
   }
   add(entry: ContextualEntry, trigger = true): Promise<void> {
     if (this.stopped || this.paused) return Promise.reject(new Error("Contextual scheduler stopped/paused"));
@@ -128,17 +130,16 @@ export class ContextualRecall {
   private check(prepared?: { entries: ContextualEntry[]; reasons: ContextualTrigger[]; semantic: boolean }): void {
     if (this.stopped || this.paused || this.suspended || !this.config.enabled || this.flight) return;
     try {
-      const W = this.window();
       const reasons = prepared?.reasons ?? [...this.reasons];
       if (!prepared) this.reasons.clear();
       if (!reasons.length) return;
-      if (this.attention && !prepared) {
+      if (!prepared) {
         const revision = this.revision, attention = this.attention;
         this.observedNamespace = this.namespaceKey();
         this.phase = "preparing";
         const candidates = this.journal.state.entries.filter(e => this.config.allowed.includes(e.kind) && !!e.text.trim());
         const preparation = (async () => {
-          let entries = W, semantic = false;
+          let entries: ContextualEntry[] = [], semantic = false;
           try { entries = await attention.select(candidates); semantic = true; }
           catch { diagnostic("attention fallback", { code: "embedding_failed" }); }
           // Configuration changes invalidate preparation, not physical work. A queued natural
@@ -163,11 +164,9 @@ export class ContextualRecall {
       const successes = [...this.journal.state.searches.values()].filter(s => this.journal.state.successes.has(s.searchId) && s.namespace.backendContextIdentity === this.config.namespace.backendContextIdentity && s.namespace.bankId === this.config.namespace.bankId);
       const P = successes.at(-1)?.query.I ?? [];
       const searched = new Set(successes.flatMap(s => s.query.I));
-      const query = prepared?.semantic ? buildAttentionQuery(prepared.entries, this.config.bounds)
-        : prepared ? buildFallbackQuery(this.journal.state.entries.filter(entry => this.config.allowed.includes(entry.kind) && !!entry.text.trim()), this.config.bounds, this.config.windowSize)
-        : buildContextualQuery(W, this.config.bounds);
-      if (!prepared) this.selectionMode = "off";
-      this.queryTooLarge = !!prepared && !query.I.length && this.journal.state.entries.some(entry => this.config.allowed.includes(entry.kind) && entry.kind === "user_text" && !!entry.text.trim());
+      const query = prepared.semantic ? buildAttentionQuery(prepared.entries, this.config.bounds)
+        : buildFallbackQuery(this.journal.state.entries.filter(entry => this.config.allowed.includes(entry.kind) && !!entry.text.trim()), this.config.bounds);
+      this.queryTooLarge = !query.I.length && this.journal.state.entries.some(entry => this.config.allowed.includes(entry.kind) && entry.kind === "user_text" && !!entry.text.trim());
       // Entry participation controls threshold triggers, not query/depth coverage.
       const fresh = query.I.filter(id => !searched.has(id));
       if (!query.I.length) return;

@@ -1,5 +1,5 @@
 /**
- * REGRESSION (DSH-TM-07) — the session cache carries injected memory and must not be world-readable.
+ * REGRESSION (DSH-TM-07) — the session cache carries private page metadata and must not be world-readable.
  *
  * THE CONTRACT. The project's posture for this content class already exists: the spawn-credential
  * file is created 0600 and chmod'ed on every write (host.ts), and the runtime docs call bank content
@@ -25,11 +25,11 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-describe("DSH-TM-07 the session cache keeps the synthesis private", () => {
+describe("DSH-TM-07 the session cache keeps page metadata private", () => {
   it("creates the cache directory 0700 and the cache file 0600", () => {
     const root = freshRoot();
     const file = join(root, "hindsight-dsh", "sess-1.json");
-    writeSessionCache(file, { reflectAnswer: "SECRET-SYNTHESIS-BODY" });
+    writeSessionCache(file, { pages: { atTurn: 1, list: [] } });
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(statSync(join(root, "hindsight-dsh")).mode & 0o777).toBe(0o700);
   });
@@ -40,7 +40,7 @@ describe("DSH-TM-07 the session cache keeps the synthesis private", () => {
     mkdirSync(join(root, "hindsight-dsh"), { recursive: true });
     writeFileSync(file, "{}", { mode: 0o600 });
     chmodSync(file, 0o600);
-    writeSessionCache(file, { reflectAnswer: "SECRET-2" }); // the next turn's rewrite
+    writeSessionCache(file, { pages: { atTurn: 2, list: [] } }); // the next turn's rewrite
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 

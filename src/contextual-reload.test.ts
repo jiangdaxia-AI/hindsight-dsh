@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { DomainFacility } from "@deepseek-ai/dsh-storage-domain";
 import { JsonStorageBackend } from "@deepseek-ai/dsh-storage-json";
@@ -12,6 +12,11 @@ import { apply as applyHost } from "./host";
 import { DEFAULT_SETTINGS } from "./fields";
 import { HindsightClient } from "../vendor/coding-agents/src/core/hindsight";
 
+beforeEach(() => { vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url) !== "http://127.0.0.1:8891/v1/embeddings") throw Error("network prohibited");
+      const body = JSON.parse(String(init?.body)) as { input: string[] };
+      return new Response(JSON.stringify({ data: body.input.map((_, index) => ({ index, embedding: [1, 0] })) }), { headers: { "content-type": "application/json" } });
+    }); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 const event = { seq: 0, type: "user/message", data: { id: "u", role: "user", source: { kind: "user" }, content: [{ type: "text", text: "Durable question" }] } };
 async function realStorage() {
@@ -23,7 +28,7 @@ async function realStorage() {
 }
 function options(storage: ContextualStorage): ContextualOptions {
   return { storage, sessionBytes: 100000, maxCaptureBytes: 1000, composition: { verifiedWriter: true, flush: async () => true, durableEvents: async () => [] },
-    config: { enabled: true, triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "off", windowRenewal: "off", newEntries: "off", stepEnd: "off", turnEnd: "off" }, renewalPercent: 100, newEntries: 3, windowSize: 2, allowed: ["user_text"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 }, transport: async () => [] };
+    config: { enabled: true, attention: { endpoint: "http://127.0.0.1:8891/v1", model: "test", timeoutMs: 1000, maxEntries: 64, focusEntries: 1, selectedEntries: 3 }, triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "off", windowRenewal: "off", newEntries: "off", stepEnd: "off", turnEnd: "off" }, renewalPercent: 100, newEntries: 3, allowed: ["user_text"], bounds: { maxCodePoints: 100 }, namespace: { backendContextIdentity: "server", bankId: "bank" }, budget: "low", maxResultBytes: 100, maxStagedEntries: 10 }, transport: async () => [] };
 }
 describe("contextual reload resource ownership", () => {
   it("real Cordis effect disposal waits for inflight transport before releasing the real domain", async () => {
@@ -51,7 +56,6 @@ describe("contextual reload resource ownership", () => {
   });
   it("actual host child effect is awaited by Cordis plugin disposal during a normal inflight reload", async () => {
     vi.stubEnv("HINDSIGHT_HOST_OVERRIDES", "{}");
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("network prohibited"));
     vi.spyOn(HindsightClient.prototype, "hasDocuments").mockResolvedValue(true);
     vi.spyOn(HindsightClient.prototype, "listPages").mockResolvedValue([]);
     let release!: () => void, dispatched!: () => void;
@@ -67,7 +71,7 @@ describe("contextual reload resource ownership", () => {
     const fiber = await root.plugin((ctx: Context) => {
       const original = ctx.on.bind(ctx);
       ctx.on = ((name: string, fn: Function) => { callbacks.set(name, fn); return original(name as never, fn as never); }) as typeof ctx.on;
-      applyHost(ctx as never, { ...DEFAULT_SETTINGS, adopted: true, serverMode: "self-hosted", apiUrl: "https://synthetic.invalid", bankId: "reload-real", contextualEnabled: true, contextualTriggerNewUser: "low", ownedFields: JSON.stringify(["contextualEnabled", "contextualTriggerNewUser"]), autoInject: "none", autoSeed: false, retainSessions: false, codeFactEnabled: false });
+      applyHost(ctx as never, { ...DEFAULT_SETTINGS, adopted: true, serverMode: "self-hosted", apiUrl: "https://synthetic.invalid", bankId: "reload-real", contextualEnabled: true, contextualTriggerNewUser: "low", ownedFields: JSON.stringify(["contextualEnabled", "contextualTriggerNewUser"]), autoSeed: false, retainSessions: false, codeFactEnabled: false });
     });
     const session = { header: { id: "normal-reload", cwd: "/synthetic/normal-reload" }, events: [] as typeof event[] }, agent = { session, cwd: session.header.cwd };
     callbacks.get("agent/created")!({ agent, source: "startup" });
@@ -117,7 +121,7 @@ describe("contextual reload resource ownership", () => {
     const f = await realStorage(), opts = options(f.storage), adapter = new ContextualDsh(opts);
     const healthy = { header: { id: "healthy" } }, failed = { header: { id: "failed" } };
     await adapter.capture(healthy, event);
-    opts.config = { ...opts.config, windowSize: 0 };
+    opts.config = { ...opts.config, maxStagedEntries: 0 };
     await expect(adapter.capture(failed, event)).rejects.toThrow("Invalid contextual config");
     await expect(adapter.closeAll()).rejects.toThrow("disposal failed");
     const next = new ContextualStorage(f.facility, 1000000);
@@ -137,7 +141,6 @@ describe("contextual reload resource ownership", () => {
   });
   it("host service disposer is awaitable and releases shared real facility despite rejected configuration tail", async () => {
     vi.stubEnv("HINDSIGHT_HOST_OVERRIDES", "{}");
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("network prohibited"));
     vi.spyOn(HindsightClient.prototype, "hasDocuments").mockResolvedValue(true);
     vi.spyOn(HindsightClient.prototype, "listPages").mockResolvedValue([]);
     const f = await realStorage();
@@ -145,7 +148,7 @@ describe("contextual reload resource ownership", () => {
       const callbacks = new Map<string, Function>(), disposers: (() => unknown)[] = [], servicesDisposers: (() => unknown)[] = [];
       const services = { sessions: { flush: async () => true }, sessionPersistence: { open: async () => ({ read: async () => ({ events: [] }), close: async () => {} }) }, storageDomain: f.facility, tools: { get() {}, register() {} }, effect(fn: () => () => unknown) { servicesDisposers.push(fn()); } };
       applyHost({ on(e: string, fn: Function) { callbacks.set(e, fn); }, effect(fn: () => (() => unknown) | void) { const result = fn(); if (result) disposers.push(result); }, inject(deps: string[], fn: (s: unknown) => void) { if (deps.includes("sessions")) fn(services); }, logger: { error() {} } },
-        { ...DEFAULT_SETTINGS, adopted: true, serverMode: "self-hosted", apiUrl: "https://synthetic.invalid", bankId: "reload", contextualEnabled: true, contextualTriggerNewUser: "off", contextualTriggerFirstNonempty: "off", ownedFields: JSON.stringify(["contextualEnabled", "contextualTriggerNewUser", "contextualTriggerFirstNonempty"]), autoInject: "none", autoSeed: false, retainSessions: false, codeFactEnabled: false });
+        { ...DEFAULT_SETTINGS, adopted: true, serverMode: "self-hosted", apiUrl: "https://synthetic.invalid", bankId: "reload", contextualEnabled: true, contextualTriggerNewUser: "off", contextualTriggerFirstNonempty: "off", ownedFields: JSON.stringify(["contextualEnabled", "contextualTriggerNewUser", "contextualTriggerFirstNonempty"]), autoSeed: false, retainSessions: false, codeFactEnabled: false });
       return { callbacks, disposers, servicesDisposers };
     };
     const session = { header: { id: "host-reload", cwd: "/synthetic/reload" }, events: [event] }, agent = { session, cwd: session.header.cwd }, signal = new AbortController().signal;

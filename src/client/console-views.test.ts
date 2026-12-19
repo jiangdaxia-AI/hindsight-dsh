@@ -127,11 +127,8 @@ const IN_FORCE: EffectiveConfigPayload = {
   apiUrl: "http://127.0.0.1:8888",
   bankId: "hermes-personal",
   bankIdTemplate: "coding-agent::{gitProject}",
-  autoInject: "pages",
-  autoInjectEveryTurn: true,
   recallToolBudget: "mid",
   recallToolMaxTokens: 0,
-  injectTimeoutMs: 40000,
   retainSessions: true,
   compactionAware: true,
   autoSeed: false,
@@ -154,7 +151,7 @@ const ROW = {
 function cardState(overrides: Partial<CardState> = {}): CardState {
   const field = () => ({ text: "", overridden: false, invalid: false });
   return {
-    ...AUTORECALL_DEFAULTS, contextualMinRerankerScore: field(), contextualMinFinalScore: field(), contextualWindow: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
+    ...AUTORECALL_DEFAULTS, contextualMinFinalScore: field(), contextualQueryChars: field(), contextualRenewalPercent: field(), contextualNewEntries: field(),
     disabledTools: [],
     toolDefaults: {},
     available: true,
@@ -164,11 +161,8 @@ function cardState(overrides: Partial<CardState> = {}): CardState {
     saving: false,
     failed: false,
     serverMode: "self-hosted",
-    autoInject: "pages",
-    autoInjectEveryTurn: true,
     recallToolBudget: "mid",
     recallToolMaxTokens: field(),
-    injectTimeoutMs: field(),
     effective: IN_FORCE,
     factoryDefaults: { ...DEFAULT_SETTINGS },
     factoryResets: [],
@@ -418,21 +412,22 @@ describe("the status projection (UI-02, UI-04)", () => {
 });
 
 describe("independent effective contextual recall summary", () => {
-  it("shows the contextual master and session independently of legacy injection", () => {
-    const state = cardState({ effective: { ...IN_FORCE, contextualEnabled: true, autoInject: "none", contextualTriggerNewUser: "high" } });
+  it("shows the contextual master and session without compatibility injection controls", () => {
+    const state = cardState({ effective: { ...IN_FORCE, contextualEnabled: true, contextualTriggerNewUser: "high" } });
     const overview = page(state);
     expect(overview.html).toContain('data-effective-field="contextualEnabled"');
-    expect(overview.html).toContain("summaryCompatibility");
+    expect(overview.html).not.toContain("summaryCompatibility");
     expect(overview.html).toContain("live.noSession");
     expect(overview.html).not.toContain('data-automatic-off="true"');
     expect(overview.html).not.toContain("automaticOff");
     const recall = page(state, "recall");
-    expect(recall.html).toContain('data-compatibility-off="true"');
+    expect(recall.html).not.toContain("data-compatibility");
+    expect(recall.html).toContain("attention.required");
     expect(recall.html).not.toContain('data-automatic-off="true"');
     expect(recall.html).not.toContain('data-all-off="true"');
   });
   it("warns on eight applied off triggers regardless of legacy injection", () => {
-    const state = cardState({ effective: { ...IN_FORCE, contextualEnabled: true, autoInject: "none" } });
+    const state = cardState({ effective: { ...IN_FORCE, contextualEnabled: true } });
     expect(page(state).html).toContain('data-all-off="true"');
     expect(page(state, "recall").html).toContain('data-all-off="true"');
     expect(page(cardState({ effective: { ...IN_FORCE, contextualEnabled: false } })).html).not.toContain('data-all-off="true"');
@@ -486,24 +481,24 @@ describe("canonical provenance on every control (UI-01)", () => {
 
   it("distinguishes page projection, known lower layer, unresolved provenance, unknown and factory", () => {
     const projected = cardState({
-      effective: { ...IN_FORCE, pageFields: ["autoInject"] },
+      effective: { ...IN_FORCE, pageFields: ["contextualEnabled"] },
       ownedFields: [],
     });
-    expect(note(page(projected, "recall").seen, "autoInject")?.["data-origin"]).toBe("page");
+    expect(note(page(projected, "recall").seen, "contextualEnabled")?.["data-origin"]).toBe("page");
 
     const known = cardState({ effective: { ...IN_FORCE, pageFields: [] } });
-    expect(note(page(known, "recall").seen, "autoInject")?.["data-origin"]).toBe("inherited");
+    expect(note(page(known, "recall").seen, "contextualEnabled")?.["data-origin"]).toBe("inherited");
 
     const unresolved = cardState({ effective: { ...IN_FORCE } });
-    expect(note(page(unresolved, "recall").seen, "autoInject")?.["data-origin"]).toBe("resolved");
+    expect(note(page(unresolved, "recall").seen, "contextualEnabled")?.["data-origin"]).toBe("resolved");
 
-    const unknown = cardState({ unknownEffective: ["autoInject"] });
-    expect(note(page(unknown, "recall").seen, "autoInject")?.["data-origin"]).toBe("unknown");
+    const unknown = cardState({ unknownEffective: ["contextualEnabled"] });
+    expect(note(page(unknown, "recall").seen, "contextualEnabled")?.["data-origin"]).toBe("unknown");
 
     const factoryEffective = { ...IN_FORCE, pageFields: [] } as Record<string, unknown>;
-    delete factoryEffective.autoInject;
+    delete factoryEffective.contextualEnabled;
     const factory = cardState({ effective: factoryEffective as unknown as EffectiveConfigPayload });
-    expect(note(page(factory, "recall").seen, "autoInject")?.["data-origin"]).toBe("factory");
+    expect(note(page(factory, "recall").seen, "contextualEnabled")?.["data-origin"]).toBe("factory");
   });
 
 

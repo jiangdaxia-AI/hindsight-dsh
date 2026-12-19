@@ -84,14 +84,14 @@ describe("saved connection survives reopening and unrelated Autorecall saves", (
       await settle();
       expect(reopened.face.hooks.hindsightCard.getSnapshot().effective?.apiUrl).toBe(savedUrl);
       // Connection fields are neither mounted nor edited in this second controller lifetime.
-      reopened.face.edit("contextualWindow", "17");
+      reopened.face.edit("contextualQueryChars", "1700");
       await reopened.face.save();
       expect(reopened.face.hooks.hindsightCard.getSnapshot().saveBlocked).toBeUndefined();
       expect(scope.writes.slice(savedWrites).flat().filter(op => op.path[0] !== "ownedFields")).toEqual([
-        { op: "set", path: ["contextualWindow"], value: 17 },
+        { op: "set", path: ["contextualQueryChars"], value: 1700 },
       ]);
       expect(scope.value).toMatchObject(connection);
-      expect(toRuntimeConfig(scope.value)).toMatchObject({ ...connection, contextualWindow: 17 });
+      expect(toRuntimeConfig(scope.value)).toMatchObject({ ...connection, contextualQueryChars: 1700 });
       expect(requests.length).toBeGreaterThanOrEqual(3);
       expect(requests.every(request => request.url === CONFIG_CLIENT_ROUTE && request.method === "GET")).toBe(true);
     } finally { reopened.card.dispose(); }
@@ -109,7 +109,7 @@ describe("saved connection survives reopening and unrelated Autorecall saves", (
     try {
       await settle();
       reopened.face.edit("apiUrl", "");
-      reopened.face.edit("contextualWindow", "17");
+      reopened.face.edit("contextualQueryChars", "1700");
       await reopened.face.save();
       expect(reopened.face.hooks.hindsightCard.getSnapshot().saveBlocked).toBe("endpoint");
       // A stale or unconditional confirmation must not bypass the missing-endpoint guard.

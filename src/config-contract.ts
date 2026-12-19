@@ -67,11 +67,7 @@ export interface EffectiveConfig extends AutorecallSettings, Partial<Omit<Attent
   /** Empty when the bank is derived per repository. */
   bankId: string;
   bankIdTemplate: string;
-  autoInject: string;
-  /** Repeat the configured retrieval source on every user turn. */
-  autoInjectEveryTurn: boolean;
   targetFallback?: TargetFallback;
-  injectTimeoutMs: number;
   /** Explicit `hindsight_recall_facts` depth — `recallToolBudget`. */
   recallToolBudget: string;
   /** Explicit fact-text cap in tokens; 0 = no `max_tokens` sent. */
@@ -144,11 +140,8 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     "apiUrl",
     "bankId",
     "bankIdTemplate",
-    "autoInject",
-    "autoInjectEveryTurn",
     "recallToolBudget",
     "recallToolMaxTokens",
-    "injectTimeoutMs",
     "retainSessions",
     "compactionAware",
     "autoSeed",
@@ -173,9 +166,6 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
     apiUrl: text("apiUrl"),
     bankId: text("bankId"),
     bankIdTemplate: text("bankIdTemplate"),
-    autoInject: text("autoInject") || "reflect",
-    autoInjectEveryTurn: bool("autoInjectEveryTurn"),
-    injectTimeoutMs: finite(raw.injectTimeoutMs, 0),
     recallToolBudget: text("recallToolBudget") || "mid",
     recallToolMaxTokens: finite(raw.recallToolMaxTokens, 0),
     ...autorecallOf(raw),
@@ -194,7 +184,7 @@ export function parseEffectiveConfig(body: unknown): EffectiveConfigPayload | un
 
 /** Secret-free attention projection; older hosts may omit it entirely. */
 export function publicAttentionOf(raw: Partial<Record<keyof AttentionSettings, unknown>>): Partial<Omit<AttentionSettings, "contextualAttentionApiKey">> {
-  if (raw.contextualAttentionEnabled === undefined) return {};
+  if (raw.contextualAttentionEndpoint === undefined && raw.contextualAttentionModel === undefined) return {};
   try {
     const { contextualAttentionApiKey: _secret, ...safe } = attentionSettingsOf({ ...raw, contextualAttentionApiKey: "" });
     return safe;

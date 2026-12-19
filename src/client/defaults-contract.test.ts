@@ -34,9 +34,6 @@ const PROJECTED = [
   "serverMode",
   "apiPort",
   "bankIdTemplate",
-  "autoInject",
-  "autoInjectEveryTurn",
-  "injectTimeoutMs",
   "retainSessions",
   "compactionAware",
   "rehydrateMode",
@@ -111,7 +108,7 @@ describe("every key resolves factory, effective and page state consistently", ()
     // "0 ms" / "off" — those are different facts (G-21).
     const parsed = parseEffectiveConfig({ ok: true, serverMode: "daemon", apiPort: 9077 });
     expect(parsed?.missing).toEqual(
-      expect.arrayContaining(["injectTimeoutMs", "autoInject", "retainSessions", "bankId", "apiUrl", "disabledTools", "toolDefaults"])
+      expect.arrayContaining(["recallToolMaxTokens", "retainSessions", "bankId", "apiUrl", "disabledTools", "toolDefaults"])
     );
     // An older host has not stated a tool preference; absence must not claim all tools enabled.
     expect(parsed?.disabledTools).toBeUndefined();
@@ -123,14 +120,11 @@ describe("every key resolves factory, effective and page state consistently", ()
       apiUrl: "",
       bankId: "",
       bankIdTemplate: "t",
-      autoInject: "reflect",
-      autoInjectEveryTurn: false,
       backgroundRecall: false,
       autoRecallTypes: "observation",
       autoRecallBudget: "low",
       autoRecallMaxTokens: 2000,
       recallToolBudget: "mid",
-      recallToolMaxTokens: 0,
       recallChannelsConfigured: false,
       syncRecallDepth: "low",
       syncRecallMaxTokens: 2000,
@@ -139,7 +133,7 @@ describe("every key resolves factory, effective and page state consistently", ()
       backgroundAssistantDepth: "off",
       backgroundAssistantMaxTokens: 2000,
       supersededRecallKeys: [],
-      injectTimeoutMs: 7000,
+      recallToolMaxTokens: 0,
       retainSessions: true,
       compactionAware: true,
       autoSeed: true,
@@ -157,9 +151,9 @@ describe("every key resolves factory, effective and page state consistently", ()
 
   it("names the bounds the page validates against, next to the schema's own", () => {
     expect(FIELD_LIMITS.apiPort).toMatchObject({ min: 1, max: 65535, integer: true });
-    // The schema's `.min(500)` is the same number, so the page and the Loader cannot disagree.
-    expect(() => (Config as unknown as (input: unknown) => unknown)({ injectTimeoutMs: FIELD_LIMITS.injectTimeoutMs.min - 1 })).toThrow();
-    expect(() => (Config as unknown as (input: unknown) => unknown)({ injectTimeoutMs: FIELD_LIMITS.injectTimeoutMs.min })).not.toThrow();
+    // A manual cap cannot become negative, while zero explicitly sends no cap.
+    expect(() => (Config as unknown as (input: unknown) => unknown)({ recallToolMaxTokens: -1 })).toThrow();
+    expect(() => (Config as unknown as (input: unknown) => unknown)({ recallToolMaxTokens: 0 })).not.toThrow();
   });
 });
 
@@ -173,7 +167,7 @@ describe("the first save does not move the daemon port or bank template", () => 
       serverMode: "daemon",
       apiPort: 12345,
       bankIdTemplate: "custom::{gitProject}",
-      autoInject: "pages",
+      contextualEnabled: true,
     });
     const projection = toRuntimeConfig(
       documentOf({ ownedFields: JSON.stringify(["retainSessions"]), retainSessions: false })
@@ -191,15 +185,14 @@ describe("the first save does not move the daemon port or bank template", () => 
 describe("one-click setup preserves file-supplied recall settings", () => {
   it("projects only the fields the click intends, never the schema's recall defaults", () => {
     // The setup click writes the mode and the master switch. Without a per-field gate the schema's
-    // recall values — autoInject "reflect", every-turn false, 7000 ms — rode along over a file that
-    // had recall/true/40000 (G-08). This is the document the click leaves behind, projected the way
+    // recall defaults used to ride along over a file with an explicitly chosen policy (G-08).
+    // This is the document the click leaves behind, projected the way
     // the host projects it.
     const file = scratchFile("coding-agent.json", {
       serverMode: "self-hosted",
       apiUrl: "http://127.0.0.1:8888",
-      autoInject: "pages",
-      autoInjectEveryTurn: true,
-      injectTimeoutMs: 40000,
+      contextualEnabled: true,
+      recallToolMaxTokens: 40000,
       retainSessions: true,
       autoSeed: false,
       apiPort: 12345,
@@ -216,9 +209,8 @@ describe("one-click setup preserves file-supplied recall settings", () => {
     expect(projection).toEqual({ disabled: false, serverMode: "daemon" });
     const cfg = loadConfig({ path: file, harness: "dsh", overrides: projection });
     expect(cfg.serverMode).toBe("daemon");
-    expect(cfg.autoInject).toBe("pages");
-    expect(cfg.autoInjectEveryTurn).toBe(true);
-    expect(cfg.injectTimeoutMs).toBe(40000);
+    expect(cfg.contextualEnabled).toBe(true);
+    expect(cfg.recallToolMaxTokens).toBe(40000);
     expect(cfg.retainSessions).toBe(true);
     expect(cfg.autoSeed).toBe(false);
     expect(cfg.apiPort).toBe(12345);
@@ -230,37 +222,35 @@ describe("the page supplies only the settings it saved", () => {
     // The Loader resolves every schema default into the document the host half reads, so presence
     // cannot separate a chosen value from a filled-in one. The manifest is that separation (G-11).
     const projection = toRuntimeConfig(
-      documentOf({ ownedFields: JSON.stringify(["injectTimeoutMs"]), injectTimeoutMs: 7000 })
+      documentOf({ ownedFields: JSON.stringify(["contextualAttentionTimeoutMs"]), contextualAttentionTimeoutMs: 10000 })
     );
-    expect(projection).toEqual({ injectTimeoutMs: 7000 });
+    expect(projection).toEqual({ contextualAttentionTimeoutMs: 10000 });
   });
 
   it("applies a reset while the file keeps every untouched field, before and after a file edit", () => {
-    // The exact shape the blocker was about: a factory reset of the timeout on a page that never
+    // The exact shape the blocker was about: a factory reset of the embedding timeout on a page that never
     // saved anything, over a file that supplies 40000. The reset must reach the runtime, the other
     // fields must stay the file's, and a later edit of the file must still land on them.
     const body = {
       serverMode: "self-hosted",
       apiUrl: "http://127.0.0.1:8888",
       bankId: "hermes-personal",
-      injectTimeoutMs: 40000,
+      contextualAttentionTimeoutMs: 40000,
       retainSessions: false,
       autoSeed: true,
-      autoInject: "pages",
-      autoInjectEveryTurn: true,
+      contextualEnabled: true,
       apiPort: 12345,
       bankIdTemplate: "custom::{gitProject}",
     };
     const file = scratchFile("coding-agent.json", body);
     const overrides = toRuntimeConfig(
-      documentOf({ ownedFields: JSON.stringify(["injectTimeoutMs"]), injectTimeoutMs: 7000 })
+      documentOf({ ownedFields: JSON.stringify(["contextualAttentionTimeoutMs"]), contextualAttentionTimeoutMs: 10000 })
     );
-    expect(overrides).toEqual({ injectTimeoutMs: 7000 });
+    expect(overrides).toEqual({ contextualAttentionTimeoutMs: 10000 });
 
     const first = loadConfig({ path: file, harness: "dsh", overrides });
-    expect(first.injectTimeoutMs).toBe(7000); // the page's reset
-    expect(first.autoInject).toBe("pages"); // the file's
-    expect(first.autoInjectEveryTurn).toBe(true);
+    expect(first.contextualAttentionTimeoutMs).toBe(10000); // the page's reset
+    expect(first.contextualEnabled).toBe(true); // the file's
     expect(first.retainSessions).toBe(false);
     expect(first.autoSeed).toBe(true);
     expect(first.apiPort).toBe(12345);
@@ -272,17 +262,17 @@ describe("the page supplies only the settings it saved", () => {
       file,
       JSON.stringify({
         ...body,
-        injectTimeoutMs: 25000,
+        contextualAttentionTimeoutMs: 25000,
         retainSessions: true,
         autoSeed: false,
-        autoInject: "pages",
+        contextualEnabled: true,
         apiPort: 4321,
         bankIdTemplate: "edited::{gitProject}",
       })
     );
     const later = loadConfig({ path: file, harness: "dsh", overrides });
-    expect(later.injectTimeoutMs).toBe(7000); // …except the one the page supplies.
-    expect(later.autoInject).toBe("pages");
+    expect(later.contextualAttentionTimeoutMs).toBe(10000); // …except the one the page supplies.
+    expect(later.contextualEnabled).toBe(true);
     expect(later.retainSessions).toBe(true);
     expect(later.autoSeed).toBe(false);
     expect(later.apiPort).toBe(4321);
@@ -297,13 +287,13 @@ describe("the page supplies only the settings it saved", () => {
       serverMode: "self-hosted",
       apiUrl: "http://127.0.0.1:8888",
       retainSessions: false,
-      injectTimeoutMs: 40000,
+      compactionAware: false,
     });
     expect(projection).toEqual({
       serverMode: "self-hosted",
       apiUrl: "http://127.0.0.1:8888",
       retainSessions: false,
-      injectTimeoutMs: 40000,
+      compactionAware: false,
     });
   });
 });

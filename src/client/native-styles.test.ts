@@ -34,7 +34,8 @@ describe("native Hindsight styling contract", () => {
     expect(AUTORECALL_CSS).toContain("@container hindsight-v2 (min-width:960px)");
     expect(css).toContain(":focus-visible");
     expect(css).toContain("min-height:44px");
-    expect(css).toContain("prefers-reduced-motion:reduce");
+    // The deleted fictional preview was the only animated UI; the observer stays motion-free.
+    expect(css).not.toMatch(/animation:|@keyframes/);
     expect(css).toContain("overflow-wrap:anywhere");
     expect(css).not.toContain("text-overflow:ellipsis");
   });

@@ -1,18 +1,22 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextualJournal } from "./contextual-journal";
 import { ContextualRecall, type ContextualConfig, type ContextualTransport } from "./contextual-recall";
 import { SessionAttention } from "./session-attention";
 import { log } from "./log";
 
 const config: ContextualConfig = {
+  attention: { endpoint: "http://unused.invalid/v1", model: "mocked", timeoutMs: 1000, maxEntries: 64, focusEntries: 1, selectedEntries: 3 },
   enabled: true,
   triggers: { newUser: "off", newAssistant: "off", toolTitle: "off", firstNonempty: "off", windowRenewal: "off", newEntries: "off", stepEnd: "low", turnEnd: "high" },
-  renewalPercent: 100, newEntries: 1, windowSize: 2, allowed: ["user_text", "assistant_text"],
+  renewalPercent: 100, newEntries: 1, allowed: ["user_text", "assistant_text"],
   bounds: { maxCodePoints: 1000 }, namespace: { backendContextIdentity: "server", bankId: "bank" },
   budget: "low", maxResultBytes: 100, maxStagedEntries: 10,
 };
 const attention = { endpoint: "http://unused.invalid/v1", model: "mocked", timeoutMs: 1000, maxEntries: 64, focusEntries: 1, selectedEntries: 3 };
 const entry = (id: string, text = id) => ({ entryId: id, kind: "user_text" as const, text });
+let selectedEntries = 2;
+beforeEach(() => { selectedEntries = 2; vi.spyOn(SessionAttention.prototype, "select").mockImplementation(async entries => entries.slice(-selectedEntries)); });
+afterEach(() => vi.restoreAllMocks());
 async function setup(c = config, transport = vi.fn<ContextualTransport>(async () => []), records: unknown[] = []) {
   const j = await ContextualJournal.open({
     async load() { return records; },
@@ -49,9 +53,9 @@ describe("successful final contextual snapshot coverage", () => {
   });
 
   it("allows changed final content with identical IDs on a real boundary, not configure/settle", async () => {
-    const c: ContextualConfig = { ...config, bounds: { maxCodePoints: 25 } };
+    const c: ContextualConfig = { ...config, bounds: { maxCodePoints: 30 } };
     const { engine, transport } = await setup(c);
-    await engine.add(entry("a", "GPU detail. More GPU detail about sharding."));
+    await engine.add({ ...entry("a", "GPU detail. More GPU detail about sharding."), kind: "assistant_text" });
     await boundary(engine, "turnEnd");
     engine.configure({ ...c, bounds: { maxCodePoints: 100 } }); await engine.settle();
     expect(transport).toHaveBeenCalledTimes(1);
@@ -126,12 +130,14 @@ describe("successful final contextual snapshot coverage", () => {
   });
 
   it("requires exact I as well as wire text and allows previously-searched ID recombination", async () => {
-    const c: ContextualConfig = { ...config, windowSize: 1 };
+    selectedEntries = 1;
+    const c: ContextualConfig = { ...config };
     const { engine, transport } = await setup(c);
     await engine.add(entry("a", "same")); await boundary(engine, "turnEnd");
     await engine.add(entry("b", "same")); await boundary(engine, "turnEnd");
     expect(transport.mock.calls[0][0].query.wireQuery).toBe(transport.mock.calls[1][0].query.wireQuery);
-    engine.configure({ ...c, windowSize: 2 }); await boundary(engine, "stepEnd");
+    selectedEntries = 2;
+    engine.configure({ ...c }); await boundary(engine, "stepEnd");
     expect(transport.mock.calls.map(([r]) => r.query.I)).toEqual([["a"], ["b"], ["a", "b"]]);
   });
 
@@ -166,7 +172,7 @@ describe("successful final contextual snapshot coverage", () => {
     const { engine, transport, j } = await setup(config, vi.fn<ContextualTransport>(async () => []), records);
     await boundary(engine, "turnEnd"); expect(transport).not.toHaveBeenCalled();
     expect([...j.state.searches.values()][0].budget).toBeUndefined();
-    engine.configure({ ...config, bounds: { maxCodePoints: 25 } });
+    engine.configure({ ...config, bounds: { maxCodePoints: 100 } });
     await engine.add(entry("b", "a materially different query")); await boundary(engine, "turnEnd");
     expect(transport).toHaveBeenCalledTimes(1);
   });

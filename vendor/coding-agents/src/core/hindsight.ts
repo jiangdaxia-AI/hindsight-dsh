@@ -121,15 +121,8 @@ export interface ClientOpts {
   /** Observation scoping for every retain this client sends. Default `DEFAULT_OBSERVATION_SCOPES`. */
   observationScopes?: ObservationScopes;
   /** Pages one knowledge-page search returns. Default `DEFAULT_PAGE_SEARCH_LIMIT`. Lives on the
-   *  client so every caller — the hook's injection and the MCP tool — shares one value. */
+   *  client so every explicit search tool shares one value. */
   pageSearchLimit?: number;
-  /** Recall-body overrides, merged key-by-key over `DEFAULT_RECALL_OPTIONS`. Passed through to
-   *  the API as given (`types`, `max_tokens`, `budget`, …); `query` is never overridable. */
-  recallOptions?: Record<string, unknown>;
-  /** Keys `recallOptions` deliberately does not carry, removed AFTER the default merge. This is
-   *  how a channel configured with `max_tokens: 0` reaches the wire with no `max_tokens` at all
-   *  instead of the default 2000 — absence in `recallOptions` alone cannot express that. */
-  recallOmit?: readonly string[];
   /** Re-read the bearer token from the LIVE config, for hosts that outlive their credential.
    *  `apiToken` alone is a construction-time snapshot: a long-lived host (dsh, Cline, Kilo, the
    *  MCP server, any persistent plugin) kept signing with it forever, so enabling auth or rotating
@@ -262,24 +255,11 @@ export class ReflectError extends Error {
     this.name = "ReflectError";
   }
 
-  /** A timeout or a 5xx means reflect's synthesis (the slow LLM path) broke, while the cheap
-   *  retrieval endpoints may still answer — worth falling back. A 4xx will fail the same way on
-   *  every endpoint (auth, missing bank), so it is not. */
-  get fallbackEligible(): boolean {
-    return this.timedOut || (this.status !== undefined && this.status >= 500);
-  }
 
-  /** A 4xx the next attempt would get again (bad key, missing bank, rejected body) — retrying it
-   *  only spends another doomed call (#5207). 408/429 are "not now", so they stay retryable. */
-  get permanent(): boolean {
-    const s = this.status;
-    return s !== undefined && s >= 400 && s < 500 && s !== 408 && s !== 429;
-  }
 }
 
 export const DEFAULT_MAX_PARALLEL_RETAINS = 10;
-/** Knowledge pages returned by one search — the hook's injection and the agent-facing
- *  `hindsight_search_knowledge_pages` tool both get this, so tuning it moves both.
+/** Knowledge pages returned by one explicit `hindsight_search_knowledge_pages` search.
  *
  *  Ten, not three. Three was set when the page roster was injected wholesale and search was a
  *  rarely-used fallback; search is now the way in, and a repo's pages are narrow by design, so the
@@ -287,22 +267,6 @@ export const DEFAULT_MAX_PARALLEL_RETAINS = 10;
  *  "Conventions") and a three-hit cut drops one. Ten snippets is a few hundred tokens on a call the
  *  agent made deliberately. */
 export const DEFAULT_PAGE_SEARCH_LIMIT = 10;
-/**
- * The recall body this client sends when `recallOptions` overrides nothing — one object rather
- * than a field per parameter, so a new recall parameter needs no plumbing here.
- *
- * Observations are the consolidated layer, so they are the best answer per token; a bank whose
- * consolidation is off never grows any, and recalling only observations there returns nothing.
- * Such a bank sets `{"types": ["world", "experience"]}`, or `{"types": null}` for every type.
- * The budget stays low and entities are excluded because this runs inside a hook window.
- */
-export const DEFAULT_RECALL_OPTIONS: Record<string, unknown> = {
-  types: ["observation"],
-  budget: "low",
-  max_tokens: 2000,
-  include: { entities: null },
-};
-
 /** How long drain() pauses between poll cycles when the API did not rate-limit (429). */
 /**
  * The deadline EVERY request gets unless its caller names a tighter one.
@@ -445,7 +409,6 @@ export class HindsightClient {
   readonly maxParallelRetains: number;
   readonly observationScopes: ObservationScopes;
   readonly pageSearchLimit: number;
-  readonly recallOptions: Record<string, unknown>;
   private readonly rateLimitPatienceMs: number;
 
   constructor(o: ClientOpts) {
@@ -467,12 +430,6 @@ export class HindsightClient {
     this.maxParallelRetains = o.maxParallelRetains || DEFAULT_MAX_PARALLEL_RETAINS;
     this.observationScopes = o.observationScopes ?? DEFAULT_OBSERVATION_SCOPES;
     this.pageSearchLimit = o.pageSearchLimit || DEFAULT_PAGE_SEARCH_LIMIT;
-    // Merged once here, not per call, and copied rather than aliased: the default is a
-    // module-level object, and handing every client the same reference makes one caller's
-    // mutation everyone's. `recallOmit` is applied AFTER the merge because "this key is absent"
-    // cannot override a default that carries it — a channel cap of 0 must not become 2000.
-    this.recallOptions = { ...DEFAULT_RECALL_OPTIONS, ...o.recallOptions };
-    for (const key of o.recallOmit ?? []) delete this.recallOptions[key];
     this.rateLimitPatienceMs = o.rateLimitPatienceMs ?? 0;
   }
 
@@ -987,19 +944,6 @@ export class HindsightClient {
     }
   }
 
-  /**
-   * Raw recall with no LLM in the loop, so it still answers when reflect's synthesis times out or
-   * 5xxs. The body is `recallOptions` (consolidated observations by default) — a bank that grows
-   * no observations widens it rather than getting nothing back. Returns the texts in rank order.
-   *
-   * The name predates `recallOptions` (the observation type used to be hardcoded here) and is
-   * kept deliberately: this is the client's published surface, so renaming it would break
-   * importers for a cosmetic gain. The doc above is the contract, not the name.
-   */
-  async recallObservations(query: string, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<string[]> {
-    return this.recallRaw(query, this.recallOptions, opts);
-  }
-
   /** Contextual-only structured transport. Never calls recallRaw/req or a query limiter.
    * The caller owns the session signal (not a turn signal) and captured tenant namespace.
    * Same-ID updated text across searches is intentionally suppressed by the later delivery ledger.
@@ -1041,11 +985,9 @@ export class HindsightClient {
   }
 
   /**
-   * Raw recall with a caller-supplied body, for callers that need filters the configured
-   * `recallOptions` does not carry — the three-class query surface (see `hindsight_recall_facts`),
-   * where the fact type is the whole point of the call.
+   * Manual recall with a caller-supplied body, including fact-class filters.
    *
-   * `query` is applied AFTER the spread for the same reason `recallObservations` does it: a caller
+   * `query` is applied AFTER the spread: a caller
    * must not be able to replace the question with a fixed string.
    *
    * `opts.signal` opts into the BACKGROUND contract: one attempt, the caller's abort closes the
