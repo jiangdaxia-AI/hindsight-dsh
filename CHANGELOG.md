@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.1 — 2026-12-21
+
+### Fixed
+
+- **A stopped daemon is auto-started again.** `preflightDaemon` read `process.env` alone for the
+  LLM check, while the plugin installs the resolved daemon model in its private daemon environment
+  (`ownedDaemonEnv`) — never in `process.env`. On a machine whose model comes from the settings page
+  with no ambient key or Claude Code CLI, every session start logged `daemon_no_llm` and
+  `ensureDaemon` refused to start the daemon; once the daemon stopped it stayed down (memory ran
+  with `ECONNREFUSED` for days) until someone clicked setup. The preflight now reads the same
+  merged environment the starter hands the daemon.
+- **Setup progress and acknowledgement writes land again after an HMR reload.** The settings-write
+  drainer's MessagePort was created by the first `settleSettingsWrite`; a boot load that wrote
+  nothing left the port to be built by the first write, and a write arriving from inside an HMR
+  transaction poisons it for the life of the process (it is cached on `globalThis`), so every later
+  write — setupStatus, setupRequest, modelChoices — was refused with "HMR transactions cannot be
+  nested". The port is now created when the module is loaded, outside any transaction.
+
+### Changed
+
+- **The empty "Project libraries" card names the bank it looked for.** On the desktop app the dsh
+  process's working directory is the profile directory, so the card's own bank is
+  `coding-agent::<profile-dir>` and other repositories' banks are not listed; the hint now names
+  that bank and says how to widen the list (`manageBanks` in `~/.hindsight/coding-agent.json`, or
+  start dsh from the repository). New message in en/zh/ru.
+
 ## 0.5.0 — 2026-12-15
 
 ### Added
