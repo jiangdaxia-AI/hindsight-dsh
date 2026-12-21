@@ -436,6 +436,8 @@ const en = {
   librariesLoading: "Reading the server…",
   librariesEmpty: "No project library yet.",
   librariesEmptyHint: "The first session in a repository creates one.",
+  librariesEmptyScoped:
+    "This profile's own bank is {bank} — the dsh process's working directory. Banks of other repositories are not listed here; name the ones you want to see in manageBanks (in ~/.hindsight/coding-agent.json) or start dsh from that repository.",
   librariesFailed: "The server did not answer",
   librariesRetry: "Try again",
   librariesUnavailable: "This dsh process does not serve the library list yet",
@@ -1072,6 +1074,8 @@ const zh: typeof en = {
   librariesLoading: "正在读取服务器…",
   librariesEmpty: "还没有任何项目记忆库。",
   librariesEmptyHint: "在某个仓库里开始第一次会话就会建一个。",
+  librariesEmptyScoped:
+    "本配置档自身的记忆库是 {bank}（dsh 进程的工作目录）。其他仓库的记忆库不列在这里；想在列表里看到它们，请在 ~/.hindsight/coding-agent.json 的 manageBanks 里点名，或从那个仓库启动 dsh。",
   librariesFailed: "服务器没有响应",
   librariesRetry: "重试",
   librariesUnavailable: "当前 dsh 进程还没有提供记忆库列表",
@@ -1701,6 +1705,8 @@ const ru: typeof en = {
   librariesLoading: "Читаем сервер…",
   librariesEmpty: "Библиотеки проекта пока нет.",
   librariesEmptyHint: "Она появится после первой сессии в репозитории.",
+  librariesEmptyScoped:
+    "Собственное хранилище этого профиля — {bank} (рабочий каталог процесса dsh). Хранилища других репозиториев здесь не перечисляются; чтобы увидеть их, перечислите нужные в manageBanks (в ~/.hindsight/coding-agent.json) или запустите dsh из этого репозитория.",
   librariesFailed: "Сервер не ответил",
   librariesRetry: "Повторить",
   librariesUnavailable: "Этот процесс dsh пока не отдаёт список библиотек",

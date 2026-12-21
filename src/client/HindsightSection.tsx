@@ -639,6 +639,7 @@ function LibrarySkeletons() {
 function LibrariesCard({
   t,
   state,
+  bankId,
   onRefresh,
   onAskRemove,
   onCancelRemove,
@@ -646,6 +647,9 @@ function LibrariesCard({
 }: {
   t: Translate;
   state: LibrariesState;
+  /** The bank this profile's process resolves to; shown when the list is empty so "no library"
+   *  names which bank it looked for instead of implying a future session will change it. */
+  bankId: string;
   /** The fresh effective snapshot after a save has not landed yet: no delete against an old target. */
   onRefresh: () => void;
   onAskRemove: (bankId: string) => void;
@@ -752,7 +756,9 @@ function LibrariesCard({
             <StateDot state="idle" />
             <div style={textRowStyle}>
               <div style={labelStyle}>{t("librariesEmpty")}</div>
-              <p style={hintStyle}>{t("librariesEmptyHint")}</p>
+              <p style={hintStyle}>
+                {bankId ? t("librariesEmptyScoped", { bank: bankId }) : t("librariesEmptyHint")}
+              </p>
             </div>
           </div>
         )
@@ -2103,6 +2109,7 @@ export function HindsightSection(props: SectionProps) {
             <LibrariesCard
               t={t}
               state={state.libraries}
+              bankId={state.effective?.bankId ?? ""}
               onRefresh={props.refreshLibraries}
               onAskRemove={props.askRemove}
               onCancelRemove={props.cancelRemove}

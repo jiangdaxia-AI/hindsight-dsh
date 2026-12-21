@@ -390,6 +390,41 @@ describe("the settings page, rendered", () => {
     expect(html).toContain("librariesEmptyHint");
   });
 
+  it("names the bank it looked for when the list is empty", () => {
+    // The desktop host's working directory is the profile directory, so its own bank is
+    // `coding-agent::<profile-dir>` and is not on the server. Saying only "start a session in a
+    // repository" implied that would fill THIS card; name the bank and the way to widen the list.
+    const effective = {
+      ...AUTORECALL_DEFAULTS,
+      ok: true,
+      source: "file",
+      serverMode: "daemon",
+      enabled: true,
+      apiUrl: "http://127.0.0.1:9077",
+      bankId: "coding-agent::desktop",
+      bankIdTemplate: "coding-agent::{gitProject}",
+      autoInject: "reflect",
+      autoInjectEveryTurn: false,
+      recallToolBudget: "mid",
+      recallToolMaxTokens: 0,
+      injectTimeoutMs: 7000,
+      retainSessions: true,
+      compactionAware: true,
+      autoSeed: true,
+      optInOnly: false,
+      codeFactEnabled: false,
+      rehydrateMode: "handle",
+      logLevel: "info",
+      apiPort: 9077,
+    } as unknown as EffectiveConfigPayload;
+    const { html } = page({ ...cardState({ rows: [] }), effective });
+    expect(html).toContain("librariesEmptyScoped");
+    expect(html).toContain("coding-agent::desktop");
+    expect(html).not.toContain("librariesEmptyHint");
+    // An older host that reports no resolved bank keeps the original hint.
+    expect(page(cardState({ rows: [] })).html).toContain("librariesEmptyHint");
+  });
+
   it("states how many banks it leaves out, and offers no control that would fetch them", () => {
     // The route cannot widen any more (`?all=1` is ignored, see bank-admin.ts), so the card must
     // not render a button whose only possible outcome is the same list again.
