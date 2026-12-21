@@ -416,10 +416,12 @@ export function preflightDaemon(cfg: Config, harness: string): boolean {
     );
   }
   // The daemon reads HINDSIGHT_API_LLM_* itself, so an explicit provider there is a model the caller
-  // has already chosen and supplied — the same standing as a probed key. Without this, a host whose
-  // settings page owns its provider (the dsh plugin writes exactly these variables) is refused by a
-  // gate that only reads the ambient probe.
-  if (!process.env.HINDSIGHT_API_LLM_PROVIDER && !detectLlm()) {
+  // has already chosen and supplied — the same standing as a probed key. The starter hands the
+  // daemon `process.env` merged with `privateDaemonEnv`, and that private environment is where a
+  // host installs the model it resolved (the dsh plugin's `ownedDaemonEnv`): reading `process.env`
+  // alone refused to start a daemon whose provider was stated only there, so every session logged
+  // `daemon_no_llm` and memory stayed down until someone clicked setup.
+  if (!detectLlm({ ...process.env, ...privateDaemonEnv })) {
     diag(harness, "daemon_no_llm", {});
     log.warn(
       harness,
