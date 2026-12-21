@@ -177,4 +177,28 @@ describe("a settings write issued inside an HMR transaction", () => {
     expect(mutations.length).toBeGreaterThan(0);
     expect(mutations.flat().some((op) => op.op === "unset" && op.path[0] === "setupRequest")).toBe(true);
   });
+
+  it("lands when the first write of the process happens inside a transaction", async () => {
+    // THE LAZY-PORT REGRESSION. The drainer used to be created by the first `settleSettingsWrite`.
+    // A boot load that wrote nothing (no model-list change, no setup request) left the port to be
+    // built by the first write, and that write can arrive from inside an HMR transaction — a
+    // settings document update or a volatile update. The port then inherited the store and, being
+    // cached on globalThis, poisoned every later write in the process: setup progress, the
+    // setupRequest acknowledgement, modelChoices. Creating the port when the module is loaded
+    // (outside the transaction) is the fix; this test imports at boot and writes only inside a
+    // transaction.
+    vi.resetModules();
+    delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("hindsight-dsh.settings-write-drainer")];
+
+    const { apply } = await import("./host");
+    const { updates, service } = guardedSettings();
+    const ctx = stubContext({ settings: service });
+    await hmr.run(true, async () => {
+      apply(ctx as never, volatileConfig({ setupStatus: RUNNING }) as never);
+    });
+
+    await settle(() => updates.length > 0);
+    expect(updates.length).toBeGreaterThan(0);
+    expect(updates.some((patch) => JSON.stringify(patch).includes("interrupted"))).toBe(true);
+  });
 });

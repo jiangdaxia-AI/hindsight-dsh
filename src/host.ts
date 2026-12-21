@@ -313,6 +313,17 @@ function settingsWriteDrainer(): SettingsWriteDrainer {
   return drainer;
 }
 
+// Create the port when the module is loaded, not at the first write.
+//
+// The drainer was created lazily by `settleSettingsWrite`. A boot load that wrote nothing — no
+// model-list change, no setup request — therefore left the port to be built by the first write,
+// and that write can arrive from inside an HMR transaction (a settings document update, a
+// volatile update). The port then inherited the transaction's store, and because it is cached on
+// globalThis every later write in the process was refused with "HMR transactions cannot be
+// nested" — the setup's progress and acknowledgement writes among them. This load is the boot
+// load, outside any transaction, so it is where the clean port has to come from.
+settingsWriteDrainer();
+
 /**
  * Run one settings write, away from any HMR transaction, serialized behind the last one.
  *
