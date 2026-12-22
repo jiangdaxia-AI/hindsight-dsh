@@ -168,6 +168,9 @@ export interface RawConfig extends Partial<AutorecallSettings>, Partial<Attentio
    * to raise. The default is now wide enough for that latency, and this knob is how a slower bank
    * raises it further. Keep it BELOW `reflectToolTimeoutMs`: a recall that has to wait as long as
    * a synthesis is a symptom, not a budget.
+   *
+   * Accepted values are whole milliseconds in Node's timer-safe range 1..2_147_483_647; anything
+   * else falls back to the 120s default rather than reaching `AbortSignal.timeout()`.
    */
   recallTimeoutMs?: number;
   /** Reflect budget for the `hindsight_reflect` tool: "low" | "mid" | "high" (default "high").
@@ -749,11 +752,30 @@ const REHYDRATE_MODES: readonly RehydrateMode[] = ["off", "handle", "auto"];
  * A millisecond deadline, or the default when the value cannot be one.
  *
  * `AbortSignal.timeout()` throws on a negative or non-finite delay, which would turn a typo in a
- * config file into a failed tool call instead of a usable default. Applies to `recallTimeoutMs`
- * (the field this PR introduces).
+ * config file into a failed tool call instead of a usable default. `recallTimeoutMs` has the
+ * stricter timer-range rule below; the remaining positiveMs settings keep this policy.
  */
 function positiveMs(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+/** Largest delay Node timers accept without overflowing to 1 ms: 2^31 - 1 ms (~24.8 days). */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * A whole millisecond deadline inside Node's timer-safe range, or the fallback.
+ *
+ * Deliberately separate from `positiveMs`: only `recallTimeoutMs` is scoped to this stricter
+ * rule. `AbortSignal.timeout()` rejects fractions (and Node timers can collapse delays above
+ * 2^31 - 1 ms to 1 ms), so an invalid value must fall back instead of failing a tool call.
+ */
+function recallDeadlineMs(value: number | undefined, fallback: number): number {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= MAX_TIMER_DELAY_MS
+    ? value
+    : fallback;
 }
 
 /** A positive whole count, or the default — the same typo rule, for a number that is not a delay. */
@@ -824,7 +846,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
     defaultBankConfig: resolveDefaultBankConfig(raw.defaultBankConfig),
     maxParallelRetains: raw.maxParallelRetains || 10,
     reflectToolTimeoutMs: positiveMs(raw.reflectToolTimeoutMs, DEFAULT_REFLECT_TOOL_TIMEOUT_MS),
-    recallTimeoutMs: positiveMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
+    recallTimeoutMs: recallDeadlineMs(raw.recallTimeoutMs, DEFAULT_RECALL_TOOL_TIMEOUT_MS),
     reflectBudget: resolveReflectBudget(raw),
     toolDefaults: normalizeToolDefaults(raw.toolDefaults),
     recallToolBudget: resolveRecallToolBudget(raw),
