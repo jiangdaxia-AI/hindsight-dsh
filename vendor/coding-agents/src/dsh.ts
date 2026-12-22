@@ -1206,9 +1206,18 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   close(): Promise<void>;
 }): void {
   const contextualSessions = new Map<string, DshContextualMode>();
+  // Active stream binding, detached as soon as a mode starts retiring or being replaced;
+  // `contextualSessions` and `retiredModes` keep modes reachable for suspend/settle/close.
+  const streamModes = new Map<string, DshContextualMode>();
+  // Replaced modes stay reachable for close at disposal (distinct resolved modes each own cleanup).
+  const retiredModes = new Map<string, DshContextualMode[]>();
+  // In-flight replacement/re-enable drain; stream waits here (not on serialMode) for the new mode.
+  const modeDrains = new Map<string, Promise<void>>();
   const contextualAgents = new Map<string, DshAgent>();
   const transitionTails = new Map<string, Promise<unknown>>();
   const lastModes = new Map<string, { mode: string; core: RuntimeCore }>();
+  const reportAdmissionFailure = (error: unknown) =>
+    log?.error(HARNESS, "contextual event admission failed", { error: describeError(error) });
   const serialMode = <T>(id: string, task: () => Promise<T>): Promise<T> => {
     const result = (transitionTails.get(id) ?? Promise.resolve()).catch(() => {}).then(task);
     transitionTails.set(id, result); return result;
@@ -1216,14 +1225,27 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   const resolveMode = async (agent: DshAgent) => {
     if (contextual && "adapter" in contextual) return contextual;
     const id = agent.session.header.id;
-    {
+    let finishDrain: (() => void) | undefined;
+    try {
       for (;;) {
         const workspace = workspaceForAgent(agent);
         contextualAgents.set(id, agent);
         const selected = workspace?.core.contextualPolicy.enabled ? "contextual" : "off";
         const previous = lastModes.get(id);
         if (previous && (previous.mode !== selected || previous.core !== workspace?.core)) {
+          if (!finishDrain) {
+            let release!: () => void;
+            const gate = new Promise<void>(resolve => { release = resolve; });
+            modeDrains.set(id, gate);
+            finishDrain = () => {
+              if (modeDrains.get(id) === gate) modeDrains.delete(id);
+              release();
+            };
+          }
           const old = contextualSessions.get(id);
+          // Detach the old binding before draining. Disable bypasses immediately; a replacement
+          // stream waits on `modeDrains` and then uses the new binding.
+          streamModes.delete(id);
           await old?.suspend?.(true);
           await old?.settle?.();
           await settleAutomaticFlights(id);
@@ -1233,16 +1255,56 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
         }
         if (!workspace || selected !== "contextual") {
           if (workspace) lastModes.set(id, { mode: selected, core: workspace.core });
+          streamModes.delete(id);
           return undefined;
         }
         if (!contextual || !("resolve" in contextual)) throw new Error("Contextual services unavailable");
         const mode = await contextual.resolve(agent, workspace.core);
-        contextualSessions.set(id, mode); lastModes.set(id, { mode: selected, core: workspace.core });
+        const old = contextualSessions.get(id);
+        if (old && old !== mode) {
+          const retired = retiredModes.get(id) ?? [];
+          if (!retired.includes(old)) retired.push(old);
+          retiredModes.set(id, retired);
+        }
+        contextualSessions.set(id, mode); streamModes.set(id, mode);
+        lastModes.set(id, { mode: selected, core: workspace.core });
         return mode;
       }
+    } finally {
+      finishDrain?.();
     }
   };
   const modeFor = (agent: DshAgent) => serialMode(agent.session.header.id, () => resolveMode(agent));
+  const streamModeFor = async (sessionId: string): Promise<DshContextualMode | undefined> => {
+    for (;;) {
+      const agent = contextualAgents.get(sessionId);
+      if (!agent) {
+        streamModes.delete(sessionId);
+        return undefined;
+      }
+      const workspace = workspaceForAgent(agent);
+      // Master off (including while a disable drain is still running): bypass immediately.
+      if (!workspace || !workspace.core.contextualPolicy.enabled) {
+        streamModes.delete(sessionId);
+        return undefined;
+      }
+      const previous = lastModes.get(sessionId);
+      if (previous?.mode === "contextual" && previous.core === workspace.core) {
+        const mode = streamModes.get(sessionId);
+        if (mode) return mode;
+      }
+      // Replacement/re-enable with contextual still enabled: wait for the new mode through the
+      // dedicated drain gate, never through serialMode (nested streams must not deadlock).
+      const drain = modeDrains.get(sessionId);
+      if (drain) { await drain; continue; }
+      // Contextual is still enabled but no binding matches the live core (replacement before a
+      // resolve trigger, a failed transition, or no resolved mode yet): fail closed before
+      // dispatch. Never call the stale mode and never create an owner from a stream; the next
+      // normal resolve trigger installs the fresh mode.
+      streamModes.delete(sessionId);
+      throw new Error("Contextual stream guard unavailable");
+    }
+  };
   const hooks = createDshHooks(workspaceForAgent);
   // `agent/session-start` is 0.1.x's event; 0.2.x replaced it with `agent/created` and the old name
   // is simply absent. Bind BOTH: subscribing to an event a host does not have is inert, whereas
@@ -1272,10 +1334,19 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
   }, { prepend: true });
   ctx.on("agent/turn-stopping", hooks.turnStopping);
   ctx.on("agent/disposed", payload => {
-    const mode = contextual && "adapter" in contextual ? contextual : contextualSessions.get(payload.agent.session.header.id);
-    contextualSessions.delete(payload.agent.session.header.id);
-    contextualAgents.delete(payload.agent.session.header.id);
-    if (mode) void mode.adapter.close(payload.agent.session).catch(() => { /* adapter records close failure; emit lifecycle cannot await */ });
+    const id = payload.agent.session.header.id;
+    const modes = new Set<DshContextualMode>();
+    if (contextual && "adapter" in contextual) modes.add(contextual);
+    else {
+      const current = contextualSessions.get(id);
+      if (current) modes.add(current);
+      for (const retired of retiredModes.get(id) ?? []) modes.add(retired);
+    }
+    contextualSessions.delete(id);
+    retiredModes.delete(id);
+    streamModes.delete(id);
+    contextualAgents.delete(id);
+    for (const mode of modes) void mode.adapter.close(payload.agent.session).catch(() => { /* adapter records close failure; emit lifecycle cannot await */ });
     hooks.disposed(payload);
   });
   // The only way to see `compaction/*`: those are durable SESSION events, not Cordis events. An
@@ -1291,9 +1362,13 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
         if (contextualAgents.get(session.header.id) !== agent) return; // disposed generation
         const mode = await resolveMode(agent);
         if (contextualAgents.get(session.header.id) === agent) await mode?.adapter.committed(session, event);
-      }).catch(error => log?.error(HARNESS, "contextual event admission failed", { error: describeError(error) }));
+      }).catch(reportAdmissionFailure);
     } else if (contextual && "adapter" in contextual) {
-      void contextual.adapter.committed(session, event);
+      try {
+        void Promise.resolve(contextual.adapter.committed(session, event)).catch(reportAdmissionFailure);
+      } catch (error) {
+        reportAdmissionFailure(error);
+      }
     }
     hooks.onSessionEvent(session, event);
   });
@@ -1304,7 +1379,9 @@ export function apply(ctx: DshContext, contextual?: DshContextualMode | {
     const modelEvents = ctx as unknown as { on(event: "llm/stream", listener: (options: { sessionId?: string }, next: () => AsyncIterable<unknown>) => AsyncIterable<unknown>, options?: { prepend?: boolean }): void };
     modelEvents.on("llm/stream", (options, next) => (async function* () {
       if (options.sessionId !== undefined) {
-        const mode = "adapter" in contextual ? contextual : contextualSessions.get(options.sessionId);
+        // Resolve-mode stream validates the live policy/core first: never call a stale binding,
+        // never resolve a mode here (no owner creation), and never wait on serialMode.
+        const mode = "adapter" in contextual ? contextual : await streamModeFor(options.sessionId);
         if (mode) await mode.adapter.beforeModel(options.sessionId);
       }
       yield* next();
