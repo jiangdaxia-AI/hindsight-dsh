@@ -123,11 +123,30 @@ describe("contextual reload resource ownership", () => {
     await adapter.capture(healthy, event);
     opts.config = { ...opts.config, maxStagedEntries: 0 };
     await expect(adapter.capture(failed, event)).rejects.toThrow("Invalid contextual config");
-    await expect(adapter.closeAll()).rejects.toThrow("disposal failed");
+    // Initialization rejection is retryable and is not a sticky capture gap; its own domain is
+    // already released, so teardown is clean and the failed session can be reopened.
+    expect(adapter.failures.has("failed")).toBe(false);
+    await adapter.closeAll();
     const next = new ContextualStorage(f.facility, 1000000);
     expect((await next.open("healthy", 100000)).state.entries[0].text).toBe("Durable question");
-    await next.open("failed", 100000);
+    expect((await next.open("failed", 100000)).state.entries).toEqual([]);
     await next.close("healthy"); await next.close("failed"); await f.backend.close();
+  });
+  it("two adapters sharing one real storage recover from a transient open failure independently", async () => {
+    const f = await realStorage(), opts = options(f.storage), first = new ContextualDsh(opts), second = new ContextualDsh(opts);
+    const a = { header: { id: "shared-a" } }, b = { header: { id: "shared-b" } };
+    const open = vi.spyOn(f.storage, "open").mockRejectedValueOnce(Error("transient open failure"));
+    await expect(first.capture(a, event)).rejects.toThrow("transient open failure");
+    expect(first.failures.has("shared-a")).toBe(false);
+    await second.capture(b, event); // the healthy sibling on the same storage is not poisoned
+    await first.capture(a, event); // the next permitted entry retries without a timer
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(first.failures.size).toBe(0); expect(second.failures.size).toBe(0);
+    await first.closeAll(); await second.closeAll();
+    const next = new ContextualStorage(f.facility, 1000000);
+    expect((await next.open("shared-a", 100000)).state.entries[0].text).toBe("Durable question");
+    expect((await next.open("shared-b", 100000)).state.entries[0].text).toBe("Durable question");
+    await next.close("shared-a"); await next.close("shared-b"); await f.backend.close();
   });
   it("failed settle still closes storage, and real backend data survives the next generation", async () => {
     const f = await realStorage(), adapter = new ContextualDsh(options(f.storage)), session = { header: { id: "settle" } };
