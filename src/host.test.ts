@@ -1,18 +1,44 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../vendor/coding-agents/src/core/config";
 import { DEFAULT_SETTINGS, type DshSettings } from "./fields";
 import { apply, Config, default as plugin, inject, name, pendingSetupRequest, publishSpawnCredentials, readSettings } from "./host";
 import { toRuntimeConfig } from "./settings";
 import { spawnCredentialEnv, SPAWN_CREDENTIALS_PATH } from "../vendor/coding-agents/src/core/spawn-credentials";
 
+/**
+ * One unique credentials path for this test process, chosen before `host` and `spawn-credentials`
+ * are imported: both capture `HINDSIGHT_SPAWN_CREDENTIALS` once at module load. Setting it later in
+ * a test is too late — the tests would instead write and clear the real default credentials file,
+ * or fail in a fresh HOME where `~/.hindsight` does not exist yet.
+ */
+const credentialFixture = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule("node:fs");
+  const { tmpdir } = process.getBuiltinModule("node:os");
+  const { join } = process.getBuiltinModule("node:path");
+  const root = mkdtempSync(join(tmpdir(), "hs-host-spawn-credentials-"));
+  const path = join(root, ".spawn-credentials");
+  const previous = process.env.HINDSIGHT_SPAWN_CREDENTIALS;
+  process.env.HINDSIGHT_SPAWN_CREDENTIALS = path;
+  return { root, path, previous };
+});
+
 let dir: string;
 const mountedContextDisposers: (() => void)[] = [];
+const removeCredentialFixture = () => rmSync(credentialFixture.path, { force: true });
+beforeEach(removeCredentialFixture);
 afterEach(() => {
   for (const dispose of mountedContextDisposers.splice(0).reverse()) dispose();
   if (dir) rmSync(dir, { recursive: true, force: true });
+  removeCredentialFixture();
+});
+afterAll(() => {
+  removeCredentialFixture();
+  rmSync(credentialFixture.root, { recursive: true, force: true });
+  if (credentialFixture.previous === undefined) delete process.env.HINDSIGHT_SPAWN_CREDENTIALS;
+  else process.env.HINDSIGHT_SPAWN_CREDENTIALS = credentialFixture.previous;
 });
 
 /** The settings writer drains on a module-load interval, so one write needs a tick to land. */
@@ -516,13 +542,17 @@ describe("config seam", () => {
 });
 
 describe("spawn credentials", () => {
+  it("uses this test process's temporary credentials path, not the real default", () => {
+    expect(SPAWN_CREDENTIALS_PATH).toBe(credentialFixture.path);
+    expect(SPAWN_CREDENTIALS_PATH.startsWith(credentialFixture.root)).toBe(true);
+  });
+
   it("never carries the token in the exported overrides layer a descendant would inherit", () => {
     // The overrides variable travels by inheritance: every descendant of this host — including
     // the test runners and scripts the AGENT spawns in its sessions — sees it. apply() exports
     // the layer on bind; the token must never be in THAT string, and must instead be in the
     // spawn-credentials file, which only a Hindsight child's own spawn boundary reads.
-    const credFile = join(tmpdir(), "hs-spawn-cred-seam.json");
-    process.env.HINDSIGHT_SPAWN_CREDENTIALS = credFile;
+    const previousOverrides = process.env.HINDSIGHT_HOST_OVERRIDES;
     try {
       delete process.env.HINDSIGHT_HOST_OVERRIDES;
       const { ctx } = stubContext();
@@ -532,38 +562,23 @@ describe("spawn credentials", () => {
       expect("apiToken" in (exported as Record<string, unknown>)).toBe(false);
       expect(spawnCredentialEnv()).toEqual({ HINDSIGHT_API_TOKEN: "tok_123" });
     } finally {
-      delete process.env.HINDSIGHT_SPAWN_CREDENTIALS;
-      delete process.env.HINDSIGHT_HOST_OVERRIDES;
-      rmSync(credFile, { force: true });
+      if (previousOverrides === undefined) delete process.env.HINDSIGHT_HOST_OVERRIDES;
+      else process.env.HINDSIGHT_HOST_OVERRIDES = previousOverrides;
     }
   });
 
   it("records the token in the 0600 spawn-credentials file, and clears it when the setting clears", () => {
     // The file is the ONLY route the token takes to the children: nodeLaunch injects it into the
     // one child being spawned (see core/spawn-credentials.ts), so no other descendant sees it.
-    const file = join(tmpdir(), "hs-spawn-cred-test.json");
-    process.env.HINDSIGHT_SPAWN_CREDENTIALS = file;
-    try {
-      publishSpawnCredentials("tok_123");
-      expect(spawnCredentialEnv()).toEqual({ HINDSIGHT_API_TOKEN: "tok_123" });
-      // A cleared page token clears the file: a stale credential must not outlive its setting.
-      publishSpawnCredentials(undefined);
-      expect(spawnCredentialEnv()).toEqual({});
-    } finally {
-      delete process.env.HINDSIGHT_SPAWN_CREDENTIALS;
-      rmSync(file, { force: true });
-    }
+    publishSpawnCredentials("tok_123");
+    expect(spawnCredentialEnv()).toEqual({ HINDSIGHT_API_TOKEN: "tok_123" });
+    // A cleared page token clears the file: a stale credential must not outlive its setting.
+    publishSpawnCredentials(undefined);
+    expect(spawnCredentialEnv()).toEqual({});
   });
 
   it("treats an unreadable credentials file as no credential at all", () => {
-    const file = join(tmpdir(), "hs-spawn-cred-broken.json");
-    process.env.HINDSIGHT_SPAWN_CREDENTIALS = file;
-    try {
-      writeFileSync(file, "{not json");
-      expect(spawnCredentialEnv()).toEqual({});
-    } finally {
-      delete process.env.HINDSIGHT_SPAWN_CREDENTIALS;
-      rmSync(file, { force: true });
-    }
+    writeFileSync(credentialFixture.path, "{not json");
+    expect(spawnCredentialEnv()).toEqual({});
   });
 });
