@@ -1001,7 +1001,16 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
       }, "hindsight: manual tool run");
     });
     const suspendContextual = async () => {
-      for (const owner of adapters.values()) { owner.tail = owner.tail.then(() => owner.adapter.suspend(true)); await owner.tail; }
+      // Enqueue every suspend synchronously so teardown sees the work on each owner.tail, then
+      // settle all owners: one rejected suspend must not skip healthy neighbours or the rest of
+      // the sweep. Errors surface together after every adapter was processed.
+      const results = await Promise.allSettled([...adapters.values()].map(async owner => {
+        const step = owner.tail.catch(() => {}).then(() => owner.adapter.suspend(true));
+        owner.tail = step;
+        await step;
+      }));
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "Contextual suspension failed");
     };
 
     const closeAdapters = async () => {
@@ -1046,8 +1055,11 @@ export function apply(ctx: HostContext, config?: unknown, contextual?: { options
             config: policy.config, transport: policy.transport, sessionBytes: 8 * 1024 * 1024, maxCaptureBytes: 65536 }), tail: Promise.resolve() };
           adapters.set(id, owner);
         }
-        owner.tail = owner.tail.then(async () => { await owner!.adapter.configure(policy.config, policy.transport); await owner!.adapter.suspend(false); });
-        await owner.tail;
+        // Recover the serializer from a previous rejection (its caller already received that
+        // error), while this caller still receives its own configure/suspend failure.
+        const step = owner.tail.catch(() => {}).then(async () => { await owner!.adapter.configure(policy.config, policy.transport); await owner!.adapter.suspend(false); });
+        owner.tail = step;
+        await step;
         const owned = owner;
         return { settle: () => owned.adapter.settle(), suspend: (value: boolean) => owned.adapter.suspend(value), adapter: {
           preStep: owned.adapter.preStep.bind(owned.adapter), committed: owned.adapter.committed.bind(owned.adapter),
